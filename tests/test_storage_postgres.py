@@ -11,10 +11,9 @@ from test_storage_contract import (
     NOW,
     OWNER_A,
     PROFILE,
-    SNAPSHOT_URL_ERROR,
-    SYNTHETIC_URL,
-    UNSAFE_SNAPSHOT_FIELDS,
+    SNAPSHOT_URL_CASES,
     article,
+    check_snapshot_url_rule,
     clock,
     digest,
     snapshot_run,
@@ -186,33 +185,21 @@ def test_article_values_and_run_payload_are_bound_parameters(connection):
     assert params[-1].obj["decisions"] == []
 
 
-@pytest.mark.parametrize("fields", UNSAFE_SNAPSHOT_FIELDS)
-def test_save_run_rejects_unsafe_snapshot_urls_before_insert(connection, fields):
+@pytest.mark.parametrize(("fields", "accepted"), SNAPSHOT_URL_CASES)
+def test_save_run_snapshot_url_rule(connection, fields, accepted):
     valid = snapshot_run()
+    candidate = snapshot_run(**fields)
     with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
         repo.save_run(valid)
-        with pytest.raises(ValueError) as error:
-            repo.save_run(snapshot_run(**fields))
-    assert str(error.value) == SNAPSHOT_URL_ERROR
-    assert error.value.__context__ is None
-    [params] = [
-        params
+        check_snapshot_url_rule(repo.save_run, candidate, accepted)
+    payloads = [
+        params[-1].obj
         for tx in connection.transactions
         for sql, params in tx
         if sql.startswith("insert into public.runs")
     ]
-    assert params[-1].obj == valid.model_dump(mode="json")
-
-
-def test_save_run_preserves_synthetic_citation_urls(connection):
-    with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
-        repo.save_run(snapshot_run())
-    [(sql, params)] = connection.transactions[0]
-    assert sql.startswith("insert into public.runs")
-    payload = params[-1].obj
-    [item] = payload["items"]
-    assert payload["llm_provider_host"] == "api.example.org"
-    assert item["url"] == item["claims"][0]["evidence"][0]["url"] == SYNTHETIC_URL
+    expected = [valid, candidate] if accepted else [valid]
+    assert payloads == [run.model_dump(mode="json") for run in expected]
 
 
 @pytest.mark.parametrize(("method", "arg"), [("upsert_profile", PROFILE), ("delete_profile", PROFILE.id)])

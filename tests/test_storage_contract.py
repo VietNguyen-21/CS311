@@ -29,6 +29,7 @@ from veribrief.core.text import normalize, sentences
 from veribrief.rag.decisions import validate_evidence
 from veribrief.rag.pipeline import Pipeline
 from veribrief.storage import MemoryRepository, Repository, SQLiteRepository
+from veribrief.storage._common import public_snapshot
 
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -74,22 +75,50 @@ def digest(run_id: str, **updates) -> DigestRun:
 SYNTHETIC_URL = "veribrief://paste/a_example"
 _CREDENTIAL_URL = "https://user:stored-secret@example.org/archive"
 SNAPSHOT_URL_ERROR = "Run snapshots require a bare provider hostname and URLs without userinfo"
-UNSAFE_SNAPSHOT_FIELDS = [
-    pytest.param({"provider_host": "https://user:stored-secret@api.example.org"}, id="provider-url"),
-    pytest.param({"provider_host": "api.example.org:443"}, id="provider-port"),
-    pytest.param({"provider_host": "api.example.org/v1"}, id="provider-path"),
-    pytest.param({"provider_host": "user@api.example.org"}, id="provider-userinfo"),
-    pytest.param({"item_url": "https://user:stored-secret@example.org/news"}, id="item-userinfo"),
-    pytest.param({"item_url": "https://user:stored-secret@[broken"}, id="malformed-item-url"),
-    pytest.param({"evidence_url": "//user@example.org/news"}, id="evidence-userinfo"),
-    pytest.param({"background": [{"url": "https://@example.org/archive"}]}, id="background-userinfo"),
-    pytest.param({"background": [{"url": HttpUrl(_CREDENTIAL_URL)}]}, id="background-http-url"),
-    pytest.param({"background": [{"links": [[_CREDENTIAL_URL]]}]}, id="background-nested-url-list"),
+SNAPSHOT_URL_CASES = [
+    pytest.param({"provider_host": "https://user:stored-secret@api.example.org"}, False, id="provider-url"),
+    pytest.param({"provider_host": "api.example.org:443"}, False, id="provider-port"),
+    pytest.param({"provider_host": "api.example.org/v1"}, False, id="provider-path"),
+    pytest.param({"provider_host": "user@api.example.org"}, False, id="provider-userinfo"),
+    pytest.param({"item_url": _CREDENTIAL_URL}, False, id="item-userinfo"),
+    pytest.param({"item_url": "https://user:stored-secret@[broken"}, False, id="malformed-item-url"),
+    pytest.param({"evidence_url": _CREDENTIAL_URL}, False, id="evidence-userinfo"),
+    pytest.param({"background": [{"url": "https://@example.org/archive"}]}, False, id="background-userinfo"),
+    pytest.param({"background": [{"url": HttpUrl(_CREDENTIAL_URL)}]}, False, id="background-http-url"),
+    pytest.param({"background": [{"links": [[_CREDENTIAL_URL]]}]}, False, id="background-nested-url-list"),
     pytest.param(
         {"background": [{"links": [{"ref": "ftp://:stored-secret@example.org/archive"}]}]},
+        False,
         id="background-nested-url-dict",
     ),
-    pytest.param({"metrics": {"source_url": _CREDENTIAL_URL}}, id="metrics-url"),
+    pytest.param({"metrics": {"source_url": _CREDENTIAL_URL}}, False, id="metrics-url"),
+    pytest.param({"metrics": {"by_url": {_CREDENTIAL_URL: 1}}}, False, id="metrics-url-key"),
+    pytest.param({"background": [{"links": [{_CREDENTIAL_URL: "source"}]}]}, False, id="background-url-key"),
+    pytest.param({"item_url": "https:/u:p@h/x"}, False, id="one-slash"),
+    pytest.param({"evidence_url": "https:///u:p@h/x"}, False, id="three-slashes"),
+    pytest.param({"item_url": "https:u:p@h/x"}, False, id="no-slash"),
+    pytest.param({"item_url": r"https:\u:p@h"}, False, id="backslash"),
+    pytest.param({"item_url": "HTTPS://U:P@H"}, False, id="uppercase"),
+    pytest.param({"item_url": "ftp://u@h"}, False, id="ftp-userinfo"),
+    pytest.param({"item_url": "https:/example.org"}, False, id="one-slash-no-userinfo"),
+    pytest.param({"item_url": "https://?name=value"}, False, id="empty-authority"),
+    pytest.param({"item_url": "ws:/example.org"}, False, id="ws-one-slash"),
+    pytest.param({"item_url": r"  wss://\example.org"}, False, id="wss-mixed-slashes"),
+    pytest.param(
+        {"metrics": {"by_url": {"https://example.org/archive": 1}}},
+        True,
+        id="safe-url-key",
+    ),
+    pytest.param(
+        {"item_url": "veribrief://paste/a_x", "evidence_url": "veribrief://paste/a_x"},
+        True,
+        id="synthetic-citation",
+    ),
+    pytest.param({"item_url": "https://example.org/a?b=c@d"}, True, id="query-at-sign"),
+    pytest.param({"background": [{"note": "Note: write to a@b"}]}, True, id="prose-address"),
+    pytest.param({"background": [{"note": "see https://example.org"}]}, True, id="prose-link"),
+    pytest.param({"background": [{"note": "//user@example.org/news"}]}, True, id="no-scheme"),
+    pytest.param({}, True, id="existing-valid-snapshot"),
 ]
 
 
@@ -118,6 +147,23 @@ def snapshot_run(
     return digest(
         "snapshot", status="completed", llm_provider_host=provider_host, items=[item], metrics=metrics or {}
     )
+
+
+def check_snapshot_url_rule(save, run, accepted):
+    if accepted:
+        return save(run)
+    with pytest.raises(ValueError) as error:
+        save(run)
+    assert str(error.value) == SNAPSHOT_URL_ERROR
+    assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize(("fields", "accepted"), SNAPSHOT_URL_CASES)
+def test_public_snapshot_url_rule(fields, accepted):
+    run = snapshot_run(**fields)
+    result = check_snapshot_url_rule(public_snapshot, run, accepted)
+    if accepted:
+        assert result == run
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -453,16 +499,14 @@ def test_history_upsert_snapshot_owner_scope_and_keyset_order(repo_factory):
     assert owned.list_runs(2, cursor=(older.created_at, older.run_id)) == []
 
 
-@pytest.mark.parametrize("fields", UNSAFE_SNAPSHOT_FIELDS)
-def test_save_run_rejects_unsafe_snapshot_urls(repo_factory, fields):
+@pytest.mark.parametrize(("fields", "accepted"), SNAPSHOT_URL_CASES)
+def test_save_run_snapshot_url_rule(repo_factory, fields, accepted):
     repo = repo_factory()
     valid = snapshot_run()
     repo.save_run(valid)
-    with pytest.raises(ValueError) as error:
-        repo.save_run(snapshot_run(**fields))
-    assert str(error.value) == SNAPSHOT_URL_ERROR
-    assert error.value.__context__ is None
-    assert repo.get_run(valid.run_id) == valid
+    candidate = snapshot_run(**fields)
+    check_snapshot_url_rule(repo.save_run, candidate, accepted)
+    assert repo.get_run(valid.run_id) == (candidate if accepted else valid)
 
 
 def test_adlc_groups_by_requested_version_and_half_open_window(repo_factory):

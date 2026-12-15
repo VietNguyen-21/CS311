@@ -3,7 +3,6 @@
 import re
 from datetime import datetime, timedelta
 from hashlib import sha256
-from urllib.parse import urlsplit
 from uuid import uuid4
 
 from veribrief.core.models import Article, DigestRun, Feedback, stable_id
@@ -12,7 +11,11 @@ from veribrief.core.text import canonical_url, normalize
 Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
-_URL_AUTHORITY_PREFIX = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//")
+_SNAPSHOT_URL_PREFIX = re.compile(
+    r"(?:(?P<special>https?|wss?|ftp):|[a-z][a-z0-9+.-]*:(?=[/\\]))",
+    re.ASCII | re.IGNORECASE,
+)
+_URL_AUTHORITY_END = re.compile(r"[/\\?#]")
 _SOURCE_ID_CONFLICT = "Source IDs must be unique"
 
 
@@ -84,17 +87,21 @@ def _is_bare_hostname(host: str) -> bool:
 
 def _has_unsafe_url(value: object) -> bool:
     if isinstance(value, dict):
-        return any(_has_unsafe_url(entry) for entry in value.values())
+        return any(_has_unsafe_url(key) or _has_unsafe_url(entry) for key, entry in value.items())
     if isinstance(value, list):
         return any(_has_unsafe_url(entry) for entry in value)
     if not isinstance(value, str):
         return False
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        # Keep malformed authorities out without surfacing parser diagnostics.
-        return _URL_AUTHORITY_PREFIX.match(value.lstrip()) is not None
-    return parts.username is not None or parts.password is not None
+
+    text = value.lstrip()
+    prefix = _SNAPSHOT_URL_PREFIX.match(text)
+    if prefix is None:
+        return False
+    after_scheme = text[prefix.end() :]
+    rest = after_scheme.lstrip("/\\")
+    authority = _URL_AUTHORITY_END.split(rest, maxsplit=1)[0]
+    malformed_special = prefix["special"] is not None and (not authority or after_scheme != "//" + rest)
+    return "@" in authority or malformed_special
 
 
 def _check_snapshot_urls(run: DigestRun) -> None:
