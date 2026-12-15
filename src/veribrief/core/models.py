@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 
 def utcnow() -> datetime:
@@ -21,24 +21,35 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+ContentKind = Literal["full_text", "abstract", "feed_summary", "release_notes", "demo"]
+
+
+def _aware_time(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        raise ValueError("A timezone is required; naive timestamps are ambiguous")
+    return value.astimezone(UTC)
+
+
+_AwareDatetime = Annotated[datetime, AfterValidator(_aware_time)]
+
+
 class Article(Record):
     id: str
     url: str
     title: str = Field(min_length=1)
     source: str
-    published_at: datetime
-    fetched_at: datetime = Field(default_factory=utcnow)
+    published_at: _AwareDatetime
+    fetched_at: _AwareDatetime = Field(default_factory=utcnow)
     content: str = Field(min_length=30)
-    content_kind: Literal["full_text", "abstract", "feed_summary", "release_notes", "demo"] = "full_text"
+    content_kind: ContentKind = "full_text"
     is_demo: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("published_at", "fetched_at")
-    @classmethod
-    def aware_time(cls, value: datetime) -> datetime:
-        if value.tzinfo is None:
-            raise ValueError("A timezone is required; naive timestamps are ambiguous")
-        return value.astimezone(UTC)
+
+class ProfileFilters(Record):
+    source_ids: list[str] = Field(default_factory=list)
+    content_kinds: list[ContentKind] = Field(default_factory=list)
+    languages: list[str] = Field(default_factory=list)
 
 
 class Profile(Record):
@@ -47,10 +58,40 @@ class Profile(Record):
     interests: list[str] = Field(min_length=1, max_length=30)
     excluded_topics: list[str] = Field(default_factory=list)
     description: str = ""
+    filters: ProfileFilters = Field(default_factory=ProfileFilters)
 
     @property
     def query(self) -> str:
         return ". ".join(self.interests + ([self.description] if self.description else []))
+
+
+class Source(Record):
+    id: str
+    kind: Literal["rss", "github", "arxiv", "web"]
+    locator: str
+    retention_hours: int | None = Field(default=None, gt=0)
+    name: str = ""
+    enabled: bool = True
+    shared: bool = False
+
+
+class Feedback(Record):
+    id: str
+    run_id: str
+    claim_id: str
+    label: Literal["correct", "incorrect", "unsure"]
+    note: str | None = None
+    created_at: datetime
+
+
+class CrawlEntry(Record):
+    url: str
+    status_code: int
+    etag: str | None = None
+    last_modified: str | None = None
+    content_hash: str | None = None
+    fetched_at: _AwareDatetime
+    expires_at: _AwareDatetime
 
 
 Verdict = Literal["supported", "contradicted", "not_mentioned", "unclear"]
@@ -147,6 +188,10 @@ class DigestRun(Record):
     mode: str
     backend: str
     verification_backend: str
+    prompt_version: str
+    pipeline_version: str
+    llm_provider_host: str | None = None
+    llm_model: str | None = None
     items: list[DigestItem] = Field(default_factory=list)
     trace: list[Trace] = Field(default_factory=list)
     usage: list[Usage] = Field(default_factory=list)

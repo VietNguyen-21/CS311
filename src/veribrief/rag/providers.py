@@ -9,8 +9,8 @@ from typing import Any, TypeVar
 import httpx
 from pydantic import BaseModel
 
-from .config import Credentials
-from .models import Usage
+from veribrief.core.config import Credentials
+from veribrief.core.models import Usage
 
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
 

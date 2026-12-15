@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import time
 import uuid
+from asyncio import CancelledError
 from collections.abc import Sequence
 from datetime import timedelta
-from typing import Protocol, TypedDict
+from importlib.metadata import version
+from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
-from .config import Credentials
-from .decisions import DecisionEngine, validate_evidence
-from .models import (
+from veribrief.core.config import Credentials
+from veribrief.core.models import (
     Article,
     Claim,
     DigestItem,
@@ -25,29 +26,37 @@ from .models import (
     stable_id,
     utcnow,
 )
-from .providers import ProviderError, ProviderSession
-from .retrieval import CorpusIndex, allowed_for_profile, extractive_sentences
-from .text import sentences, suspicious, tokens
+from veribrief.core.text import sentences, suspicious, tokens
+from veribrief.rag.decisions import DecisionEngine, validate_evidence
+from veribrief.rag.providers import ProviderError, ProviderSession
+from veribrief.rag.retrieval import CorpusIndex, allowed_for_profile, extractive_sentences
+from veribrief.storage.base import Repository
+
+PROMPT_VERSION = "p1"
 
 
-class RunStore(Protocol):
-    """Minimal persistence contract so the RAG graph works with SQLite or in memory."""
-
-    def articles(self, dataset: str | None = None) -> list[Article]: ...
-
-    def save_run(self, run: DigestRun) -> None: ...
+class _NodeCancelled(Exception):
+    """Carry node cancellation through the synchronous graph runner."""
 
 
-class _MemoryStore:
-    def __init__(self, articles: Sequence[Article]):
-        self._articles = list(articles)
-        self.runs: list[DigestRun] = []
+def _sequence_store(
+    articles: Sequence[Article], options: RunOptions
+) -> tuple[Repository, list[Article], RunOptions]:
+    from veribrief.storage.memory import MemoryRepository
 
-    def articles(self, dataset: str | None = None) -> list[Article]:
-        return list(self._articles)
+    as_of = options.as_of or utcnow()
+    dataset = options.dataset
+    if "dataset" not in options.model_fields_set and not any(article.is_demo for article in articles):
+        dataset = "live"
+    is_demo = dataset == "demo"
+    selected = [article for article in articles if article.is_demo == is_demo and article.published_at <= as_of]
+    effective = options.model_copy(update={"as_of": as_of, "dataset": dataset})
+    return MemoryRepository(clock=lambda: as_of), selected, effective
 
-    def save_run(self, run: DigestRun) -> None:
-        self.runs.append(run)
+
+def _require_unique_article_ids(articles: Sequence[Article]) -> None:
+    if len({article.id for article in articles}) != len(articles):
+        raise ValueError("Article IDs must be unique within the corpus")
 
 
 class DraftOutput(Record):
@@ -96,13 +105,18 @@ def resolve_backend(options: RunOptions, credentials: Credentials) -> tuple[str,
 class Pipeline:
     def __init__(
         self,
-        store: RunStore | Sequence[Article],
+        store: Repository | Sequence[Article],
         profile: Profile,
         options: RunOptions,
         credentials: Credentials,
         session: ProviderSession | None = None,
     ):
-        self.store: RunStore = _MemoryStore(store) if isinstance(store, Sequence) else store
+        self.store: Repository
+        self._input_articles: list[Article] | None = None
+        if isinstance(store, Sequence):
+            self.store, self._input_articles, options = _sequence_store(store, options)
+        else:
+            self.store = store
         self.options, self.credentials = options, credentials
         mode, backend, verifier = resolve_backend(options, credentials)
         self.session = session or ProviderSession(credentials)
@@ -115,6 +129,8 @@ class Pipeline:
             mode=mode,
             backend=backend,
             verification_backend=verifier,
+            prompt_version=PROMPT_VERSION,
+            pipeline_version=version("veribrief"),
         )
         self.current: list[Article] = []
         self.archive: list[Article] = []
@@ -123,6 +139,7 @@ class Pipeline:
         self.candidates: list[dict] = []
         self.index: CorpusIndex | None = None
         self.rounds = 0
+        self._contradicted_claim_ids: set[tuple[str, str]] = set()
         self.started = time.perf_counter()
         if options.dataset == "demo":
             self.run.warnings.append(
@@ -154,9 +171,8 @@ class Pipeline:
                 )
                 self.run.usage = list(self.session.usage)
                 self.run.decisions = self.engine.records + self.session.responses
-                self.store.save_run(self.run)
                 return result
-            except Exception:
+            except (Exception, CancelledError) as exc:
                 self.run.trace.append(
                     Trace(
                         stage=name,
@@ -165,6 +181,8 @@ class Pipeline:
                         duration_ms=(time.perf_counter() - started) * 1000,
                     )
                 )
+                if isinstance(exc, CancelledError):
+                    raise _NodeCancelled from exc
                 raise
 
         return wrapped
@@ -204,14 +222,28 @@ class Pipeline:
         )
         graph.add_edge("editor", "verifier")
         graph.add_edge("finalize", END)
-        self.store.save_run(self.run)
         try:
-            graph.compile().invoke(
-                {"run_id": self.run.run_id, "needs_revision": False}, {"recursion_limit": 25}
-            )
-        except Exception as exc:
-            self.run.status = "failed"
-            # Only known safe exception classes carry user-facing text; unknown failures are sanitized.
+            self.store.save_run(self.run)
+            try:
+                graph.compile().invoke(
+                    {"run_id": self.run.run_id, "needs_revision": False}, {"recursion_limit": 25}
+                )
+            except (CancelledError, _NodeCancelled) as exc:
+                self._finish_interrupted("cancelled")
+                raise CancelledError from exc
+            except Exception as exc:
+                self._finish_interrupted("failed", exc)
+            finally:
+                if self.run.status in {"completed", "failed", "cancelled"}:
+                    self.store.save_run(self.run)
+        finally:
+            if self.owns_session:
+                self.session.close()
+        return self.run
+
+    def _finish_interrupted(self, status: str, exc: Exception | None = None) -> None:
+        self.run.status = status
+        if exc is not None:
             self.run.error = (
                 str(exc)
                 if isinstance(exc, (ProviderError, ValueError, RuntimeError))
@@ -223,25 +255,19 @@ class Pipeline:
             ]:
                 if secret:
                     self.run.error = self.run.error.replace(secret, "[REDACTED]")
-            self.run.usage = list(self.session.usage)
-            self.run.metrics.update(
-                {"duration_ms": (time.perf_counter() - self.started) * 1000, "api_calls": self.session.calls}
-            )
-            self.store.save_run(self.run)
-        finally:
-            if self.owns_session:
-                self.session.close()
-        return self.run
+        self.run.usage = list(self.session.usage)
+        self.run.metrics.update(
+            {"duration_ms": (time.perf_counter() - self.started) * 1000, "api_calls": self.session.calls}
+        )
 
     def load(self, state):
         now = self.options.as_of or utcnow()
         cutoff = now - timedelta(days=self.options.days)
+        if self._input_articles is not None:
+            _require_unique_article_ids(self._input_articles)
+            self.store.upsert_articles(self._input_articles)
         raw = self.store.articles(self.options.dataset)
-        seen: set[str] = set()
-        for a in raw:
-            if a.id in seen:
-                raise ValueError("Article IDs must be unique within the corpus")
-            seen.add(a.id)
+        _require_unique_article_ids(raw)
         corpus = [a for a in raw if a.published_at <= now]
         self.by_id = {a.id: a for a in corpus}
         self.current = [
@@ -436,6 +462,9 @@ class Pipeline:
             "message": f"Extracted {sum(len(i.claims) for i in self.run.items)} claims for source comparison"
         }
 
+    def _has_safe_evidence(self, claim: Claim) -> bool:
+        return validate_evidence(claim, self.by_id) and not suspicious(claim.text)
+
     def verify(self, state):
         needs = False
         for item in self.run.items:
@@ -444,6 +473,11 @@ class Pipeline:
                     self.engine.verify(item.claims, [self.by_id[a] for a in item.article_ids])
                     if item.claims
                     else []
+                )
+                self._contradicted_claim_ids.update(
+                    (item.id, claim.id)
+                    for claim in item.claims
+                    if claim.verdict == "contradicted" and self._has_safe_evidence(claim)
                 )
                 if any(c.verdict != "supported" or not validate_evidence(c, self.by_id) for c in item.claims):
                     needs = True
@@ -489,13 +523,7 @@ class Pipeline:
         dropped = 0
         for item in self.run.items:
             if self.options.verify:
-                keep = [
-                    c
-                    for c in item.claims
-                    if c.verdict == "supported"
-                    and validate_evidence(c, self.by_id)
-                    and not suspicious(c.text)
-                ]
+                keep = [c for c in item.claims if c.verdict == "supported" and self._has_safe_evidence(c)]
                 dropped += len(item.claims) - len(keep)
                 item.claims = keep
                 item.status = "source_checked" if keep else "withheld"
@@ -532,6 +560,8 @@ class Pipeline:
                 "initial_claim_count": len(initial),
                 "published_claim_count": len(final),
                 "supported_claim_count": sum(c.verdict == "supported" for c in final),
+                "supported_claims": len(final) if self.options.verify else 0,
+                "contradicted_claims": len(self._contradicted_claim_ids),
                 "rejected_claim_count": initial_bad + dropped,
                 "correction_rounds": self.rounds,
                 "unsupported_rate_before": initial_bad / len(initial)

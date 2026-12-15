@@ -8,10 +8,10 @@ from functools import lru_cache
 
 from pydantic import Field
 
-from .config import Credentials
-from .models import Article, Claim, Evidence, Profile, Record, Verdict
-from .providers import ProviderError, ProviderSession
-from .text import normalize, numeric_tokens, overlap, sentences, suspicious
+from veribrief.core.config import Credentials
+from veribrief.core.models import Article, Claim, Evidence, Profile, Record, Verdict
+from veribrief.core.text import normalize, numeric_tokens, overlap, sentences, suspicious
+from veribrief.rag.providers import ProviderError, ProviderSession
 
 
 class RankedScore(Record):
