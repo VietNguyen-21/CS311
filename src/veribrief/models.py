@@ -1,0 +1,156 @@
+"""Validated contracts shared by decision backends and the RAG graph."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def stable_id(text: str, prefix: str = "") -> str:
+    return prefix + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+class Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Article(Record):
+    id: str
+    url: str
+    title: str = Field(min_length=1)
+    source: str
+    published_at: datetime
+    fetched_at: datetime = Field(default_factory=utcnow)
+    content: str = Field(min_length=30)
+    content_kind: Literal["full_text", "abstract", "feed_summary", "release_notes", "demo"] = "full_text"
+    is_demo: bool = False
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("published_at", "fetched_at")
+    @classmethod
+    def aware_time(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            raise ValueError("A timezone is required; naive timestamps are ambiguous")
+        return value.astimezone(UTC)
+
+
+class Profile(Record):
+    id: str
+    name: str = Field(min_length=1, max_length=100)
+    interests: list[str] = Field(min_length=1, max_length=30)
+    excluded_topics: list[str] = Field(default_factory=list)
+    description: str = ""
+
+    @property
+    def query(self) -> str:
+        return ". ".join(self.interests + ([self.description] if self.description else []))
+
+
+Verdict = Literal["supported", "contradicted", "not_mentioned", "unclear"]
+
+
+class Evidence(Record):
+    article_id: str
+    sentence_id: int = Field(ge=0)
+    quote: str = Field(min_length=1)
+    url: str
+
+
+class Claim(Record):
+    id: str
+    text: str = Field(min_length=1)
+    verdict: Verdict = "unclear"
+    confidence: float = Field(default=0, ge=0, le=1)
+    reason: str = "Not yet evaluated"
+    evidence: list[Evidence] = Field(default_factory=list)
+    verifier: str = "pending"
+
+
+class DigestItem(Record):
+    id: str
+    title: str
+    article_ids: list[str]
+    url: str
+    source: str
+    published_at: datetime
+    content_kind: str
+    rank_score: float
+    ranking_reason: str
+    summary: str = ""
+    initial_claims: list[Claim] = Field(default_factory=list)
+    claims: list[Claim] = Field(default_factory=list)
+    background: list[dict[str, Any]] = Field(default_factory=list)
+    what_changed: str = ""
+    translation: str = ""
+    status: str = "draft"
+
+
+class RunOptions(Record):
+    dataset: Literal["demo", "live"] = "demo"
+    mode: Literal["auto", "demo", "live"] = "auto"
+    backend: Literal["auto", "local", "llm", "cross_encoder", "jev"] = "auto"
+    embedding: Literal["lsa", "sentence_transformer"] = "lsa"
+    top_k: int = Field(default=10, ge=1, le=20)
+    candidate_k: int = Field(default=50, ge=1, le=200)
+    days: int = Field(default=7, ge=1, le=90)
+    as_of: datetime | None = None
+    deduplicate: bool = True
+    history: bool = True
+    verify: bool = True
+    routing: bool = True
+    multi_agent: bool = True
+    translate: bool = False
+    max_rounds: int = Field(default=2, ge=1, le=2)
+
+    @field_validator("as_of")
+    @classmethod
+    def aware_as_of(cls, value: datetime | None) -> datetime | None:
+        if value is not None:
+            if value.tzinfo is None:
+                raise ValueError("as_of must have a timezone")
+            return value.astimezone(UTC)
+        return value
+
+
+class Usage(Record):
+    stage: str
+    provider: str
+    model: str
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    duration_ms: float
+    cached: bool = False
+
+
+class Trace(Record):
+    stage: str
+    status: str
+    message: str
+    duration_ms: float
+    timestamp: datetime = Field(default_factory=utcnow)
+
+
+class DigestRun(Record):
+    run_id: str
+    created_at: datetime = Field(default_factory=utcnow)
+    profile: Profile
+    options: RunOptions
+    status: str = "running"
+    mode: str
+    backend: str
+    verification_backend: str
+    items: list[DigestItem] = Field(default_factory=list)
+    trace: list[Trace] = Field(default_factory=list)
+    usage: list[Usage] = Field(default_factory=list)
+    decisions: list[dict[str, Any]] = Field(default_factory=list)
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    error: str | None = None
