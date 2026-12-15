@@ -9,7 +9,7 @@ from itertools import count
 from uuid import UUID
 
 import pytest
-from pydantic import ValidationError
+from pydantic import HttpUrl, ValidationError
 
 from veribrief.core.config import Credentials
 from veribrief.core.models import (
@@ -72,6 +72,8 @@ def digest(run_id: str, **updates) -> DigestRun:
 
 
 SYNTHETIC_URL = "veribrief://paste/a_example"
+_CREDENTIAL_URL = "https://user:stored-secret@example.org/archive"
+SNAPSHOT_URL_ERROR = "Run snapshots require a bare provider hostname and URLs without userinfo"
 UNSAFE_SNAPSHOT_FIELDS = [
     pytest.param({"provider_host": "https://user:stored-secret@api.example.org"}, id="provider-url"),
     pytest.param({"provider_host": "api.example.org:443"}, id="provider-port"),
@@ -80,7 +82,14 @@ UNSAFE_SNAPSHOT_FIELDS = [
     pytest.param({"item_url": "https://user:stored-secret@example.org/news"}, id="item-userinfo"),
     pytest.param({"item_url": "https://user:stored-secret@[broken"}, id="malformed-item-url"),
     pytest.param({"evidence_url": "//user@example.org/news"}, id="evidence-userinfo"),
-    pytest.param({"background_url": "https://@example.org/archive"}, id="background-userinfo"),
+    pytest.param({"background": [{"url": "https://@example.org/archive"}]}, id="background-userinfo"),
+    pytest.param({"background": [{"url": HttpUrl(_CREDENTIAL_URL)}]}, id="background-http-url"),
+    pytest.param({"background": [{"links": [[_CREDENTIAL_URL]]}]}, id="background-nested-url-list"),
+    pytest.param(
+        {"background": [{"links": [{"ref": "ftp://:stored-secret@example.org/archive"}]}]},
+        id="background-nested-url-dict",
+    ),
+    pytest.param({"metrics": {"source_url": _CREDENTIAL_URL}}, id="metrics-url"),
 ]
 
 
@@ -89,7 +98,8 @@ def snapshot_run(
     provider_host="api.example.org",
     item_url=SYNTHETIC_URL,
     evidence_url=SYNTHETIC_URL,
-    background_url="https://example.org/archive/@solar",
+    background=None,
+    metrics=None,
 ) -> DigestRun:
     evidence = Evidence(article_id="a_example", sentence_id=0, quote=CONTENT, url=evidence_url)
     item = DigestItem(
@@ -103,9 +113,11 @@ def snapshot_run(
         rank_score=1,
         ranking_reason="match",
         claims=[Claim(id="claim", text=CONTENT, verdict="supported", evidence=[evidence])],
-        background=[{"url": background_url}],
+        background=background if background is not None else [{"url": "https://example.org/archive/@solar"}],
     )
-    return digest("snapshot", status="completed", llm_provider_host=provider_host, items=[item])
+    return digest(
+        "snapshot", status="completed", llm_provider_host=provider_host, items=[item], metrics=metrics or {}
+    )
 
 
 @pytest.fixture(params=["memory", "sqlite"])
@@ -448,8 +460,7 @@ def test_save_run_rejects_unsafe_snapshot_urls(repo_factory, fields):
     repo.save_run(valid)
     with pytest.raises(ValueError) as error:
         repo.save_run(snapshot_run(**fields))
-    assert all(value not in str(error.value) for value in fields.values())
-    assert "stored-secret" not in str(error.value)
+    assert str(error.value) == SNAPSHOT_URL_ERROR
     assert error.value.__context__ is None
     assert repo.get_run(valid.run_id) == valid
 

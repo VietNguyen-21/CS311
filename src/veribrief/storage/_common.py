@@ -1,7 +1,6 @@
 """Persistence rules shared by the repository adapters."""
 
 import re
-from collections.abc import Iterator
 from datetime import datetime, timedelta
 from hashlib import sha256
 from urllib.parse import urlsplit
@@ -13,6 +12,7 @@ from veribrief.core.text import canonical_url, normalize
 Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
+_URL_AUTHORITY_PREFIX = re.compile(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//")
 _SOURCE_ID_CONFLICT = "Source IDs must be unique"
 
 
@@ -82,39 +82,24 @@ def _is_bare_hostname(host: str) -> bool:
     return len(name) <= 253 and all(_HOST_LABEL.fullmatch(label) for label in name.split("."))
 
 
-def _unsafe_snapshot_url(url: str) -> bool:
-    try:
-        parts = urlsplit(url)
-    except ValueError:
-        return True
-    return parts.username is not None or (parts.scheme in ("http", "https") and not parts.netloc)
-
-
-def _background_urls(value: object) -> Iterator[str]:
+def _has_unsafe_url(value: object) -> bool:
     if isinstance(value, dict):
-        for key, entry in value.items():
-            if isinstance(entry, str) and isinstance(key, str) and (key == "url" or key.endswith("_url")):
-                yield entry
-            else:
-                yield from _background_urls(entry)
-    elif isinstance(value, (list, tuple)):
-        for entry in value:
-            yield from _background_urls(entry)
-
-
-def _snapshot_urls(run: DigestRun) -> Iterator[str]:
-    for item in run.items:
-        yield item.url
-        for claim in item.claims:
-            yield from (evidence.url for evidence in claim.evidence)
-        yield from _background_urls(item.background)
+        return any(_has_unsafe_url(entry) for entry in value.values())
+    if isinstance(value, list):
+        return any(_has_unsafe_url(entry) for entry in value)
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        # Keep malformed authorities out without surfacing parser diagnostics.
+        return _URL_AUTHORITY_PREFIX.match(value.lstrip()) is not None
+    return parts.username is not None or parts.password is not None
 
 
 def _check_snapshot_urls(run: DigestRun) -> None:
     host = run.llm_provider_host
-    if (host is not None and not _is_bare_hostname(host)) or any(
-        _unsafe_snapshot_url(url) for url in _snapshot_urls(run)
-    ):
+    if (host is not None and not _is_bare_hostname(host)) or _has_unsafe_url(run.model_dump(mode="json")):
         raise ValueError("Run snapshots require a bare provider hostname and URLs without userinfo")
 
 

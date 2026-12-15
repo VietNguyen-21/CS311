@@ -11,6 +11,7 @@ from test_storage_contract import (
     NOW,
     OWNER_A,
     PROFILE,
+    SNAPSHOT_URL_ERROR,
     SYNTHETIC_URL,
     UNSAFE_SNAPSHOT_FIELDS,
     article,
@@ -187,15 +188,20 @@ def test_article_values_and_run_payload_are_bound_parameters(connection):
 
 @pytest.mark.parametrize("fields", UNSAFE_SNAPSHOT_FIELDS)
 def test_save_run_rejects_unsafe_snapshot_urls_before_insert(connection, fields):
+    valid = snapshot_run()
     with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
+        repo.save_run(valid)
         with pytest.raises(ValueError) as error:
             repo.save_run(snapshot_run(**fields))
-    assert all(value not in str(error.value) for value in fields.values())
-    assert "stored-secret" not in str(error.value)
+    assert str(error.value) == SNAPSHOT_URL_ERROR
     assert error.value.__context__ is None
-    assert not any(
-        sql.startswith("insert into public.runs") for tx in connection.transactions for sql, _ in tx
-    )
+    [params] = [
+        params
+        for tx in connection.transactions
+        for sql, params in tx
+        if sql.startswith("insert into public.runs")
+    ]
+    assert params[-1].obj == valid.model_dump(mode="json")
 
 
 def test_save_run_preserves_synthetic_citation_urls(connection):
