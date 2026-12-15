@@ -2,7 +2,7 @@ import sqlite3
 import subprocess
 import sys
 from asyncio import CancelledError
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
 from itertools import count
@@ -104,6 +104,12 @@ SNAPSHOT_URL_CASES = [
     pytest.param({"item_url": "https://?name=value"}, False, id="empty-authority"),
     pytest.param({"item_url": "ws:/example.org"}, False, id="ws-one-slash"),
     pytest.param({"item_url": r"  wss://\example.org"}, False, id="wss-mixed-slashes"),
+    pytest.param({"item_url": "//u:p@h/x"}, False, id="network-path-userinfo"),
+    pytest.param({"evidence_url": r"\\u:p@h"}, False, id="network-backslashes-userinfo"),
+    pytest.param({"item_url": "https:\t//u:p@h/x"}, False, id="tab-before-authority"),
+    pytest.param({"item_url": "ht\ttps://u:p@h"}, False, id="tab-in-scheme"),
+    pytest.param({"evidence_url": "https://u:p@\nh"}, False, id="newline-in-authority"),
+    pytest.param({"item_url": " //u@h"}, False, id="network-leading-space-userinfo"),
     pytest.param(
         {"metrics": {"by_url": {"https://example.org/archive": 1}}},
         True,
@@ -118,9 +124,13 @@ SNAPSHOT_URL_CASES = [
     pytest.param({"background": [{"note": "Note: write to a@b"}]}, True, id="prose-address"),
     pytest.param({"background": [{"note": "see https://example.org"}]}, True, id="prose-link"),
     pytest.param({"claim_text": "HTTPS: adoption rose 20%"}, True, id="https-prose"),
+    pytest.param({"claim_text": "HTTPS: adoption rose"}, True, id="https-prose-control"),
     pytest.param({"summary": "FTP: deprecated"}, True, id="ftp-prose"),
     pytest.param({"evidence_quote": "http:  spaced"}, True, id="http-prose"),
-    pytest.param({"background": [{"note": "//user@example.org/news"}]}, True, id="no-scheme"),
+    pytest.param({"background": [{"note": "//user@example.org/news"}]}, False, id="network-username"),
+    pytest.param({"background": [{"note": "// TODO: ping @bob"}]}, True, id="network-looking-prose"),
+    pytest.param({"background": [{"note": "user@example.com"}]}, True, id="bare-email"),
+    pytest.param({"item_url": "https:\t//example.org/a?b=c@\r\nd"}, True, id="url-whitespace-preserved"),
     pytest.param({}, True, id="existing-valid-snapshot"),
 ]
 
@@ -507,13 +517,24 @@ def test_history_upsert_snapshot_owner_scope_and_keyset_order(repo_factory):
 
 
 @pytest.mark.parametrize(("fields", "accepted"), SNAPSHOT_URL_CASES)
-def test_save_run_snapshot_url_rule(repo_factory, fields, accepted):
-    repo = repo_factory()
+@pytest.mark.parametrize("adapter", ["memory", "sqlite"])
+def test_save_run_snapshot_url_rule(tmp_path, adapter, fields, accepted):
+    path = tmp_path / "snapshots.sqlite"
+    options = {"owner_id": OWNER_A, "clock": clock}
+    repository = (
+        SQLiteRepository(path, **options) if adapter == "sqlite" else nullcontext(MemoryRepository(**options))
+    )
     valid = snapshot_run()
-    repo.save_run(valid)
     candidate = snapshot_run(**fields)
-    check_snapshot_url_rule(repo.save_run, candidate, accepted)
-    assert repo.get_run(valid.run_id) == (candidate if accepted else valid)
+    expected = candidate if accepted else valid
+    with repository as repo:
+        repo.save_run(valid)
+        check_snapshot_url_rule(repo.save_run, candidate, accepted)
+        assert repo.get_run(valid.run_id) == expected
+    if adapter == "sqlite":
+        with SQLiteRepository(path, **options) as reopened:
+            assert reopened.get_run(valid.run_id) == expected
+            assert reopened.list_runs(limit=10) == [expected]
 
 
 def test_adlc_groups_by_requested_version_and_half_open_window(repo_factory):

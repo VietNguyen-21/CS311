@@ -11,8 +11,11 @@ from veribrief.core.text import canonical_url, normalize
 Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
+_URL_DETECTION_TRANSLATION = str.maketrans("", "", "\t\r\n")
 _SNAPSHOT_URL_PREFIX = re.compile(
-    r"(?:(?P<special>https?|wss?|ftp):(?u:(?=\S))|[a-z][a-z0-9+.-]*:(?=[/\\]))",
+    r"(?P<special>https?|wss?|ftp):(?u:(?=\S))"
+    r"|[a-z][a-z0-9+.-]*:(?=[/\\])"
+    r"|(?P<network>[/\\]{2})",
     re.ASCII | re.IGNORECASE,
 )
 _URL_AUTHORITY_END = re.compile(r"[/\\?#]")
@@ -93,14 +96,17 @@ def _has_unsafe_url(value: object) -> bool:
     if not isinstance(value, str):
         return False
 
-    text = value.lstrip()
+    text = value.translate(_URL_DETECTION_TRANSLATION).lstrip()
     prefix = _SNAPSHOT_URL_PREFIX.match(text)
     if prefix is None:
         return False
-    after_scheme = text[prefix.end() :]
-    rest = after_scheme.lstrip("/\\")
+    network_path = prefix["network"] is not None
+    after_prefix = text if network_path else text[prefix.end() :]
+    rest = after_prefix.lstrip("/\\")
     authority = _URL_AUTHORITY_END.split(rest, maxsplit=1)[0]
-    malformed_special = prefix["special"] is not None and (not authority or after_scheme != "//" + rest)
+    if network_path:
+        return "@" in authority and not any(char.isspace() for char in authority)
+    malformed_special = prefix["special"] is not None and (not authority or after_prefix != "//" + rest)
     return "@" in authority or malformed_special
 
 
