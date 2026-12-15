@@ -2,11 +2,24 @@ import json
 import logging
 import traceback
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import psycopg
 import pytest
-from test_storage_contract import HOUR, NOW, OWNER_A, PROFILE, article, clock, digest
+from test_storage_contract import (
+    HOUR,
+    NOW,
+    OWNER_A,
+    PROFILE,
+    SYNTHETIC_URL,
+    UNSAFE_SNAPSHOT_FIELDS,
+    article,
+    clock,
+    digest,
+    snapshot_run,
+)
 
+from veribrief.core.models import Source
 from veribrief.storage import Repository
 from veribrief.storage.postgres import SupabasePostgresRepository
 
@@ -170,6 +183,98 @@ def test_article_values_and_run_payload_are_bound_parameters(connection):
     assert sql.count("%s") == len(params)
     assert "private-run" in params and "private-run" not in sql
     assert params[-1].obj["decisions"] == []
+
+
+@pytest.mark.parametrize("fields", UNSAFE_SNAPSHOT_FIELDS)
+def test_save_run_rejects_unsafe_snapshot_urls_before_insert(connection, fields):
+    with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
+        with pytest.raises(ValueError) as error:
+            repo.save_run(snapshot_run(**fields))
+    assert all(value not in str(error.value) for value in fields.values())
+    assert "stored-secret" not in str(error.value)
+    assert error.value.__context__ is None
+    assert not any(
+        sql.startswith("insert into public.runs") for tx in connection.transactions for sql, _ in tx
+    )
+
+
+def test_save_run_preserves_synthetic_citation_urls(connection):
+    with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
+        repo.save_run(snapshot_run())
+    [(sql, params)] = connection.transactions[0]
+    assert sql.startswith("insert into public.runs")
+    payload = params[-1].obj
+    [item] = payload["items"]
+    assert payload["llm_provider_host"] == "api.example.org"
+    assert item["url"] == item["claims"][0]["evidence"][0]["url"] == SYNTHETIC_URL
+
+
+@pytest.mark.parametrize(("method", "arg"), [("upsert_profile", PROFILE), ("delete_profile", PROFILE.id)])
+def test_cron_rejects_profile_writes_before_sql(connection, method, arg):
+    with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
+        with pytest.raises(PermissionError, match="owner"):
+            getattr(repo, method)(arg)
+    assert connection.transactions == []
+
+
+def test_user_profile_upsert_binds_owner_uuid(connection):
+    with SupabasePostgresRepository.connect(
+        DSN, scope="user", owner_id=OWNER_A, jwt_claims=CLAIMS, clock=clock
+    ) as repo:
+        repo.upsert_profile(PROFILE)
+    [(role, _), _, (sql, params)] = connection.transactions[0]
+    assert role == "set local role authenticated"
+    assert "insert into public.profiles (uid, owner_id, id" in sql
+    assert str(params[1]) == str(OWNER_A)
+    assert params[2] == PROFILE.id
+
+
+def test_source_identity_conflict_is_reported_with_user_role_in_same_transaction(connection):
+    connection.rowcount = 0
+    source = Source(id=str(OWNER_A), kind="rss", locator="https://example.org/feed")
+    with SupabasePostgresRepository.connect(
+        DSN, scope="user", owner_id=OWNER_A, jwt_claims=CLAIMS, clock=clock
+    ) as repo:
+        with pytest.raises(ValueError, match="^Source IDs must be unique$"):
+            repo.upsert_source(source)
+    [statements] = connection.transactions
+    assert statements[0][0] == "set local role authenticated"
+    assert "on conflict (id) do nothing" in statements[3][0]
+    sql, params = statements[-1]
+    assert sql.startswith("update public.sources")
+    assert "and id = %s and kind = %s and locator = %s" in sql
+    assert sql.count("%s") == len(params)
+    assert params[-3:] == (source.id, source.kind, source.locator)
+
+
+def test_source_upsert_preserves_existing_id_on_locator_conflict(connection, monkeypatch):
+    class LocatorConflict(psycopg.errors.UniqueViolation):
+        @property
+        def diag(self):
+            return SimpleNamespace(constraint_name="sources_owner_kind_locator_key")
+
+    execute = connection.execute
+
+    def conflict(sql, params=None):
+        cursor = execute(sql, params)
+        if "on conflict (id) do nothing" in sql:
+            raise LocatorConflict()
+        return cursor
+
+    monkeypatch.setattr(connection, "execute", conflict)
+    source = Source(id=str(OWNER_A), kind="rss", locator="https://example.org/feed")
+    with SupabasePostgresRepository.connect(
+        DSN, scope="user", owner_id=OWNER_A, jwt_claims=CLAIMS, clock=clock
+    ) as repo:
+        repo.upsert_source(source)
+    [statements] = connection.transactions
+    assert "on conflict (id) do nothing" in statements[3][0]
+    assert statements[4][0] == "rollback to savepoint source_id"
+    assert statements[5][0] == "release savepoint source_id"
+    sql, params = statements[-1]
+    assert "where not exists (select 1 from public.sources" in sql
+    assert "on conflict (owner_id, kind, locator) do update set retention_hours" in sql
+    assert sql.count("%s") == len(params)
 
 
 def test_user_feedback_requires_ownership(connection):

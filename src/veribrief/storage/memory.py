@@ -14,6 +14,7 @@ from uuid import UUID
 from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, utcnow
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
+    _SOURCE_ID_CONFLICT,
     OriginKey,
     Owner,
     _article_key,
@@ -162,7 +163,7 @@ class MemoryRepository:
         key = self._owner_id, source.kind, source.locator
         with self._lock:
             if any(other != key and row.id == source.id for other, row in self._sources.items()):
-                raise ValueError("Source IDs must be unique")
+                raise ValueError(_SOURCE_ID_CONFLICT)
             previous = self._sources.get(key)
             source_id = previous.id if previous is not None else source.id
             self._sources[key] = source.model_copy(update={"id": source_id, "shared": self._owner_id is None})

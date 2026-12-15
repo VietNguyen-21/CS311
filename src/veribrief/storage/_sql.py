@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
+    _SOURCE_ID_CONFLICT,
     _article_key,
     _article_metadata,
     _content_hash,
@@ -29,6 +30,8 @@ from veribrief.storage._sql_corpus import (
 )
 
 _OWNED = "(owner_id = ? or (owner_id is null and ?))"
+_INSERT_SOURCE = """insert into main.sources
+    (id, owner_id, kind, locator, retention_hours, name, enabled, created_at)"""
 
 
 class _Cursor(Protocol):
@@ -48,7 +51,7 @@ class _SQLRepository(ABC):
     _stores_dataset = False
     _feedback_order = "created_at, id"
     _feedback_error: type[Exception] = ValueError
-    _trusted_article_owners = False
+    _profile_requires_owner = False
 
     def __init__(self, owner_id: UUID | None, retention: timedelta | None, clock: Callable[[], datetime]):
         if retention is not None and retention <= timedelta(0):
@@ -101,9 +104,7 @@ class _SQLRepository(ABC):
             return sum(self._upsert_article(execute, article, retention) for article in articles)
 
     def _upsert_article(self, execute: _Execute, article: Article, retention: timedelta | None) -> bool:
-        owner, origin, pinned = _article_metadata(
-            article, self._owner_id, trusted_owner=self._trusted_article_owners and self._owner_id is None
-        )
+        owner, origin, pinned = _article_metadata(article, self._owner_id)
         article = article.model_copy(deep=True)
         article.metadata.pop("owner_id", None)
         _, key = _article_key(article, origin)
@@ -177,6 +178,7 @@ class _SQLRepository(ABC):
             ]
 
     def upsert_profile(self, profile: Profile) -> None:
+        self._check_profile_write()
         with self._transaction(write=True) as execute:
             now = self._time(self._clock())
             execute(
@@ -201,6 +203,7 @@ class _SQLRepository(ABC):
             )
 
     def delete_profile(self, profile_id: str) -> bool:
+        self._check_profile_write()
         with self._transaction(write=True) as execute:
             return (
                 execute(
@@ -208,6 +211,10 @@ class _SQLRepository(ABC):
                 ).rowcount
                 > 0
             )
+
+    def _check_profile_write(self) -> None:
+        if self._profile_requires_owner and self._owner_id is None:
+            raise PermissionError("Postgres profile writes require a user owner")
 
     def list_sources(self) -> list[Source]:
         with self._transaction() as execute:
@@ -231,22 +238,32 @@ class _SQLRepository(ABC):
 
     def upsert_source(self, source: Source) -> None:
         with self._transaction(write=True) as execute:
-            execute(
-                f"""insert into main.sources (id, owner_id, kind, locator, retention_hours, name, enabled, created_at)
-                    values (?, ?, ?, ?, ?, ?, ?, ?)
-                    on conflict ({self._conflict_owner}, kind, locator) do update set
-                        retention_hours = excluded.retention_hours, name = excluded.name, enabled = excluded.enabled""",
-                (
-                    source.id,
-                    self._owner_id,
-                    source.kind,
-                    source.locator,
-                    source.retention_hours,
-                    source.name,
-                    source.enabled,
-                    self._time(self._clock()),
-                ),
-            )
+            self._save_source_by_locator(execute, source, self._source_params(source))
+
+    def _source_params(self, source: Source) -> tuple:
+        return (
+            source.id,
+            self._owner_id,
+            source.kind,
+            source.locator,
+            source.retention_hours,
+            source.name,
+            source.enabled,
+            self._time(self._clock()),
+        )
+
+    def _save_source_by_locator(self, execute: _Execute, source: Source, values: tuple) -> None:
+        saved = execute(
+            f"""{_INSERT_SOURCE}
+                select ?, ?, ?, ?, ?, ?, ?, ?
+                where not exists (select 1 from main.sources where id = ?
+                                  and (not coalesce({_OWNED}, false) or kind <> ? or locator <> ?))
+                on conflict ({self._conflict_owner}, kind, locator) do update set
+                    retention_hours = excluded.retention_hours, name = excluded.name, enabled = excluded.enabled""",
+            (*values, source.id, *self._owner_params, source.kind, source.locator),
+        ).rowcount
+        if not saved:
+            raise ValueError(_SOURCE_ID_CONFLICT)
 
     def delete_source(self, source_id: str) -> bool:
         with self._transaction(write=True) as execute:

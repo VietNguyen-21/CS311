@@ -15,9 +15,9 @@ import psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 
-from veribrief.core.models import DigestRun, utcnow
-from veribrief.storage._common import public_snapshot
-from veribrief.storage._sql import _Execute, _SQLRepository
+from veribrief.core.models import DigestRun, Source, utcnow
+from veribrief.storage._common import _SOURCE_ID_CONFLICT, public_snapshot
+from veribrief.storage._sql import _INSERT_SOURCE, _OWNED, _Execute, _SQLRepository
 
 _Scope = Literal["user", "reader", "cron"]
 
@@ -59,6 +59,7 @@ class SupabasePostgresRepository(_SQLRepository):
     """Request-scoped repository with transaction-local roles and claims."""
 
     _feedback_error = LookupError
+    _profile_requires_owner = True
     _encode_json = staticmethod(Jsonb)
 
     def __init__(
@@ -111,6 +112,40 @@ class SupabasePostgresRepository(_SQLRepository):
     def save_run(self, run: DigestRun) -> None:
         with self._transaction(write=True) as execute:
             self._save_run(execute, public_snapshot(run))
+
+    def upsert_source(self, source: Source) -> None:
+        with self._transaction(write=True) as execute:
+            values = self._source_params(source)
+            # The primary-key arbiter also checks IDs of rows that RLS hides from SELECT.
+            execute("savepoint source_id", ())
+            try:
+                inserted = execute(
+                    f"{_INSERT_SOURCE} values (?, ?, ?, ?, ?, ?, ?, ?) on conflict (id) do nothing", values
+                ).rowcount
+            except psycopg.errors.UniqueViolation as error:
+                if error.diag.constraint_name != "sources_owner_kind_locator_key":
+                    raise
+                execute("rollback to savepoint source_id", ())
+                execute("release savepoint source_id", ())
+                self._save_source_by_locator(execute, source, values)
+                return
+            execute("release savepoint source_id", ())
+            if not inserted:
+                updated = execute(
+                    f"""update main.sources set retention_hours = ?, name = ?, enabled = ?
+                        where {_OWNED} and id = ? and kind = ? and locator = ?""",
+                    (
+                        source.retention_hours,
+                        source.name,
+                        source.enabled,
+                        *self._owner_params,
+                        source.id,
+                        source.kind,
+                        source.locator,
+                    ),
+                ).rowcount
+                if not updated:
+                    raise ValueError(_SOURCE_ID_CONFLICT)
 
     @contextmanager
     def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:

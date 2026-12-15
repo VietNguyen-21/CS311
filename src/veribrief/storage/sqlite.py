@@ -142,13 +142,12 @@ commit;
 
 
 class SQLiteRepository(_SQLRepository):
-    """Owns a local connection. System scope accepts trusted article seeds with owner metadata."""
+    """Owns a local connection and binds writes to one owner."""
 
     _conflict_owner = "coalesce(owner_id, '')"
     _article_position = "rowid"
     _stores_dataset = True
     _feedback_order = "created_at, rowid"
-    _trusted_article_owners = True
     _encode_json = staticmethod(json.dumps)
     _decode_json = staticmethod(json.loads)
 
