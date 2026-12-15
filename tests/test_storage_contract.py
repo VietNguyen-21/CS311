@@ -9,7 +9,7 @@ from itertools import count
 from uuid import UUID
 
 import pytest
-from pydantic import HttpUrl, ValidationError
+from pydantic import ValidationError
 
 from veribrief.core.config import Credentials
 from veribrief.core.models import (
@@ -73,65 +73,49 @@ def digest(run_id: str, **updates) -> DigestRun:
 
 
 SYNTHETIC_URL = "veribrief://paste/a_example"
-_CREDENTIAL_URL = "https://user:stored-secret@example.org/archive"
 SNAPSHOT_URL_ERROR = "Run snapshots require a bare provider hostname and URLs without userinfo"
+_SNAPSHOT_URLS = [
+    ("password", "https://u:p@h/x", False),
+    ("username", "https://u@h/x", False),
+    ("one-slash", "https:/u:p@h/x", False),
+    ("three-slashes", "https:///u:p@h/x", False),
+    ("network-path", "//u:p@h/x", False),
+    ("leading-control", "\x01https://u:p@h/x", False),
+    ("embedded-tab", "https:\t//u:p@h/x", False),
+    ("path-space", "https://h/a b", False),
+    ("backslash", r"https://h\x", False),
+    ("ftp", "ftp://h/x", False),
+    ("javascript", "javascript:alert(1)", False),
+    ("synthetic-parent-path", "veribrief://paste/../x", False),
+    ("invalid-ipv6", "https://[broken/x", False),
+    ("query-at-sign", "https://example.org/a?b=c@d", True),
+    ("uppercase-scheme", "HTTPS://Example.org/x", True),
+    ("synthetic-paste", "veribrief://paste/a_x", True),
+    ("synthetic-upload", "veribrief://upload/a_y", True),
+]
+_SNAPSHOT_FREE_TEXT = [
+    ("url-in-free-text", "https://u:p@h"),
+    ("multiline-label", "HTTPS:\nAdoption rose"),
+    ("todo-comment", "// TODO: ping @bob"),
+]
 SNAPSHOT_URL_CASES = [
+    pytest.param({field: url}, accepted, id=f"{field}-{label}")
+    for field in ("item_url", "evidence_url", "background_url")
+    for label, url, accepted in _SNAPSHOT_URLS
+] + [
     pytest.param({"provider_host": "https://user:stored-secret@api.example.org"}, False, id="provider-url"),
     pytest.param({"provider_host": "api.example.org:443"}, False, id="provider-port"),
     pytest.param({"provider_host": "api.example.org/v1"}, False, id="provider-path"),
     pytest.param({"provider_host": "user@api.example.org"}, False, id="provider-userinfo"),
-    pytest.param({"item_url": _CREDENTIAL_URL}, False, id="item-userinfo"),
-    pytest.param({"item_url": "https://user:stored-secret@[broken"}, False, id="malformed-item-url"),
-    pytest.param({"evidence_url": _CREDENTIAL_URL}, False, id="evidence-userinfo"),
-    pytest.param({"background": [{"url": "https://@example.org/archive"}]}, False, id="background-userinfo"),
-    pytest.param({"background": [{"url": HttpUrl(_CREDENTIAL_URL)}]}, False, id="background-http-url"),
-    pytest.param({"background": [{"links": [[_CREDENTIAL_URL]]}]}, False, id="background-nested-url-list"),
-    pytest.param(
-        {"background": [{"links": [{"ref": "ftp://:stored-secret@example.org/archive"}]}]},
-        False,
-        id="background-nested-url-dict",
+    pytest.param({"background_url": None}, False, id="background-url-not-string"),
+    *(
+        pytest.param(
+            {"claim_text": text, "summary": text, "evidence_quote": text, "metrics": {text: 1}},
+            True,
+            id=label,
+        )
+        for label, text in _SNAPSHOT_FREE_TEXT
     ),
-    pytest.param({"metrics": {"source_url": _CREDENTIAL_URL}}, False, id="metrics-url"),
-    pytest.param({"metrics": {"by_url": {_CREDENTIAL_URL: 1}}}, False, id="metrics-url-key"),
-    pytest.param({"background": [{"links": [{_CREDENTIAL_URL: "source"}]}]}, False, id="background-url-key"),
-    pytest.param({"item_url": "https:/u:p@h/x"}, False, id="one-slash"),
-    pytest.param({"evidence_url": "https:///u:p@h/x"}, False, id="three-slashes"),
-    pytest.param({"item_url": "https:u:p@h/x"}, False, id="no-slash"),
-    pytest.param({"item_url": r"https:\u:p@h"}, False, id="backslash"),
-    pytest.param({"item_url": "HTTPS://U:P@H"}, False, id="uppercase"),
-    pytest.param({"item_url": "ftp://u@h"}, False, id="ftp-userinfo"),
-    pytest.param({"item_url": "https:/example.org"}, False, id="one-slash-no-userinfo"),
-    pytest.param({"item_url": "https://?name=value"}, False, id="empty-authority"),
-    pytest.param({"item_url": "ws:/example.org"}, False, id="ws-one-slash"),
-    pytest.param({"item_url": r"  wss://\example.org"}, False, id="wss-mixed-slashes"),
-    pytest.param({"item_url": "//u:p@h/x"}, False, id="network-path-userinfo"),
-    pytest.param({"evidence_url": r"\\u:p@h"}, False, id="network-backslashes-userinfo"),
-    pytest.param({"item_url": "https:\t//u:p@h/x"}, False, id="tab-before-authority"),
-    pytest.param({"item_url": "ht\ttps://u:p@h"}, False, id="tab-in-scheme"),
-    pytest.param({"evidence_url": "https://u:p@\nh"}, False, id="newline-in-authority"),
-    pytest.param({"item_url": " //u@h"}, False, id="network-leading-space-userinfo"),
-    pytest.param(
-        {"metrics": {"by_url": {"https://example.org/archive": 1}}},
-        True,
-        id="safe-url-key",
-    ),
-    pytest.param(
-        {"item_url": "veribrief://paste/a_x", "evidence_url": "veribrief://paste/a_x"},
-        True,
-        id="synthetic-citation",
-    ),
-    pytest.param({"item_url": "https://example.org/a?b=c@d"}, True, id="query-at-sign"),
-    pytest.param({"background": [{"note": "Note: write to a@b"}]}, True, id="prose-address"),
-    pytest.param({"background": [{"note": "see https://example.org"}]}, True, id="prose-link"),
-    pytest.param({"claim_text": "HTTPS: adoption rose 20%"}, True, id="https-prose"),
-    pytest.param({"claim_text": "HTTPS: adoption rose"}, True, id="https-prose-control"),
-    pytest.param({"summary": "FTP: deprecated"}, True, id="ftp-prose"),
-    pytest.param({"evidence_quote": "http:  spaced"}, True, id="http-prose"),
-    pytest.param({"background": [{"note": "//user@example.org/news"}]}, False, id="network-username"),
-    pytest.param({"background": [{"note": "// TODO: ping @bob"}]}, True, id="network-looking-prose"),
-    pytest.param({"background": [{"note": "user@example.com"}]}, True, id="bare-email"),
-    pytest.param({"item_url": "https:\t//example.org/a?b=c@\r\nd"}, True, id="url-whitespace-preserved"),
-    pytest.param({}, True, id="existing-valid-snapshot"),
 ]
 
 
@@ -143,7 +127,7 @@ def snapshot_run(
     claim_text=CONTENT,
     summary="",
     evidence_quote=CONTENT,
-    background=None,
+    background_url="https://example.org/archive/@solar",
     metrics=None,
 ) -> DigestRun:
     evidence = Evidence(article_id="a_example", sentence_id=0, quote=evidence_quote, url=evidence_url)
@@ -159,7 +143,7 @@ def snapshot_run(
         ranking_reason="match",
         summary=summary,
         claims=[Claim(id="claim", text=claim_text, verdict="supported", evidence=[evidence])],
-        background=background if background is not None else [{"url": "https://example.org/archive/@solar"}],
+        background=[{"url": background_url}],
     )
     return digest(
         "snapshot", status="completed", llm_provider_host=provider_host, items=[item], metrics=metrics or {}

@@ -11,14 +11,10 @@ from veribrief.core.text import canonical_url, normalize
 Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
-_URL_DETECTION_TRANSLATION = str.maketrans("", "", "\t\r\n")
-_SNAPSHOT_URL_PREFIX = re.compile(
-    r"(?P<special>https?|wss?|ftp):(?u:(?=\S))"
-    r"|[a-z][a-z0-9+.-]*:(?=[/\\])"
-    r"|(?P<network>[/\\]{2})",
-    re.ASCII | re.IGNORECASE,
+_SNAPSHOT_SYNTHETIC_URL = re.compile(r"veribrief://(?:paste|upload)/[A-Za-z0-9_]+")
+_SNAPSHOT_HTTP_URL = re.compile(
+    r"https?://[^\x00-\x20\x7f\\@/?#]+(?:[/?#][^\x00-\x20\x7f\\]*)?", re.ASCII | re.IGNORECASE
 )
-_URL_AUTHORITY_END = re.compile(r"[/\\?#]")
 _SOURCE_ID_CONFLICT = "Source IDs must be unique"
 
 
@@ -88,32 +84,33 @@ def _is_bare_hostname(host: str) -> bool:
     return len(name) <= 253 and all(_HOST_LABEL.fullmatch(label) for label in name.split("."))
 
 
-def _has_unsafe_url(value: object) -> bool:
-    if isinstance(value, dict):
-        return any(_has_unsafe_url(key) or _has_unsafe_url(entry) for key, entry in value.items())
-    if isinstance(value, list):
-        return any(_has_unsafe_url(entry) for entry in value)
-    if not isinstance(value, str):
+def _is_snapshot_url(url: object) -> bool:
+    if not isinstance(url, str):
         return False
-
-    text = value.translate(_URL_DETECTION_TRANSLATION).lstrip()
-    prefix = _SNAPSHOT_URL_PREFIX.match(text)
-    if prefix is None:
+    if _SNAPSHOT_SYNTHETIC_URL.fullmatch(url):
+        return True
+    if not _SNAPSHOT_HTTP_URL.fullmatch(url):
         return False
-    network_path = prefix["network"] is not None
-    after_prefix = text if network_path else text[prefix.end() :]
-    rest = after_prefix.lstrip("/\\")
-    authority = _URL_AUTHORITY_END.split(rest, maxsplit=1)[0]
-    if network_path:
-        return "@" in authority and not any(char.isspace() for char in authority)
-    malformed_special = prefix["special"] is not None and (not authority or after_prefix != "//" + rest)
-    return "@" in authority or malformed_special
+    try:
+        canonical_url(url)
+    except ValueError:
+        return False
+    return True
 
 
 def _check_snapshot_urls(run: DigestRun) -> None:
+    error = "Run snapshots require a bare provider hostname and URLs without userinfo"
     host = run.llm_provider_host
-    if (host is not None and not _is_bare_hostname(host)) or _has_unsafe_url(run.model_dump(mode="json")):
-        raise ValueError("Run snapshots require a bare provider hostname and URLs without userinfo")
+    if host is not None and not _is_bare_hostname(host):
+        raise ValueError(error)
+    for item in run.items:
+        urls = (
+            item.url,
+            *(evidence.url for claim in item.claims for evidence in claim.evidence),
+            *(source.get("url") for source in item.background),
+        )
+        if not all(_is_snapshot_url(url) for url in urls):
+            raise ValueError(error)
 
 
 # shortcut: Phase 3 moves this to services.public_run(); then adapters store the already-public run and this
