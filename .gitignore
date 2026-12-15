@@ -17,3 +17,13 @@ data/collections/
 artifacts/runtime/
 artifacts/*.zip
 *.egg-info/
+
+# Local agent & orchestra files (never commit or push to GitHub/Vercel)
+.agents/
+.claude/
+AGENTS.md
+CLAUDE.md
+docs/ORCHESTRA_RUNBOOK.md
+docs/CODEBASE_MAP.md
+docs/specs/
+docs/reviews/

@@ -27,6 +27,7 @@ addopts = "-q"
 [tool.ruff]
 line-length = 110
 target-version = "py311"
+extend-exclude = [".agents/skills", ".claude/skills"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "F", "I", "B"]
