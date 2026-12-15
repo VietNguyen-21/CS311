@@ -12,7 +12,7 @@ Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
 _SNAPSHOT_URL_PREFIX = re.compile(
-    r"(?:(?P<special>https?|wss?|ftp):|[a-z][a-z0-9+.-]*:(?=[/\\]))",
+    r"(?:(?P<special>https?|wss?|ftp):(?u:(?=\S))|[a-z][a-z0-9+.-]*:(?=[/\\]))",
     re.ASCII | re.IGNORECASE,
 )
 _URL_AUTHORITY_END = re.compile(r"[/\\?#]")

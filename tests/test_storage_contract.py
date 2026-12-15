@@ -117,6 +117,9 @@ SNAPSHOT_URL_CASES = [
     pytest.param({"item_url": "https://example.org/a?b=c@d"}, True, id="query-at-sign"),
     pytest.param({"background": [{"note": "Note: write to a@b"}]}, True, id="prose-address"),
     pytest.param({"background": [{"note": "see https://example.org"}]}, True, id="prose-link"),
+    pytest.param({"claim_text": "HTTPS: adoption rose 20%"}, True, id="https-prose"),
+    pytest.param({"summary": "FTP: deprecated"}, True, id="ftp-prose"),
+    pytest.param({"evidence_quote": "http:  spaced"}, True, id="http-prose"),
     pytest.param({"background": [{"note": "//user@example.org/news"}]}, True, id="no-scheme"),
     pytest.param({}, True, id="existing-valid-snapshot"),
 ]
@@ -127,10 +130,13 @@ def snapshot_run(
     provider_host="api.example.org",
     item_url=SYNTHETIC_URL,
     evidence_url=SYNTHETIC_URL,
+    claim_text=CONTENT,
+    summary="",
+    evidence_quote=CONTENT,
     background=None,
     metrics=None,
 ) -> DigestRun:
-    evidence = Evidence(article_id="a_example", sentence_id=0, quote=CONTENT, url=evidence_url)
+    evidence = Evidence(article_id="a_example", sentence_id=0, quote=evidence_quote, url=evidence_url)
     item = DigestItem(
         id="item",
         title="Solar microgrid",
@@ -141,7 +147,8 @@ def snapshot_run(
         content_kind="full_text",
         rank_score=1,
         ranking_reason="match",
-        claims=[Claim(id="claim", text=CONTENT, verdict="supported", evidence=[evidence])],
+        summary=summary,
+        claims=[Claim(id="claim", text=claim_text, verdict="supported", evidence=[evidence])],
         background=background if background is not None else [{"url": "https://example.org/archive/@solar"}],
     )
     return digest(
