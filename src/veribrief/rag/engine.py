@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from .config import Credentials
-from .models import Article, DigestRun, Profile, RunOptions
-from .pipeline import Pipeline
-from .providers import ProviderSession
-from .retrieval import CorpusIndex
+from veribrief.core.config import Credentials
+from veribrief.core.models import Article, DigestRun, Profile, RunOptions
+from veribrief.rag.pipeline import Pipeline
+from veribrief.rag.providers import ProviderSession
+from veribrief.rag.retrieval import CorpusIndex
 
 
 def build_index(

@@ -11,9 +11,8 @@ from typing import Protocol, TypedDict
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
-from .config import Credentials
-from .decisions import DecisionEngine, validate_evidence
-from .models import (
+from veribrief.core.config import Credentials
+from veribrief.core.models import (
     Article,
     Claim,
     DigestItem,
@@ -25,9 +24,10 @@ from .models import (
     stable_id,
     utcnow,
 )
-from .providers import ProviderError, ProviderSession
-from .retrieval import CorpusIndex, allowed_for_profile, extractive_sentences
-from .text import sentences, suspicious, tokens
+from veribrief.core.text import sentences, suspicious, tokens
+from veribrief.rag.decisions import DecisionEngine, validate_evidence
+from veribrief.rag.providers import ProviderError, ProviderSession
+from veribrief.rag.retrieval import CorpusIndex, allowed_for_profile, extractive_sentences
 
 
 class RunStore(Protocol):

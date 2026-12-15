@@ -16,10 +16,10 @@ from veribrief import (
     build_index,
     run_rag,
 )
-from veribrief.decisions import DecisionEngine, local_verify, validate_evidence
-from veribrief.providers import ProviderError, ProviderSession
-from veribrief.retrieval import chunk_article, rrf
-from veribrief.text import canonical_url
+from veribrief.core.text import canonical_url
+from veribrief.rag.decisions import DecisionEngine, local_verify, validate_evidence
+from veribrief.rag.providers import ProviderError, ProviderSession
+from veribrief.rag.retrieval import chunk_article, rrf
 
 AS_OF = datetime(2026, 10, 14, tzinfo=UTC)
 LEAD = "The Orion team deployed 120 solar panels at the new microgrid."
@@ -98,8 +98,8 @@ def test_local_graph_ranks_deduplicates_and_verifies(corpus, profile, monkeypatc
     def unexpected_api_call(*args, **kwargs):
         pytest.fail("Local processing tried to use an API")
 
-    monkeypatch.setattr("veribrief.providers.ProviderSession._post", unexpected_api_call)
-    monkeypatch.setattr("veribrief.config.Credentials.from_env", unexpected_api_call)
+    monkeypatch.setattr("veribrief.rag.providers.ProviderSession._post", unexpected_api_call)
+    monkeypatch.setattr("veribrief.core.config.Credentials.from_env", unexpected_api_call)
     result = run_rag(
         corpus,
         profile,
@@ -170,7 +170,7 @@ def test_local_verifier_citations_and_prompt_injection(corpus):
 
 def test_editor_removes_contradicted_claim_then_reverifies(corpus, profile, monkeypatch):
     monkeypatch.setattr(
-        "veribrief.pipeline.extractive_sentences",
+        "veribrief.rag.pipeline.extractive_sentences",
         lambda *_: [(0, LEAD), (1, WRONG_NUMBER)],
     )
     result = run_rag(corpus[:1], profile, RunOptions(mode="demo", as_of=AS_OF))
@@ -342,7 +342,7 @@ def test_decision_backends_contracts(corpus, profile, monkeypatch):
     assert jev_engine.verify([Claim(id="c", text=LEAD)], articles)[0].verdict == "supported"
     jev_session.close()
 
-    from veribrief import decisions, retrieval
+    from veribrief.rag import decisions, retrieval
 
     class FakeCrossEncoder:
         def predict(self, pairs, **kwargs):

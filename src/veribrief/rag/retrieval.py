@@ -13,8 +13,8 @@ from functools import lru_cache
 
 import numpy as np
 
-from .models import Article, Profile
-from .text import sentences, suspicious, tokens
+from veribrief.core.models import Article, Profile
+from veribrief.core.text import sentences, suspicious, tokens
 
 
 @dataclass(frozen=True)

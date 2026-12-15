@@ -1,9 +1,9 @@
 """VeriBrief: evidence-first personalized technology briefs (RAG core)."""
 
-from .config import Credentials
-from .engine import build_index, run_rag
-from .models import Article, Claim, DigestItem, DigestRun, Evidence, Profile, RunOptions, Trace
-from .retrieval import CorpusIndex
+from veribrief.core.config import Credentials
+from veribrief.core.models import Article, Claim, DigestItem, DigestRun, Evidence, Profile, RunOptions, Trace
+from veribrief.rag.engine import build_index, run_rag
+from veribrief.rag.retrieval import CorpusIndex
 
 __version__ = "0.1.0"
 
