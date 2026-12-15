@@ -222,21 +222,20 @@ class MemoryRepository:
             return [entry.model_copy() for entry in entries]
 
     def save_run(self, run: DigestRun) -> None:
-        supported = contradicted = 0
+        # shortcut: moves to services.public_run() when services exists (Wave 1, F-11)
         snapshot = run.model_copy(deep=True, update={"decisions": []})
         for item in snapshot.items:
-            if snapshot.status == "completed" and snapshot.options.verify:
-                supported += sum(claim.verdict == "supported" for claim in item.claims)
-                # Phase 1 records verifier contradictions in the initial claims before editing.
-                contradicted += sum(claim.verdict == "contradicted" for claim in item.initial_claims)
-            else:
+            if snapshot.status != "completed" or not snapshot.options.verify:
                 item.summary = ""
             if snapshot.status != "completed":
                 item.claims = []
             item.initial_claims = []
         with self._lock:
             self._runs[run.run_id] = _RunRow(
-                snapshot, supported, contradicted, run.metrics.get("duration_ms")
+                snapshot,
+                snapshot.metrics.get("supported_claims", 0),
+                snapshot.metrics.get("contradicted_claims", 0),
+                snapshot.metrics.get("duration_ms"),
             )
 
     def get_run(self, run_id: str) -> DigestRun | None:

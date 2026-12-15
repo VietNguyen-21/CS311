@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 
 def utcnow() -> datetime:
@@ -24,24 +24,26 @@ class Record(BaseModel):
 ContentKind = Literal["full_text", "abstract", "feed_summary", "release_notes", "demo"]
 
 
+def _aware_time(value: datetime) -> datetime:
+    if value.utcoffset() is None:
+        raise ValueError("A timezone is required; naive timestamps are ambiguous")
+    return value.astimezone(UTC)
+
+
+_AwareDatetime = Annotated[datetime, AfterValidator(_aware_time)]
+
+
 class Article(Record):
     id: str
     url: str
     title: str = Field(min_length=1)
     source: str
-    published_at: datetime
-    fetched_at: datetime = Field(default_factory=utcnow)
+    published_at: _AwareDatetime
+    fetched_at: _AwareDatetime = Field(default_factory=utcnow)
     content: str = Field(min_length=30)
     content_kind: ContentKind = "full_text"
     is_demo: bool = False
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("published_at", "fetched_at")
-    @classmethod
-    def aware_time(cls, value: datetime) -> datetime:
-        if value.tzinfo is None:
-            raise ValueError("A timezone is required; naive timestamps are ambiguous")
-        return value.astimezone(UTC)
 
 
 class ProfileFilters(Record):
@@ -88,8 +90,8 @@ class CrawlEntry(Record):
     etag: str | None = None
     last_modified: str | None = None
     content_hash: str | None = None
-    fetched_at: datetime
-    expires_at: datetime
+    fetched_at: _AwareDatetime
+    expires_at: _AwareDatetime
 
 
 Verdict = Literal["supported", "contradicted", "not_mentioned", "unclear"]
