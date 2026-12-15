@@ -1,0 +1,369 @@
+from asyncio import CancelledError
+from datetime import UTC, datetime, timedelta
+from importlib.metadata import version
+from uuid import UUID
+
+import pytest
+
+from veribrief.core.config import Credentials
+from veribrief.core.models import (
+    Article,
+    Claim,
+    CrawlEntry,
+    DigestItem,
+    DigestRun,
+    Evidence,
+    Profile,
+    ProfileFilters,
+    RunOptions,
+    Source,
+    stable_id,
+)
+from veribrief.core.text import normalize, sentences
+from veribrief.rag.decisions import validate_evidence
+from veribrief.rag.pipeline import Pipeline
+from veribrief.storage import MemoryRepository, Repository
+
+NOW = datetime(2026, 10, 14, tzinfo=UTC)
+HOUR = timedelta(hours=1)
+OWNER_A = UUID(int=1)
+OWNER_B = UUID(int=2)
+CONTENT = "The team deployed 120 solar panels at a new microgrid."
+PROFILE = Profile(id="energy", name="Energy reader", interests=["solar microgrid"])
+OPTIONS = RunOptions(dataset="demo", mode="demo", as_of=NOW)
+
+
+def clock() -> datetime:
+    return NOW
+
+
+def article(article_id: str, **updates) -> Article:
+    data = {
+        "id": article_id,
+        "url": f"https://example.org/{article_id}",
+        "title": "Solar microgrid",
+        "source": "Example News",
+        "published_at": NOW - HOUR,
+        "fetched_at": NOW,
+        "content": CONTENT,
+    }
+    return Article.model_validate(data | updates)
+
+
+def digest(run_id: str, **updates) -> DigestRun:
+    data = {
+        "run_id": run_id,
+        "created_at": NOW,
+        "profile": PROFILE,
+        "options": OPTIONS,
+        "mode": "demo",
+        "backend": "local",
+        "verification_backend": "local",
+        "prompt_version": "p1",
+        "pipeline_version": "0.1.0",
+    }
+    return DigestRun.model_validate(data | updates)
+
+
+@pytest.mark.parametrize("terminal", ["completed", "failed", "cancelled"])
+def test_pipeline_saves_start_and_terminal_only(terminal, monkeypatch):
+    saved: list[DigestRun] = []
+
+    class RecordingRepository(MemoryRepository):
+        def save_run(self, run: DigestRun) -> None:
+            saved.append(run.model_copy(deep=True))
+            super().save_run(run)
+
+    repo: Repository = RecordingRepository([article("demo", is_demo=True)], clock=clock)
+    assert isinstance(repo, Repository)
+    assert {name for name in vars(Repository) if not name.startswith("_")} == {
+        "articles",
+        "save_run",
+        "upsert_articles",
+        "purge_expired",
+        "list_profiles",
+        "upsert_profile",
+        "delete_profile",
+        "list_sources",
+        "upsert_source",
+        "delete_source",
+        "get_crawl",
+        "put_crawl",
+        "add_feedback",
+        "list_feedback",
+        "get_run",
+        "list_runs",
+        "adlc_metrics",
+    }
+    pipeline = Pipeline(repo, PROFILE, OPTIONS, Credentials())
+
+    def stop(_state):
+        if terminal == "cancelled":
+            raise CancelledError
+        raise RuntimeError("test writer failure")
+
+    if terminal != "completed":
+        monkeypatch.setattr(pipeline, "writer", stop)
+    if terminal == "cancelled":
+        with pytest.raises(CancelledError):
+            pipeline.execute()
+    else:
+        assert pipeline.execute().status == terminal
+
+    assert [run.status for run in saved] == ["running", terminal]
+    started, finished = saved
+    assert started.run_id == finished.run_id
+    assert started.trace == []
+    assert started.prompt_version == "p1"
+    assert started.pipeline_version == version("veribrief")
+    assert started.llm_provider_host is started.llm_model is None
+    assert finished.trace[-1].stage == ("finalize" if terminal == "completed" else "writer")
+    stored = repo.get_run(finished.run_id)
+    assert stored is not None and stored.status == terminal
+    assert stored.decisions == []
+    assert all(not item.initial_claims for item in stored.items)
+    if terminal == "completed":
+        assert stored.items[0].claims == finished.items[0].claims
+    else:
+        assert all(not item.summary and not item.claims for item in stored.items)
+
+
+def test_sequence_uses_as_of_clock_and_requested_dataset():
+    as_of = datetime(2099, 1, 1, tzinfo=UTC)
+    corpus = (
+        article("demo", is_demo=True, published_at=as_of),
+        article("live", published_at=as_of),
+        article("future", is_demo=True, published_at=as_of + HOUR),
+    )
+    options = OPTIONS.model_copy(update={"as_of": as_of})
+    result = Pipeline(corpus, PROFILE, options, Credentials()).execute()
+    assert result.status == "completed"
+    assert [item.article_ids for item in result.items] == [["demo"]]
+
+
+def test_upsert_is_idempotent_and_updates_article():
+    repo = MemoryRepository(clock=clock)
+    batch = [article("one"), article("two")]
+    assert repo.upsert_articles(batch) == 2
+    assert repo.upsert_articles(batch) == 0
+    updated = batch[0].model_copy(
+        update={"content": f"{CONTENT} The team plans to expand.", "fetched_at": NOW + HOUR}
+    )
+    assert repo.upsert_articles([updated]) == 0
+    assert repo.articles() == [updated, batch[1]]
+
+
+def test_web_and_synthetic_origins_have_distinct_keys_and_valid_evidence():
+    repo = MemoryRepository(clock=clock)
+    web = article("web", url="https://EXAMPLE.org/solar?utm_source=test#top")
+    web_canonical = web.model_copy(update={"url": "https://example.org/solar"})
+    paste = article("paste", metadata={"origin_type": "paste"})
+    paste_again = article("paste-again", content=f"  {CONTENT}  ", metadata={"origin_type": "paste"})
+    upload = article("upload", metadata={"origin_type": "upload"})
+    assert repo.upsert_articles([web, web_canonical, paste, paste_again, upload]) == 3
+    assert repo.upsert_articles([web_canonical, paste, upload]) == 0
+    assert len(repo.articles("live")) == 3
+    for stored in repo.articles("live"):
+        origin = stored.metadata.get("origin_type", "web")
+        if origin != "web":
+            assert stored.id == stable_id(origin + "\n" + normalize(CONTENT), "a_")
+            assert stored.url == f"veribrief://{origin}/{stored.id}"
+        quote = sentences(stored.content)[0]
+        evidence = Evidence(article_id=stored.id, sentence_id=0, quote=quote, url=stored.url)
+        claim = Claim(id="claim", text=quote, evidence=[evidence])
+        assert validate_evidence(claim, {stored.id: stored})
+
+
+def test_conflicting_article_id_does_not_partially_write_batch():
+    existing = article("one")
+    repo = MemoryRepository([existing], clock=clock)
+    with pytest.raises(ValueError, match="Article IDs must be unique"):
+        repo.upsert_articles(
+            [article("two"), existing.model_copy(update={"url": "https://example.org/other"})]
+        )
+    assert repo.articles() == [existing]
+
+
+def test_retention_default_override_no_expiry_and_demo():
+    row = article("default", fetched_at=NOW - HOUR)
+    override = article("override", fetched_at=NOW - HOUR)
+    demo = article("demo", is_demo=True, fetched_at=NOW - HOUR)
+    repo = MemoryRepository([row, demo], retention=HOUR, clock=clock)
+    assert repo.upsert_articles([override], retention_hours=3) == 1
+    assert [a.id for a in repo.articles()] == ["demo", "override"]
+    assert repo.purge_expired(NOW) == 1
+    assert repo.purge_expired(NOW + HOUR) == 0
+    assert repo.purge_expired(NOW + 2 * HOUR) == 1
+    assert repo.purge_expired(NOW + 100 * HOUR) == 0
+    assert repo.articles() == [demo]
+
+    forever = MemoryRepository([row], clock=clock)
+    assert forever.purge_expired(NOW + 100 * HOUR) == 0
+    assert forever.articles() == [row]
+
+
+def test_reupsert_refreshes_expiry_and_preserves_pin():
+    old = article("old", fetched_at=NOW - 2 * HOUR)
+    pinned = article("pin", fetched_at=NOW - 2 * HOUR, metadata={"pinned": True})
+    stale = article("stale", fetched_at=NOW - HOUR)
+    repo = MemoryRepository([old, pinned, stale], retention=HOUR, clock=clock)
+    assert [a.id for a in repo.articles()] == ["pin"]
+    assert (
+        repo.upsert_articles(
+            [old.model_copy(update={"fetched_at": NOW}), pinned.model_copy(update={"metadata": {}})]
+        )
+        == 0
+    )
+    assert repo.purge_expired(NOW) == 1
+    assert [a.id for a in repo.articles()] == ["old", "pin"]
+    assert repo.purge_expired(NOW + HOUR) == 1
+    assert [a.id for a in repo.articles()] == ["pin"]
+
+
+def test_owner_visibility_shadowing_and_dataset_filter():
+    rows = [
+        article("shared"),
+        article("shadowed", title="Shared version"),
+        article("shadowed", title="Owned version", metadata={"owner_id": OWNER_A}),
+        article("private", metadata={"owner_id": OWNER_A}),
+        article("other", metadata={"owner_id": OWNER_B}),
+        article("demo", is_demo=True),
+        article("future", published_at=NOW + HOUR),
+    ]
+    system = MemoryRepository(rows, clock=clock)
+    assert {a.id for a in system.articles("live")} == {"shared", "shadowed"}
+    assert [a.id for a in system.articles("demo")] == ["demo"]
+    owned = MemoryRepository(rows, owner_id=OWNER_A, clock=clock)
+    assert {a.id: a.title for a in owned.articles()} == {
+        "shared": "Solar microgrid",
+        "shadowed": "Owned version",
+        "private": "Solar microgrid",
+        "demo": "Solar microgrid",
+    }
+    only_a = MemoryRepository(owner_id=OWNER_A, clock=clock)
+    assert only_a.upsert_articles([article("bound", metadata={"owner_id": OWNER_B})]) == 1
+    assert [a.id for a in only_a.articles()] == ["bound"]
+
+
+def test_purge_scopes_and_counts_article_rows_only():
+    rows = [
+        article(label, fetched_at=NOW - HOUR, metadata={"owner_id": owner})
+        for label, owner in [("shared", None), ("one", OWNER_A), ("two", OWNER_B)]
+    ] + [
+        article("visible"),
+        article("pinned", fetched_at=NOW - HOUR, metadata={"pinned": True, "owner_id": OWNER_B}),
+    ]
+    owned = MemoryRepository(rows, owner_id=OWNER_A, retention=HOUR, clock=clock)
+    system = MemoryRepository(rows, retention=HOUR, clock=clock)
+    assert {a.id for a in system.articles()} == {"visible"}
+    assert owned.purge_expired(NOW) == 1
+    assert system.purge_expired(NOW) == 3
+    assert owned.purge_expired(NOW) == system.purge_expired(NOW) == 0
+
+
+def test_history_upsert_snapshot_owner_scope_and_keyset_order():
+    owned = MemoryRepository(owner_id=OWNER_A, clock=clock)
+    other = MemoryRepository(owner_id=OWNER_B, clock=clock)
+    older = digest("z", created_at=NOW - HOUR)
+    first = digest("a")
+    second = digest("b")
+    other.save_run(digest("other"))
+    for run in (older, first, second):
+        owned.save_run(run)
+    first.status = "completed"
+    assert owned.get_run(first.run_id).status == "running"
+    owned.save_run(first)
+    assert owned.get_run(first.run_id) == first
+    assert owned.get_run("other") is None
+    page = owned.list_runs(2)
+    assert page == [second, first]
+    assert owned.list_runs(2, cursor=(page[-1].created_at, page[-1].run_id)) == [older]
+    assert owned.list_runs(2, cursor=(older.created_at, older.run_id)) == []
+
+
+def test_adlc_groups_by_requested_version_and_half_open_window():
+    repo = MemoryRepository(clock=clock)
+    a = article("one")
+    item = DigestItem(
+        id="item",
+        title=a.title,
+        article_ids=[a.id],
+        url=a.url,
+        source=a.source,
+        published_at=a.published_at,
+        content_kind=a.content_kind,
+        rank_score=1,
+        ranking_reason="match",
+        claims=[Claim(id="yes", text=CONTENT, verdict="supported")],
+        initial_claims=[Claim(id="no", text="The work was delayed.", verdict="contradicted")],
+    )
+    repo.save_run(
+        digest("old", created_at=NOW - HOUR, status="completed", metrics={"duration_ms": 12}, items=[item])
+    )
+    repo.save_run(digest("new", status="completed", pipeline_version="0.2.0", metrics={"duration_ms": 24}))
+    repo.save_run(digest("end", created_at=NOW + HOUR, prompt_version="outside"))
+    assert repo.adlc_metrics("prompt_version", NOW - HOUR, NOW + HOUR) == [
+        {
+            "version": "p1",
+            "runs": 2,
+            "supported": 1,
+            "contradicted": 1,
+            "supported_ratio": 0.5,
+            "avg_latency_ms": 18,
+        },
+    ]
+    assert repo.adlc_metrics("pipeline_version", NOW, NOW + HOUR) == [
+        {
+            "version": "0.2.0",
+            "runs": 1,
+            "supported": 0,
+            "contradicted": 0,
+            "supported_ratio": 0,
+            "avg_latency_ms": 24,
+        },
+    ]
+
+
+def test_feedback_is_run_scoped_and_oldest_first():
+    repo = MemoryRepository(clock=clock)
+    repo.save_run(digest("one"))
+    repo.save_run(digest("two"))
+    first = repo.add_feedback("one", "claim", "correct", "Read the first source")
+    repo.add_feedback("two", "claim", "incorrect")
+    last = repo.add_feedback("one", "claim", "unsure")
+    assert UUID(first) != UUID(last)
+    assert [(f.id, f.label, f.created_at) for f in repo.list_feedback("one")] == [
+        (first, "correct", NOW),
+        (last, "unsure", NOW),
+    ]
+    assert repo.list_feedback("missing") == []
+
+
+def test_profile_source_and_crawl_crud():
+    repo = MemoryRepository(clock=clock)
+    profile = PROFILE.model_copy(
+        update={"filters": ProfileFilters(source_ids=["feed"], content_kinds=["abstract"], languages=["en"])}
+    )
+    repo.upsert_profile(PROFILE)
+    repo.upsert_profile(profile)
+    assert repo.list_profiles() == [profile]
+    assert repo.delete_profile(profile.id)
+    assert not repo.delete_profile(profile.id)
+
+    source = Source(id="feed", kind="rss", locator="https://example.org/feed.xml", retention_hours=6)
+    repo.upsert_source(source)
+    repo.upsert_source(source.model_copy(update={"id": "another-id", "name": "Technology"}))
+    assert repo.list_sources() == [source.model_copy(update={"name": "Technology", "shared": True})]
+    assert repo.delete_source(source.id)
+    assert not repo.delete_source(source.id)
+
+    crawl = CrawlEntry(
+        url=source.locator, status_code=200, etag="initial", fetched_at=NOW, expires_at=NOW + HOUR
+    )
+    repo.put_crawl(crawl)
+    repo.put_crawl(crawl.model_copy(update={"etag": "updated"}))
+    assert repo.get_crawl(f"{crawl.url}?utm_source=feed").etag == "updated"
+    assert repo.purge_expired(NOW) == 0
+    assert repo.get_crawl(crawl.url) is not None
+    assert repo.purge_expired(NOW + HOUR) == 0
+    assert repo.get_crawl(crawl.url) is None

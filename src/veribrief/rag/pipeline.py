@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import time
 import uuid
+from asyncio import CancelledError
 from collections.abc import Sequence
 from datetime import timedelta
-from typing import Protocol, TypedDict
+from importlib.metadata import version
+from typing import TypedDict
 
+from langgraph.errors import NodeCancelledError
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
@@ -28,26 +31,14 @@ from veribrief.core.text import sentences, suspicious, tokens
 from veribrief.rag.decisions import DecisionEngine, validate_evidence
 from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.rag.retrieval import CorpusIndex, allowed_for_profile, extractive_sentences
+from veribrief.storage.base import Repository
+
+PROMPT_VERSION = "p1"
 
 
-class RunStore(Protocol):
-    """Minimal persistence contract so the RAG graph works with SQLite or in memory."""
-
-    def articles(self, dataset: str | None = None) -> list[Article]: ...
-
-    def save_run(self, run: DigestRun) -> None: ...
-
-
-class _MemoryStore:
-    def __init__(self, articles: Sequence[Article]):
-        self._articles = list(articles)
-        self.runs: list[DigestRun] = []
-
-    def articles(self, dataset: str | None = None) -> list[Article]:
-        return list(self._articles)
-
-    def save_run(self, run: DigestRun) -> None:
-        self.runs.append(run)
+def _require_unique_article_ids(articles: Sequence[Article]) -> None:
+    if len({article.id for article in articles}) != len(articles):
+        raise ValueError("Article IDs must be unique within the corpus")
 
 
 class DraftOutput(Record):
@@ -96,13 +87,21 @@ def resolve_backend(options: RunOptions, credentials: Credentials) -> tuple[str,
 class Pipeline:
     def __init__(
         self,
-        store: RunStore | Sequence[Article],
+        store: Repository | Sequence[Article],
         profile: Profile,
         options: RunOptions,
         credentials: Credentials,
         session: ProviderSession | None = None,
     ):
-        self.store: RunStore = _MemoryStore(store) if isinstance(store, Sequence) else store
+        self.store: Repository
+        self._input_articles: tuple[Article, ...] | None = None
+        if isinstance(store, Sequence):
+            from veribrief.storage.memory import MemoryRepository
+
+            self.store = MemoryRepository(clock=lambda: options.as_of or utcnow())
+            self._input_articles = tuple(store)
+        else:
+            self.store = store
         self.options, self.credentials = options, credentials
         mode, backend, verifier = resolve_backend(options, credentials)
         self.session = session or ProviderSession(credentials)
@@ -115,6 +114,8 @@ class Pipeline:
             mode=mode,
             backend=backend,
             verification_backend=verifier,
+            prompt_version=PROMPT_VERSION,
+            pipeline_version=version("veribrief"),
         )
         self.current: list[Article] = []
         self.archive: list[Article] = []
@@ -154,9 +155,8 @@ class Pipeline:
                 )
                 self.run.usage = list(self.session.usage)
                 self.run.decisions = self.engine.records + self.session.responses
-                self.store.save_run(self.run)
                 return result
-            except Exception:
+            except (Exception, CancelledError):
                 self.run.trace.append(
                     Trace(
                         stage=name,
@@ -204,14 +204,28 @@ class Pipeline:
         )
         graph.add_edge("editor", "verifier")
         graph.add_edge("finalize", END)
-        self.store.save_run(self.run)
         try:
-            graph.compile().invoke(
-                {"run_id": self.run.run_id, "needs_revision": False}, {"recursion_limit": 25}
-            )
-        except Exception as exc:
-            self.run.status = "failed"
-            # Only known safe exception classes carry user-facing text; unknown failures are sanitized.
+            self.store.save_run(self.run)
+            try:
+                graph.compile().invoke(
+                    {"run_id": self.run.run_id, "needs_revision": False}, {"recursion_limit": 25}
+                )
+            except (CancelledError, NodeCancelledError) as exc:
+                self._finish_interrupted("cancelled")
+                raise CancelledError from exc
+            except Exception as exc:
+                self._finish_interrupted("failed", exc)
+            finally:
+                if self.run.status in {"completed", "failed", "cancelled"}:
+                    self.store.save_run(self.run)
+        finally:
+            if self.owns_session:
+                self.session.close()
+        return self.run
+
+    def _finish_interrupted(self, status: str, exc: Exception | None = None) -> None:
+        self.run.status = status
+        if exc is not None:
             self.run.error = (
                 str(exc)
                 if isinstance(exc, (ProviderError, ValueError, RuntimeError))
@@ -223,25 +237,23 @@ class Pipeline:
             ]:
                 if secret:
                     self.run.error = self.run.error.replace(secret, "[REDACTED]")
-            self.run.usage = list(self.session.usage)
-            self.run.metrics.update(
-                {"duration_ms": (time.perf_counter() - self.started) * 1000, "api_calls": self.session.calls}
-            )
-            self.store.save_run(self.run)
-        finally:
-            if self.owns_session:
-                self.session.close()
-        return self.run
+        self.run.usage = list(self.session.usage)
+        self.run.metrics.update(
+            {"duration_ms": (time.perf_counter() - self.started) * 1000, "api_calls": self.session.calls}
+        )
 
     def load(self, state):
         now = self.options.as_of or utcnow()
         cutoff = now - timedelta(days=self.options.days)
-        raw = self.store.articles(self.options.dataset)
-        seen: set[str] = set()
-        for a in raw:
-            if a.id in seen:
-                raise ValueError("Article IDs must be unique within the corpus")
-            seen.add(a.id)
+        dataset = self.options.dataset
+        if self._input_articles is not None:
+            _require_unique_article_ids(self._input_articles)
+            self.store.upsert_articles(self._input_articles)
+            # Legacy sequence callers use demo mode with untagged inputs and implicit dataset selection.
+            if "dataset" not in self.options.model_fields_set and not any(a.is_demo for a in self._input_articles):
+                dataset = "live"
+        raw = self.store.articles(dataset)
+        _require_unique_article_ids(raw)
         corpus = [a for a in raw if a.published_at <= now]
         self.by_id = {a.id: a for a in corpus}
         self.current = [
