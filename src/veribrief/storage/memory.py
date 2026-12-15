@@ -6,17 +6,26 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from hashlib import sha256
 from statistics import mean
 from threading import Lock
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, stable_id, utcnow
-from veribrief.core.text import canonical_url, normalize
-
-Owner = str | None
-OriginKey = tuple[str, str]
+from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, utcnow
+from veribrief.core.text import canonical_url
+from veribrief.storage._common import (
+    OriginKey,
+    Owner,
+    _article_key,
+    _article_metadata,
+    _expired,
+    _expires_at,
+    _new_feedback,
+    _retention_delta,
+    _run_key,
+    _run_metrics,
+    public_snapshot,
+)
 
 
 @dataclass(frozen=True)
@@ -26,7 +35,7 @@ class _ArticleRow:
     pinned: bool
 
     def expired(self, now: datetime) -> bool:
-        return self.expires_at is not None and self.expires_at <= now and not self.pinned
+        return _expired(self.expires_at, self.pinned, now)
 
 
 @dataclass(frozen=True)
@@ -35,22 +44,6 @@ class _RunRow:
     supported: int
     contradicted: int
     duration_ms: float | None
-
-
-def _article_key(article: Article) -> OriginKey:
-    origin = article.metadata.get("origin_type", "web")
-    if origin == "web":
-        return "web", canonical_url(article.url)
-    if origin not in ("paste", "upload"):
-        raise ValueError("Article origin_type must be web, paste or upload")
-    content = normalize(article.content)
-    article.id = stable_id(origin + "\n" + content, "a_")
-    article.url = f"veribrief://{origin}/{article.id}"
-    return origin, sha256(content.encode("utf-8")).hexdigest()
-
-
-def _run_key(run: DigestRun) -> tuple[datetime, str]:
-    return run.created_at, run.run_id
 
 
 class MemoryRepository:
@@ -79,8 +72,8 @@ class MemoryRepository:
 
         seeds: dict[Owner, list[Article]] = defaultdict(list)
         for article in articles:
-            owner = article.metadata.get("owner_id", self._owner_id)
-            seeds[str(owner) if owner is not None else None].append(article)
+            owner, _, _ = _article_metadata(article, self._owner_id, trusted_owner=True)
+            seeds[owner].append(article)
         for owner, batch in seeds.items():
             self._upsert_articles(owner, batch, retention)
 
@@ -99,9 +92,7 @@ class MemoryRepository:
         return [article.model_copy(deep=True) for article in visible.values()]
 
     def upsert_articles(self, articles: Sequence[Article], retention_hours: int | None = None) -> int:
-        if retention_hours is not None and retention_hours <= 0:
-            raise ValueError("Retention hours must be positive")
-        retention = self._retention if retention_hours is None else timedelta(hours=retention_hours)
+        retention = _retention_delta(self._retention, retention_hours)
         with self._lock:
             return self._upsert_articles(self._owner_id, articles, retention)
 
@@ -110,19 +101,18 @@ class MemoryRepository:
         ids = {row.article.id: key for key, row in rows.items()}
         previous_count = len(rows)
         for article in articles:
+            _, origin, pinned = _article_metadata(article, owner)
             article = article.model_copy(deep=True)
             article.metadata.pop("owner_id", None)
-            key = _article_key(article)
+            key = _article_key(article, origin)
             if article.id in ids and ids[article.id] != key:
                 raise ValueError("Article IDs must be unique within the corpus")
             previous = rows.get(key)
             if previous is not None:
                 # An update to the same origin key preserves the original identity used by citations.
                 article.id = previous.article.id
-            expires_at = (
-                article.fetched_at + retention if retention is not None and not article.is_demo else None
-            )
-            pinned = article.metadata.get("pinned") is True or (previous is not None and previous.pinned)
+            expires_at = _expires_at(article, retention)
+            pinned = pinned or (previous is not None and previous.pinned)
             rows[key] = _ArticleRow(article, expires_at, pinned)
             ids[article.id] = key
         self._articles[owner] = rows
@@ -200,16 +190,7 @@ class MemoryRepository:
             self._crawl[self._owner_id, url] = entry.model_copy(update={"url": url})
 
     def add_feedback(self, run_id: str, claim_id: str, label: str, note: str | None = None) -> str:
-        entry = Feedback.model_validate(
-            {
-                "id": str(uuid4()),
-                "run_id": run_id,
-                "claim_id": claim_id,
-                "label": label,
-                "note": note,
-                "created_at": self._clock(),
-            }
-        )
+        entry = _new_feedback(run_id, claim_id, label, note, self._clock())
         with self._lock:
             if run_id not in self._runs:
                 raise ValueError("Feedback requires an existing run")
@@ -222,21 +203,9 @@ class MemoryRepository:
             return [entry.model_copy() for entry in entries]
 
     def save_run(self, run: DigestRun) -> None:
-        # shortcut: moves to services.public_run() when services exists (Wave 1, F-11)
-        snapshot = run.model_copy(deep=True, update={"decisions": []})
-        for item in snapshot.items:
-            if snapshot.status != "completed" or not snapshot.options.verify:
-                item.summary = ""
-            if snapshot.status != "completed":
-                item.claims = []
-            item.initial_claims = []
+        snapshot = public_snapshot(run)
         with self._lock:
-            self._runs[run.run_id] = _RunRow(
-                snapshot,
-                snapshot.metrics.get("supported_claims", 0),
-                snapshot.metrics.get("contradicted_claims", 0),
-                snapshot.metrics.get("duration_ms"),
-            )
+            self._runs[run.run_id] = _RunRow(snapshot, *_run_metrics(snapshot))
 
     def get_run(self, run_id: str) -> DigestRun | None:
         with self._lock:

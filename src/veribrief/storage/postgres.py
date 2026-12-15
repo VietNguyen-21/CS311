@@ -1,0 +1,147 @@
+"""Supabase Postgres persistence through its transaction pooler."""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
+from threading import get_ident
+from typing import Any, Literal
+from uuid import UUID
+
+import psycopg
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.types.json import Jsonb
+
+from veribrief.core.models import DigestRun, utcnow
+from veribrief.storage._common import public_snapshot
+from veribrief.storage._sql import _Execute, _SQLRepository
+
+_Scope = Literal["user", "reader", "cron"]
+
+
+def _pooler_port(dsn: str) -> str | None:
+    try:
+        return conninfo_to_dict(dsn).get("port")
+    except (psycopg.Error, ValueError):
+        return None
+
+
+@contextmanager
+def _driver_errors(message: str) -> Iterator[None]:
+    thread = get_ident()
+
+    def filter_diagnostics(_record: logging.LogRecord) -> bool:
+        return get_ident() != thread
+
+    # Psycopg may log connection failures or raw server diagnostics. Suppress those
+    # records during this call while allowing driver logs from other threads.
+    loggers = [logging.getLogger(name) for name in ("psycopg", "psycopg.transaction", "psycopg.waiting")]
+    for logger in loggers:
+        logger.addFilter(filter_diagnostics)
+    try:
+        yield
+    except psycopg.Error:
+        try:
+            raise psycopg.OperationalError(message) from None
+        except psycopg.OperationalError as sanitized:
+            # Discard the original diagnostic even for callers inspecting the exception object.
+            sanitized.__context__ = None
+            raise
+    finally:
+        for logger in loggers:
+            logger.removeFilter(filter_diagnostics)
+
+
+class SupabasePostgresRepository(_SQLRepository):
+    """Request-scoped repository with transaction-local roles and claims."""
+
+    _feedback_error = LookupError
+    _encode_json = staticmethod(Jsonb)
+
+    def __init__(
+        self,
+        conn: psycopg.Connection,
+        scope: _Scope,
+        owner_id: UUID | None,
+        claims_json: str | None,
+        retention: timedelta | None,
+        clock: Callable[[], datetime],
+    ):
+        super().__init__(owner_id, retention, clock)
+        self._conn = conn
+        self._scope = scope
+        self._claims_json = claims_json
+
+    @classmethod
+    @contextmanager
+    def connect(
+        cls,
+        dsn: str,
+        *,
+        scope: _Scope,
+        owner_id: UUID | None = None,
+        jwt_claims: dict[str, Any] | None = None,
+        retention: timedelta | None = None,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> Iterator[SupabasePostgresRepository]:
+        if _pooler_port(dsn) != "6543":
+            raise ValueError("Supabase transaction pooler requires port 6543")
+        if scope not in ("user", "reader", "cron"):
+            raise ValueError("Invalid Postgres repository scope")
+        if scope == "user":
+            if owner_id is None or jwt_claims is None or jwt_claims.get("sub") != str(owner_id):
+                raise ValueError("User scope requires matching owner and JWT subject")
+            claims_json = json.dumps(jwt_claims)
+        else:
+            if owner_id is not None or jwt_claims is not None:
+                raise ValueError("Reader and cron scopes cannot be bound to a user")
+            claims_json = None
+
+        with _driver_errors("Could not connect to the Supabase transaction pooler"):
+            conn = psycopg.connect(dsn, prepare_threshold=None, sslmode="require", connect_timeout=5)
+        try:
+            yield cls(conn, scope, owner_id, claims_json, retention, clock)
+        finally:
+            with _driver_errors("Could not close the Supabase Postgres connection"):
+                conn.close()
+
+    def save_run(self, run: DigestRun) -> None:
+        with self._transaction(write=True) as execute:
+            self._save_run(execute, public_snapshot(run))
+
+    @contextmanager
+    def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:
+        if self._scope == "reader" and not corpus:
+            raise PermissionError("Reader scope can only read articles")
+        with _driver_errors("Supabase Postgres transaction failed"), self._conn.transaction():
+            with self._conn.cursor() as cursor:
+                if self._scope == "user":
+                    cursor.execute("set local role authenticated")
+                    cursor.execute("select set_config('request.jwt.claims', %s, true)", (self._claims_json,))
+                elif self._scope == "reader":
+                    cursor.execute("set local role veribrief_reader")
+
+                def execute(sql: str, params: tuple):
+                    # Translate only the fixed query text. Values remain native driver parameters.
+                    return cursor.execute(sql.replace("main.", "public.").replace("?", "%s"), params)
+
+                yield execute
+
+    @staticmethod
+    def _time(value: datetime | None) -> datetime | None:
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=UTC)
+        return value
+
+    @staticmethod
+    def _decode_json(value: Any) -> Any:
+        return value
+
+    def _encode_array(self, value: list[str]) -> list[str]:
+        return value
+
+    def _decode_array(self, value: list[str]) -> list[str]:
+        return value
