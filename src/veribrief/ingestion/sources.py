@@ -11,7 +11,7 @@ from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 from veribrief.core.models import Article, ContentKind, Source, stable_id
-from veribrief.core.text import canonical_url, normalize
+from veribrief.core.text import canonical_url, is_safe_article_url, normalize
 
 from .extract import extract_html, extract_xhtml, normalize_lines
 from .fetcher import FetchError, FetchResult, SafeFetcher
@@ -247,6 +247,9 @@ def _collect(
             continue
         try:
             url = canonical_url(item.url)
+            parts = urlsplit(url)
+            if parts.username is not None or parts.port == 0 or not is_safe_article_url(url):
+                continue
         except ValueError:
             continue
         if len(normalize(item.text)) < 30:
@@ -255,11 +258,12 @@ def _collect(
         if item.published_at > now:
             warnings.append({"code": "future_dated", "index": item.index})
             continue
+        hostname = parts.hostname or ""
         article = Article(
             id=stable_id(url, "a_"),
             url=url,
-            title=item.title or _hostname(url),
-            source=_source_name(source, _hostname(url)),
+            title=item.title or hostname,
+            source=_source_name(source, hostname),
             published_at=item.published_at,
             fetched_at=now,
             content=item.text,
@@ -317,7 +321,7 @@ def _parse_rss(root: ET.Element) -> tuple[list[_Item], str | None]:
         body = _feed_text(_child(element, "description")) or _feed_text(_child(element, "encoded"))
         items.append(
             _Item(
-                title=normalize(_raw_text(_child(element, "title"))),
+                title=normalize(_feed_text(_child(element, "title"), plain_by_default=True)),
                 url=_raw_text(_child(element, "link")).strip(),
                 text=body,
                 published_at=_parse_rfc2822(_raw_text(_child(element, "pubdate"))),

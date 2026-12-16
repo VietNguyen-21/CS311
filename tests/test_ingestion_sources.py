@@ -548,3 +548,30 @@ def test_empty_releases_validators_do_not_prevent_next_readme_refresh(first_fail
     assert not refreshed.not_modified
     assert len(readme_versions) == 2
     assert refreshed.articles[0].content == readme_versions[1]
+
+
+def test_malformed_feed_links_are_skipped_before_the_article_cap():
+    malformed = [
+        "https://news.example:unknown/bad-port",
+        "https://news.example:65536/out-of-range",
+        "https://@news.example/empty-userinfo",
+        "https://news.example/path with a space",
+    ]
+    valid = [f"https://news.example/story-{index}" for index in range(49)]
+    trailing = "https://news.example:8443/trailing"
+    links = valid[:25] + malformed + valid[25:] + [trailing, "https://news.example/beyond-cap"]
+    feed = rss_feed("".join(rss_item(f"Story {index}", link) for index, link in enumerate(links)))
+    result = fetch_with(feed_handler(feed), make_source("rss", "https://origin.example/feed.xml"))
+    assert [article.url for article in result.articles] == [*valid, trailing]
+    assert result.articles[-1].id == stable_id(trailing, "a_")
+    assert result.warnings == []
+
+
+def test_rss_titles_omit_nested_scripts_and_preserve_escaped_plain_text():
+    feed = rss_feed(
+        rss_item("Visible <b>title</b><script>Hidden text</script>", "https://news.example/formatted")
+        + rss_item("The literal &lt;b&gt; label", "https://news.example/plain")
+    )
+    result = fetch_with(feed_handler(feed), make_source("rss", "https://origin.example/feed.xml"))
+    assert [article.title for article in result.articles] == ["Visible title", "The literal <b> label"]
+    assert result.warnings == []

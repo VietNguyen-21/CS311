@@ -5,6 +5,7 @@ import ipaddress
 import socket
 import tracemalloc
 from datetime import UTC, datetime, timedelta
+from itertools import repeat
 from time import perf_counter
 
 import httpx
@@ -619,3 +620,53 @@ def test_conditional_validators_stop_at_origin_change_and_never_reach_robots():
         ("other.example", "/return", None, None),
         ("origin.example", "/final", None, None),
     ]
+
+
+def test_identity_body_at_byte_limit_uses_bounded_memory_when_fragmented():
+    cap = 2_000_000
+    one_byte = b"a"
+    body = one_byte * cap
+
+    class BodyStream(httpx.SyncByteStream):
+        def __init__(self, chunk, count):
+            self.chunk = chunk
+            self.count = count
+
+        def __iter__(self):
+            return repeat(self.chunk, self.count)
+
+    def peak_for(chunk, count):
+        def route(request):
+            if request.url.path == "/robots.txt":
+                return httpx.Response(404)
+            return httpx.Response(
+                200, headers={"Content-Type": "text/plain"}, stream=BodyStream(chunk, count)
+            )
+
+        with fetcher_for(route, max_bytes=cap) as fetcher:
+            tracemalloc.start()
+            try:
+                result = fetcher.fetch(URL)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+        assert result.content == body
+        return peak
+
+    contiguous_peak = peak_for(body, 1)
+    fragmented_peak = peak_for(one_byte, cap)
+    assert fragmented_peak < cap * 3
+    assert fragmented_peak < contiguous_peak + cap
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        datetime.fromisoformat("0001-01-01T00:00:00+01:00"),
+        datetime.fromisoformat("9999-12-31T23:59:59-01:00"),
+    ],
+)
+def test_paste_rejects_dates_outside_utc_range(timestamp):
+    with pytest.raises(IngestionError) as error:
+        from_pasted_articles([{"content": TEXT, "published_at": timestamp}], now=NOW)
+    assert error.value.code == "invalid_request"

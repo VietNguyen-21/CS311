@@ -37,7 +37,7 @@ _DEFAULT_ACCEPT = ", ".join(_CONTENT_TYPES)
 _VALIDATORS = {"If-None-Match", "If-Modified-Since"}
 _GZIP_WBITS = 16 + zlib.MAX_WBITS
 # Small input slices also bound short-lived output from a single zlib call.
-_GZIP_INPUT_SLICE = 64
+_GZIP_INPUT_SLICE = 16
 _Resolver = Callable[[str], Iterable[IPv4Address | IPv6Address | str]]
 
 
@@ -220,7 +220,12 @@ class SafeFetcher:
                 raise FetchError("fetch_failed")
             return response.content
         chunks = self._wire_chunks(response)
-        return self._gunzip(chunks) if encoding == "gzip" else b"".join(chunks)
+        if encoding == "gzip":
+            chunks = self._gunzip(chunks)
+        content = bytearray()
+        for chunk in chunks:
+            content.extend(chunk)
+        return bytes(content)
 
     def _wire_chunks(self, response: httpx.Response) -> Iterator[bytes]:
         total = 0
@@ -230,9 +235,8 @@ class SafeFetcher:
                 raise FetchError("fetch_failed")
             yield chunk
 
-    def _gunzip(self, chunks: Iterable[bytes]) -> bytes:
+    def _gunzip(self, chunks: Iterable[bytes]) -> Iterator[bytes]:
         decoder = zlib.decompressobj(_GZIP_WBITS)
-        content: list[bytes] = []
         remaining = self._max_bytes
         for chunk in chunks:
             for offset in range(0, len(chunk), _GZIP_INPUT_SLICE):
@@ -244,9 +248,8 @@ class SafeFetcher:
                     if len(decoded) > remaining:
                         raise FetchError("fetch_failed")
                     if decoded:
-                        content.append(decoded)
                         remaining -= len(decoded)
+                        yield decoded
                     pending = decoder.unused_data
         if not decoder.eof:
             raise FetchError("fetch_failed")
-        return b"".join(content)

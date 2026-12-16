@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import PurePath
 from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
@@ -111,13 +111,13 @@ def _local_article(
             title.encode("utf-8")
     except UnicodeEncodeError:
         raise IngestionError("invalid_encoding") from None
-    _check_article(normalized, published_at, now)
+    published_at = _check_article(normalized, published_at, now)
     return Article(
         id=article_id,
         url=f"veribrief://{origin}/{article_id}",
         title=title if title and title.strip() else sentences(content)[0][:120],
         source=filename or "Pasted text",
-        published_at=published_at or now,
+        published_at=published_at,
         fetched_at=now,
         content=content,
         origin_type=origin,
@@ -148,13 +148,13 @@ def article_from_fetch(result: FetchResult, *, now: datetime) -> Article:
     url = result.url
     hostname = urlsplit(url).hostname or ""
     extracted = extract_document(result.content, result.content_type)
-    _check_article(normalize(extracted.text), extracted.published_at, now)
+    published_at = _check_article(normalize(extracted.text), extracted.published_at, now)
     return Article(
         id=stable_id(url, "a_"),
         url=url,
         title=extracted.title or hostname,
         source=hostname,
-        published_at=extracted.published_at or now,
+        published_at=published_at,
         fetched_at=now,
         content=extracted.text,
         language=extracted.language,
@@ -163,14 +163,20 @@ def article_from_fetch(result: FetchResult, *, now: datetime) -> Article:
     )
 
 
-def _check_article(normalized: str, published_at: datetime | None, now: datetime) -> None:
+def _check_article(normalized: str, published_at: datetime | None, now: datetime) -> datetime:
     if len(normalized) < 30:
         raise IngestionError("content_too_short")
-    if published_at is not None:
+    if published_at is None:
+        return now
+    try:
         if published_at.utcoffset() is None:
             raise IngestionError("invalid_request")
-        if published_at > now:
-            raise IngestionError("future_dated")
+        published_at = published_at.astimezone(UTC)
+    except (ValueError, OverflowError):
+        raise IngestionError("invalid_request") from None
+    if published_at > now:
+        raise IngestionError("future_dated")
+    return published_at
 
 
 def _warning_code(error: IngestionError) -> str:
