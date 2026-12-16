@@ -40,6 +40,12 @@ export interface PipelineRunState {
   totalDurationMs: number | null;
 }
 
+const STREAM_INCOMPLETE_ERROR: ErrorDetail = {
+  code: "stream_incomplete",
+  message: "",
+  stage: null,
+};
+
 function makeStep(node: NodeName): StepState {
   return {
     node,
@@ -120,14 +126,19 @@ export function applyStreamFrame(
 ): PipelineRunState {
   if (state.phase !== "running") return state;
 
+  const runId = frame.data.run_id;
+  if ((state.runId !== null && state.runId !== runId) ||
+      (frame.event === "result" && state.result !== null)) {
+    return finishRun(state, "failed", STREAM_INCOMPLETE_ERROR);
+  }
+  if (state.runId === null) state = { ...state, runId };
+
   switch (frame.event) {
     case "run_started": {
       const nodes =
         frame.data.nodes.length > 0 ? frame.data.nodes : DEFAULT_PIPELINE_NODES;
       return {
         ...state,
-        phase: "running",
-        runId: frame.data.run_id,
         runMode: frame.data.run_mode,
         backend: frame.data.backend,
         verificationBackend: frame.data.verification_backend,
@@ -139,7 +150,6 @@ export function applyStreamFrame(
     case "node_started": {
       return {
         ...state,
-        runId: state.runId ?? frame.data.run_id,
         steps: upsertStep(state.steps, frame.data.node, (prev) => ({
           ...prev,
           status: "running",
@@ -151,7 +161,6 @@ export function applyStreamFrame(
     case "node_finished": {
       return {
         ...state,
-        runId: state.runId ?? frame.data.run_id,
         steps: upsertStep(state.steps, frame.data.node, (prev) => ({
           ...prev,
           status: frame.data.status === "failed" ? "failed" : "ok",
@@ -187,7 +196,6 @@ export function applyStreamFrame(
       void _ts;
       return {
         ...state,
-        runId: briefResult.run_id,
         runMode: briefResult.run_mode,
         backend: briefResult.backend,
         verificationBackend: briefResult.verification_backend,
@@ -217,11 +225,9 @@ export function applyStreamFrame(
       if (status === "completed" && state.result && !state.error) {
         return finishRun(state, "completed", null, duration);
       }
-      const error = state.error ?? {
-        code: status === "failed" ? "pipeline_error" : "stream_incomplete",
-        message: "",
-        stage: null,
-      };
+      const error = state.error ?? (status === "failed"
+        ? { code: "pipeline_error", message: "", stage: null }
+        : STREAM_INCOMPLETE_ERROR);
       return finishRun(state, "failed", error, duration);
     }
   }

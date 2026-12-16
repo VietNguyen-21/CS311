@@ -4,6 +4,40 @@ import { parseSseStream } from "../src/api/sse.ts";
 import { applyStreamFrame, createRunningState } from "../src/lib/pipelineState.ts";
 import { encodeFrames, makeResult } from "./fixtures.ts";
 
+it.each(["different run ID on done", "duplicate result"] as const)(
+  "discards buffered output and fails on %s",
+  (violation) => {
+    const result = makeResult();
+    const frameMeta = { run_id: result.run_id, seq: 0, ts: result.created_at };
+    const ingest: BriefStreamFrame = {
+      event: "node_started", id: "0", data: { ...frameMeta, node: "ingest", round: null },
+    };
+    const firstResult: BriefStreamFrame = {
+      event: "result", id: "1", data: { ...result, ...frameMeta, seq: 1 },
+    };
+    const done: BriefStreamFrame = {
+      event: "done", id: "3", data: { ...frameMeta, seq: 3, status: "completed", duration_ms: 200 },
+    };
+    const running = applyStreamFrame(createRunningState("local"), ingest);
+    expect(running.runId).toBe(result.run_id);
+    const buffered = applyStreamFrame(running, firstResult);
+    expect(buffered.result).toEqual(result);
+
+    const invalidFrame: BriefStreamFrame = violation === "different run ID on done"
+      ? { ...done, data: { ...done.data, run_id: "run_other" } }
+      : { ...firstResult, id: "2", data: { ...firstResult.data, seq: 2 } };
+    const failed = applyStreamFrame(buffered, invalidFrame);
+    expect(failed).toMatchObject({
+      phase: "failed", runId: result.run_id, result: null, error: { code: "stream_incomplete" },
+    });
+    expect(applyStreamFrame(failed, done)).toBe(failed);
+
+    const completed = applyStreamFrame(buffered, done);
+    expect(completed.phase).toBe("completed");
+    expect(applyStreamFrame(completed, invalidFrame)).toBe(completed);
+  },
+);
+
 it("preserves pre-announcement ingest progress and marks unused nodes skipped", async () => {
   const stream = new Response(encodeFrames([
     ["node_started", { node: "ingest", round: null }],
