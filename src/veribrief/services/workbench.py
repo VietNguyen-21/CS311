@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 from asyncio import CancelledError
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from importlib.metadata import version
@@ -29,7 +29,7 @@ from veribrief.storage.memory import MemoryRepository
 
 from ._ingest import WARNING_MESSAGES, UploadPart, ingest_url, prepare_local_inputs
 from ._result import brief_result, publish, result_from_published
-from ._sse import SSEBridge, SSEEvent, elapsed_ms, error_events, stream_sse
+from ._sse import SSEBridge, SSEEvent, SSEStream, elapsed_ms, error_events, stream_sse
 from .dto import DEV_OPTIONS, BriefRequest, BriefResult, RunMode, SourceView, WebInput
 from .errors import WorkbenchError
 from .evaluate import require_models
@@ -151,7 +151,7 @@ class Workbench:
 
     def stream_brief(
         self, request: BriefRequest, headers: Mapping[str, str], uploads: Sequence[UploadPart] = ()
-    ) -> Iterator[str]:
+    ) -> SSEStream:
         """Validate eagerly so callers can select the HTTP status before streaming."""
         credentials = self.credentials_from_headers(headers)
         now = self.clock().astimezone(UTC)

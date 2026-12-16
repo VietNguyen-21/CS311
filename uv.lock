@@ -2702,6 +2702,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "python-dotenv" },
     { name = "python-multipart" },
+    { name = "starlette" },
 ]
 
 [package.optional-dependencies]
@@ -2728,6 +2729,7 @@ requires-dist = [
     { name = "python-multipart", specifier = ">=0.0.26,<1" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.11,<1" },
     { name = "sentence-transformers", marker = "extra == 'models'", specifier = ">=5.0,<6" },
+    { name = "starlette", specifier = ">=0.44,<2" },
 ]
 provides-extras = ["models", "dev"]
 

@@ -1,21 +1,5 @@
-import ast
 import json
 from importlib.metadata import version
-from pathlib import Path
-from runpy import run_path
-
-import pytest
-from fastapi.testclient import TestClient
-
-API_ENTRY = Path(__file__).resolve().parents[1] / "api" / "index.py"
-
-
-@pytest.fixture
-def client(monkeypatch, tmp_path):
-    monkeypatch.setenv("VERIBRIEF_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.delenv("VERIBRIEF_DEV_MODE", raising=False)
-    return TestClient(run_path(API_ENTRY)["app"])
 
 
 def test_health(client):
@@ -65,19 +49,3 @@ def test_annotations_are_hidden_when_dev_mode_is_off(client):
     for response in (client.get("/api/dev/annotations"), client.post("/api/dev/annotations", content="{")):
         assert response.status_code == 404
         assert response.json() == unknown.json()
-
-
-def test_api_import_boundary():
-    forbidden = {"rag", "ingestion", "storage"}
-    for node in ast.walk(ast.parse(API_ENTRY.read_text(encoding="utf-8"))):
-        if isinstance(node, ast.Import):
-            imports = [name.name for name in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            imports = [f"{node.module}.{name.name}" for name in node.names]
-        else:
-            continue
-        assert all(
-            name.split(".", 2)[:2] != ["veribrief", layer]
-            for name in imports
-            for layer in forbidden
-        )

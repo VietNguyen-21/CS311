@@ -2,10 +2,11 @@
 
 import re
 from collections.abc import AsyncGenerator
-from contextlib import ExitStack
+from contextlib import closing, contextmanager
 from email.message import Message
 
-from anyio import CancelScope, to_thread
+from anyio import CancelScope, create_task_group, to_thread
+from anyio.lowlevel import checkpoint_if_cancelled
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -14,6 +15,7 @@ from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.requests import ClientDisconnect
+from starlette.types import Message as ASGIMessage
 from starlette.types import Receive, Scope, Send
 
 import veribrief.services as services
@@ -45,7 +47,12 @@ async def _workbench_error(_request: Request, error: WorkbenchError) -> JSONResp
 async def _validation_error(request: Request, error: services.ValidationError | RequestValidationError):
     paths = set()
     for issue in error.errors():
-        loc = issue["loc"]
+        loc = tuple(issue["loc"])
+        if issue["type"] == "too_long" and (
+            loc == ("inputs",) or len(loc) == 4 and loc[0] == "inputs" and isinstance(loc[1], int)
+            and loc[2:] in {("paste", "articles"), ("web", "urls")}
+        ):
+            return await _workbench_error(request, WorkbenchError("payload_too_large"))
         if issue["type"] == "extra_forbidden":
             loc = loc[:-1]  # Extra keys are user input, even when they look like field names.
         path = ".".join(
@@ -80,8 +87,11 @@ app.add_middleware(ExceptionMiddleware, handlers={Exception: _internal_error})
 
 
 async def _body(request: Request) -> bytearray:
+    lengths = request.headers.getlist("content-length")
+    if len(lengths) > 1:
+        raise WorkbenchError("invalid_request")
     try:
-        check_content_length(request.headers.get("content-length"), _BODY_CAP)
+        check_content_length(lengths[0] if lengths else None, _BODY_CAP)
     except BodyLimitError as error:
         code = "payload_too_large" if error.reason == "size" else "invalid_request"
         raise WorkbenchError(code) from None
@@ -101,10 +111,32 @@ def _filename(part: UploadFile) -> str:
     return original if isinstance(original, str) and "\\" in original else part.filename or ""
 
 
+def _decode_json(data: bytes | bytearray) -> str:
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise WorkbenchError("invalid_encoding") from None
+
+
+def _multipart_error(error: MultiPartException) -> WorkbenchError:
+    code = "payload_too_large" if error.message.startswith("Too many files.") else "invalid_request"
+    return WorkbenchError(code)
+
+
 async def _multipart(request: Request, body: bytearray) -> tuple[services.BriefRequest, list[services.UploadPart]]:
     complete = False
+    request_bytes = None
 
     class Parser(MultiPartParser):
+        def on_part_end(self) -> None:
+            nonlocal request_bytes
+            part = self._current_part
+            if part.file is not None:
+                super().on_part_end()
+            elif part.field_name == "request":
+                # Keep the field bytes before Starlette applies its charset fallback.
+                request_bytes = part.data
+
         def on_end(self) -> None:
             nonlocal complete
             complete = True
@@ -118,15 +150,13 @@ async def _multipart(request: Request, body: bytearray) -> tuple[services.BriefR
     try:
         form = await Parser(request.headers, chunks(), max_files=10, max_fields=1, max_part_size=_BODY_CAP).parse()
     except MultiPartException as error:
-        code = "payload_too_large" if error.message.startswith("Too many files.") else "invalid_request"
-        raise WorkbenchError(code) from None
+        raise _multipart_error(error) from None
     except ValueError:
         raise WorkbenchError("invalid_request") from None
     try:
-        fields = [(name, value) for name, value in form.multi_items() if isinstance(value, str)]
-        if not fields or fields[0][0] != "request":
+        if request_bytes is None:
             raise WorkbenchError("invalid_request")
-        brief = services.BriefRequest.model_validate_json(fields[0][1])
+        brief = services.BriefRequest.model_validate_json(_decode_json(request_bytes))
         uploads = [
             services.UploadPart(name, _filename(part), part.content_type or "", await part.read())
             for name, part in form.multi_items() if isinstance(part, UploadFile)
@@ -137,29 +167,58 @@ async def _multipart(request: Request, body: bytearray) -> tuple[services.BriefR
             await form.close()
 
 
-async def _close(stack: ExitStack) -> None:
-    with CancelScope(shield=True):
-        await to_thread.run_sync(stack.close)
-
-
 class _BriefResponse(StreamingResponse):
-    def __init__(self, frames: AsyncGenerator[str, None], stack: ExitStack):
-        super().__init__(frames, media_type="text/event-stream", headers=_SSE_HEADERS)
-        self._frames = frames
-        self._stack = stack
+    def __init__(self, session):
+        super().__init__(self._frames(), media_type="text/event-stream", headers=_SSE_HEADERS)
+        self._session = session
+        self._iterator = None
+
+    async def _frames(self) -> AsyncGenerator[str, None]:
+        while True:
+            with CancelScope(shield=True):
+                frame = await to_thread.run_sync(next, self._iterator, None)
+            await checkpoint_if_cancelled()
+            if frame is None:
+                return
+            yield frame
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await super().__call__(scope, receive, send)
-        except ClientDisconnect:
-            pass
-        finally:
-            # Sending can fail while the generator is suspended at yield or before its first pull.
-            with CancelScope(shield=True):
-                try:
-                    await self._frames.aclose()
-                finally:
-                    await _close(self._stack)
+        error = None
+
+        async def send_frame(message: ASGIMessage) -> None:
+            try:
+                await send(message)
+            except OSError:
+                raise ClientDisconnect from None
+
+        async def stream() -> None:
+            nonlocal error
+            try:
+                with CancelScope(shield=True):
+                    self._iterator = await to_thread.run_sync(self._session.__enter__)
+                await checkpoint_if_cancelled()
+                await self.stream_response(send_frame)
+            except ClientDisconnect:
+                self._iterator.cancel()
+            except Exception as exc:
+                error = exc  # Preserve the original exception for FastAPI's handlers.
+            finally:
+                with CancelScope(shield=True):
+                    if self._iterator is not None:
+                        await to_thread.run_sync(self._session.__exit__, None, None, None)
+                tasks.cancel_scope.cancel()
+
+        async with create_task_group() as tasks:
+            # The child owns open, pull and close even if the host task is cancelled.
+            tasks.start_soon(stream)
+            try:
+                await self.listen_for_disconnect(receive)
+            finally:
+                if self._iterator is not None:
+                    self._iterator.cancel()
+                tasks.cancel_scope.cancel()
+        if error is not None:
+            raise error
 
 
 @app.post("/api/briefs/stream")
@@ -169,34 +228,18 @@ async def brief_stream(request: Request) -> StreamingResponse:
         raise WorkbenchError("unsupported_media_type")
     body = await _body(request)
     if media_type == "application/json":
-        brief, uploads = services.BriefRequest.model_validate_json(body), []
+        brief, uploads = services.BriefRequest.model_validate_json(_decode_json(body)), []
     else:
         brief, uploads = await _multipart(request, body)
 
-    stack = ExitStack()
+    @contextmanager
+    def session():
+        with services.brief_session() as workbench, closing(
+            workbench.stream_brief(brief, request.headers, uploads)
+        ) as iterator:
+            yield iterator
 
-    def open_stream():
-        workbench = stack.enter_context(services.brief_session())
-        iterator = workbench.stream_brief(brief, request.headers, uploads)
-        stack.callback(iterator.close)
-        return iterator
-
-    async def frames() -> AsyncGenerator[str, None]:
-        try:
-            while not await request.is_disconnected():
-                frame = await to_thread.run_sync(next, iterator, None)
-                if frame is None:
-                    break
-                yield frame
-        finally:
-            await _close(stack)
-
-    try:
-        iterator = await to_thread.run_sync(open_stream)
-        return _BriefResponse(frames(), stack)
-    except BaseException:
-        await _close(stack)
-        raise
+    return _BriefResponse(session())
 
 
 @app.get("/api/health")
@@ -218,7 +261,7 @@ def get_annotations(run_id: str | None = None) -> list[Feedback]:
 async def post_annotation(request: Request) -> dict[str, str]:
     if not services.dev_mode():
         raise WorkbenchError("not_found")
-    entry = services.AnnotationInput.model_validate_json(await _body(request))
+    entry = services.AnnotationInput.model_validate_json(_decode_json(await _body(request)))
 
     def save() -> str:
         with services.annotation_store() as repository:

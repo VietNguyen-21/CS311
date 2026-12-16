@@ -1,25 +1,28 @@
-"""API contract and security tests (P4-03): offline, TestClient only, fake transports."""
+"""API contract and security tests with offline transports and direct ASGI replays."""
 
 import ast
+import asyncio
 import json
 import logging
+import socket
+import sqlite3
+import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
-from runpy import run_path
+from threading import Event
+from threading import enumerate as threads
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
-from starlette.requests import Request
 
 import veribrief.core.net as net
 import veribrief.services as services
 import veribrief.services.runtime as runtime
 from veribrief.core.config import Credentials
-from veribrief.ingestion.fetcher import SafeFetcher
+from veribrief.ingestion.fetcher import FetchError, SafeFetcher
 from veribrief.services import Workbench
 
 API_ENTRY = Path(__file__).resolve().parents[1] / "api" / "index.py"
@@ -33,15 +36,6 @@ CONTRACT_NODES = [
     "writer", "claim_extractor", "verifier", "editor", "finalize",
 ]
 _REAL_BRIEF_SESSION = services.brief_session
-
-
-@pytest.fixture
-def client(monkeypatch, tmp_path):
-    monkeypatch.setenv("VERIBRIEF_DATA_DIR", str(tmp_path))
-    monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.delenv("VERIBRIEF_DEV_MODE", raising=False)
-    monkeypatch.delenv("LLM_API_KEY", raising=False)
-    return TestClient(run_path(API_ENTRY)["app"], raise_server_exceptions=False)
 
 
 def install_fakes(monkeypatch, *, fetcher_factory=None, provider_transport=None):
@@ -100,6 +94,16 @@ def assert_no_secrets(text, secrets=(FAKE_KEY, BASE_WITH_TOKEN, "tok_SECRET")):
         assert secret not in text
 
 
+def assert_paired_nodes(events):
+    node_frames = [(kind, data["node"], data["round"]) for kind, data in events
+                   if kind in {"node_started", "node_finished"}]
+    assert node_frames[:2] == [("node_started", "ingest", None), ("node_finished", "ingest", None)]
+    for start, finish in zip(node_frames[::2], node_frames[1::2], strict=True):
+        assert start[0] == "node_started" and finish[0] == "node_finished"
+        assert start[1:] == finish[1:]
+    return [node for _, node, _ in node_frames[::2]]
+
+
 def assert_happy_stream(response, *, run_mode="local"):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -117,20 +121,13 @@ def assert_happy_stream(response, *, run_mode="local"):
     assert started[0]["run_mode"] == run_mode
     assert started[0]["nodes"] == CONTRACT_NODES
     assert started[0]["input_articles"] == 1
-
-    def collapsed(kind):
-        names = [p["node"] for e, p in events if e == kind]
-        assert names[0] == "ingest"
-        out = []
-        for name in names:
-            if not out or out[-1] != name:
-                out.append(name)
-        return out
-
-    finished = collapsed("node_finished")
-    assert finished == [name for name in CONTRACT_NODES if name in finished]
-    assert finished[-1] == "finalize"
-    assert collapsed("node_started") == finished or set(collapsed("node_started")) <= set(finished)
+    assert [kind for kind, _ in events[:3]] == ["node_started", "node_finished", "run_started"]
+    nodes = assert_paired_nodes(events)
+    first_verifier = CONTRACT_NODES.index("verifier")
+    assert nodes[:first_verifier] == CONTRACT_NODES[:first_verifier]
+    assert nodes[-1] == "finalize"
+    review_nodes = nodes[first_verifier:-1]
+    assert review_nodes == ["verifier", "editor"] * (len(review_nodes) // 2) + ["verifier"] * (len(review_nodes) % 2)
     results = [p for e, p in events if e == "result"]
     assert len(results) == 1
     assert events[-2][0] == "result" and events[-1][0] == "done"
@@ -227,6 +224,20 @@ def test_web_fetch_stream(client, monkeypatch):
     assert result["sources"][0]["url"].startswith("https://example.com/story")
 
 
+def test_ingest_failure_stream_order(client, monkeypatch):
+    install_fakes(monkeypatch, fetcher_factory=fetcher_factory(lambda request: httpx.Response(404)))
+    payload = brief_payload([{"origin_type": "web", "urls": ["https://example.com/story"]}])
+    response = client.post("/api/briefs/stream", json=payload)
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert [kind for kind, _ in events] == ["node_started", "node_finished", "warning", "error", "done"]
+    assert assert_paired_nodes(events) == ["ingest"]
+    assert events[1][1]["status"] == "failed"
+    assert events[2][1]["code"] == "fetch_failed"
+    assert events[3][1]["error"]["code"] == "no_articles"
+    assert events[4][1]["status"] == "failed"
+
+
 @pytest.mark.parametrize(
     ("filename", "mime", "data"),
     [
@@ -250,25 +261,97 @@ def test_upload_stream(client, filename, mime, data):
 # 2. Disconnect abort ---------------------------------------------------------
 
 
-def test_disconnect_saves_cancelled_run(client, monkeypatch):
+def asgi_scope(spec_version, headers):
+    return {"type": "http", "asgi": {"version": "3.0", "spec_version": spec_version},
+            "method": "POST", "path": "/api/briefs/stream", "headers": headers, "query_string": b""}
+
+
+@pytest.mark.parametrize("abort", ["disconnect", "send-failure", "task-cancel"])
+def test_disconnect_during_fetch_saves_cancelled_run(client, monkeypatch, tmp_path, abort):
     monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
-    calls = {"count": 0}
+    monkeypatch.setenv("VERIBRIEF_RUN_TIMEOUT_S", "6")
+    first_fetch, release = Event(), Event()
+    fetches, exits, signals, frames = [], [], [], []
+    urls = ["https://example.com/first", "https://example.com/second"]
+    body = json.dumps(brief_payload([{"origin_type": "web", "urls": urls}])).encode()
 
-    async def disconnected(self):
-        calls["count"] += 1
-        return calls["count"] > 2
+    class HeldFetcher:
+        def fetch(self, url, *, deadline, cancel):
+            fetches.append(url)
+            if url == urls[0]:
+                signals.append(cancel)
+                first_fetch.set()
+                release.wait(4)
+            raise FetchError("fetch_failed")
 
-    monkeypatch.setattr(Request, "is_disconnected", disconnected)
-    started_at = time.monotonic()
-    response = client.post("/api/briefs/stream", json=paste_payload())
-    assert time.monotonic() - started_at < 10
-    events = parse_sse(response.text)
-    assert [event for event, _ in events] == ["node_started", "node_finished"]
-    assert events[0][1]["node"] == events[1][1]["node"] == "ingest"
-    run_id = events[0][1]["run_id"]
-    with services.annotation_store() as repository:
-        run = repository.get_run(run_id)
-    assert run is not None and run.status == "cancelled"
+        def close(self):
+            exits.append("fetcher closed")
+
+    class TrackedRepository(runtime.SQLiteRepository):
+        def save_run(self, run):
+            super().save_run(run)
+            exits.append(f"saved {run.status}")
+
+        def __exit__(self, *exc):
+            super().__exit__(*exc)
+            exits.append("repository closed")
+
+    monkeypatch.setattr(runtime, "SQLiteRepository", TrackedRepository)
+
+    @contextmanager
+    def held_session():
+        with _REAL_BRIEF_SESSION(fetcher_factory=HeldFetcher) as workbench:
+            if abort == "send-failure":
+                workbench.keepalive_s = 0.05
+            yield workbench
+
+    monkeypatch.setattr(services, "brief_session", held_session)
+
+    async def replay():
+        incoming = asyncio.Queue()
+        incoming.put_nowait({"type": "http.request", "body": body})
+        failed_send = asyncio.Event()
+
+        async def send(message):
+            chunk = message.get("body", b"")
+            if abort == "send-failure" and first_fetch.is_set() and chunk.startswith(b": ping"):
+                failed_send.set()
+                raise OSError("client went away")
+            frames.append(chunk)
+
+        async def wait_for(predicate):
+            while not predicate():
+                await asyncio.sleep(0.005)
+
+        scope = asgi_scope("2.3" if abort == "disconnect" else "2.4", [(b"content-type", b"application/json")])
+        task = asyncio.create_task(client.app(scope, incoming.get, send))
+        try:
+            await asyncio.wait_for(wait_for(first_fetch.is_set), 1)
+            if abort == "disconnect":
+                incoming.put_nowait({"type": "http.disconnect"})
+            elif abort == "send-failure":
+                await asyncio.wait_for(failed_send.wait(), 1)
+            else:
+                task.cancel()
+            # The transport remains in flight until the server signals cancellation.
+            await asyncio.wait_for(wait_for(signals[0].is_set), 0.5)
+        finally:
+            release.set()
+            if abort == "task-cancel":
+                with pytest.raises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 2)
+            else:
+                await asyncio.wait_for(task, 2)
+
+    started = time.monotonic()
+    asyncio.run(replay())
+    assert time.monotonic() - started < 10
+    assert fetches == urls[:1]
+    assert exits == ["fetcher closed", "saved cancelled", "repository closed"]
+    with closing(sqlite3.connect(tmp_path / "veribrief.sqlite")) as connection:
+        assert connection.execute("select status from runs").fetchall() == [("cancelled",)]
+    assert [event for event, _ in parse_sse(b"".join(frames).decode())] == ["node_started"]
+    assert not [thread for thread in threads() if thread.name.startswith("veribrief-")]
 
 
 # 3. §1 errors as plain JSON before the first SSE byte ------------------------
@@ -297,15 +380,26 @@ def test_invalid_llm_endpoint_headers(client, headers):
     )
 
 
-@pytest.mark.parametrize("ip", ["127.0.0.1", "10.0.0.1", "169.254.169.254"])
+@pytest.mark.parametrize("ip", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"])
 def test_invalid_llm_endpoint_deployed_dns(client, monkeypatch, ip):
-    def fake_resolve(host):
-        raise ValueError("Host does not resolve to public addresses")
+    queries, provider_calls = [], []
 
-    monkeypatch.setattr(net, "resolve_public_host", fake_resolve)
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        queries.append(host)
+        family, address = (socket.AF_INET6, (ip, port, 0, 0)) if ":" in ip else (socket.AF_INET, (ip, port))
+        return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", address)]
+
+    def provider(request):
+        provider_calls.append(request)
+        return httpx.Response(500)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(provider))
     headers = {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": "https://llm.example/v1"}
     assert_error(client.post("/api/briefs/stream", json=paste_payload(), headers=headers),
                  400, "invalid_llm_endpoint")
+    assert queries == ["llm.example"]
+    assert provider_calls == []
 
 
 @pytest.mark.parametrize("options", [{"verify": False}, {"backend": "local"}, {"dataset": "demo"}],
@@ -367,6 +461,28 @@ def test_payload_too_large_eleven_files(client):
     )
 
 
+@pytest.mark.parametrize(("field", "limit"), [("inputs", 20), ("articles", 50), ("urls", 10)])
+def test_input_count_limit(client, monkeypatch, field, limit):
+    install_fakes(monkeypatch, fetcher_factory=fetcher_factory(lambda request: httpx.Response(
+        404 if request.url.path == "/robots.txt" else 200, text=STORY,
+        headers={"Content-Type": "text/plain"},
+    )))
+
+    def inputs(count):
+        if field == "inputs":
+            return [{"origin_type": "paste", "text": STORY}] * count
+        if field == "articles":
+            return [{"origin_type": "paste", field: [{"content": STORY}] * count}]
+        return [{"origin_type": "web", field: [f"https://example.com/{i}" for i in range(count)]}]
+
+    def post(count):
+        return client.post("/api/briefs/stream", json=brief_payload() | {"inputs": inputs(count)})
+
+    assert parse_sse(post(limit).text)[-1][1]["status"] == "completed"
+    assert_error(post(limit + 1), 413, "payload_too_large")
+    assert_error(post(0), 422, "invalid_request")
+
+
 def test_unsupported_media_type_request(client):
     assert_error(
         client.post("/api/briefs/stream", content=STORY, headers={"Content-Type": "text/plain"}),
@@ -392,6 +508,42 @@ def test_invalid_request_malformed_json(client):
     )
 
 
+@pytest.mark.parametrize("encoding", ["json", "multipart", "multipart-latin1"])
+def test_invalid_encoding_paste(client, encoding):
+    body = json.dumps(paste_payload(STORY + "SUFFIX")).encode().replace(b"SUFFIX", b"\xff")
+    assert_error(post_request_bytes(client, body, encoding), 422, "invalid_encoding")
+
+
+def post_request_bytes(client, body, encoding, *, complete=True):
+    if encoding == "json":
+        return client.post("/api/briefs/stream", content=body, headers={"Content-Type": "application/json"})
+    header = "multipart/form-data; boundary=test-boundary"
+    if encoding == "multipart-latin1":
+        header += "; charset=iso-8859-1"
+    content = b'--test-boundary\r\nContent-Disposition: form-data; name="request"\r\n\r\n' + body
+    if complete:
+        content += b"\r\n--test-boundary--\r\n"
+    return client.post("/api/briefs/stream", content=content, headers={"Content-Type": header})
+
+
+@pytest.mark.parametrize("encoding", ["json", "multipart", "multipart-latin1"])
+def test_request_utf8_bom(client, encoding):
+    body = b"\xef\xbb\xbf" + json.dumps(paste_payload(STORY.replace("RAG", "Đánh giá RAG")),
+                                        ensure_ascii=False).encode()
+    _, result, _ = assert_happy_stream(post_request_bytes(client, body, encoding))
+    assert result["sources"][0]["source_sentences"][0]["text"].startswith("Đánh giá RAG")
+
+
+def test_multipart_truncated_request(client):
+    assert_error(post_request_bytes(client, json.dumps(paste_payload()).encode(), "multipart", complete=False),
+                 422, "invalid_request")
+
+
+def test_multipart_request_field_above_default_part_size(client):
+    body = json.dumps(paste_payload()).encode().ljust(1_100_000)
+    assert_happy_stream(post_request_bytes(client, body, "multipart"))
+
+
 def test_invalid_request_unknown_field(client):
     payload = paste_payload()
     payload["bogus"] = 1
@@ -413,6 +565,25 @@ def test_invalid_request_bad_content_length(client, length):
                     headers={"Content-Type": "application/json", "Content-Length": length}),
         422, "invalid_request",
     )
+
+
+@pytest.mark.parametrize("second", ["equal", "conflicting"])
+def test_duplicate_content_length_headers(client, second):
+    length = str(len(json.dumps(paste_payload()).encode())).encode()
+    scope = asgi_scope("2.4", [(b"content-type", b"application/json"), (b"content-length", length),
+                              (b"content-length", length if second == "equal" else b"-1")])
+    messages = []
+
+    async def receive():
+        pytest.fail("The body was read before duplicate headers were rejected")
+
+    async def send(message):
+        messages.append(message)
+
+    asyncio.run(client.app(scope, receive, send))
+    start, body = messages
+    assert_error(httpx.Response(start["status"], headers=start["headers"], content=body["body"]),
+                 422, "invalid_request")
 
 
 def test_invalid_request_missing_request_part(client):
@@ -680,14 +851,18 @@ def test_internal_error_returns_fixed_message_only(client, monkeypatch):
 
 
 def test_api_import_boundary():
-    forbidden = {f"veribrief.{layer}" for layer in ("rag", "ingestion", "storage")}
+    allowed = {"fastapi", "starlette", "anyio", "veribrief.services", "veribrief.core"}
     for node in ast.walk(ast.parse(API_ENTRY.read_text(encoding="utf-8"))):
-        candidates = []
         if isinstance(node, ast.Import):
             candidates = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            candidates = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0 and node.module
+            candidates = [node.module] if node.module != "veribrief" else [
+                f"veribrief.{alias.name}" for alias in node.names
+            ]
+        else:
+            continue
         for candidate in candidates:
-            assert not any(
-                candidate == layer or candidate.startswith(layer + ".") for layer in forbidden
+            assert candidate.split(".")[0] in sys.stdlib_module_names or any(
+                candidate == root or candidate.startswith(root + ".") for root in allowed
             ), candidate

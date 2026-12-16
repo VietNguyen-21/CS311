@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from datetime import UTC, datetime
 from queue import Empty, Queue
 from threading import Event, Thread
@@ -33,16 +33,20 @@ def error_events(
 
 
 class SSEBridge:
-    def __init__(self, deadline: float) -> None:
-        self.deadline = deadline
+    def __init__(self) -> None:
+        self.deadline = float("inf")
         self.queue: Queue[tuple[SSEEvent, ...]] = Queue()
         self.snapshot: DigestRun | None = None
         self.cancel_event = Event()
+        self.disconnected = Event()
         self.advance = Event()
 
     def cancel(self) -> None:
+        if self.cancel_event.is_set():
+            return
         self.cancel_event.set()
         self.advance.set()
+        self.queue.put(())  # Wake a reader waiting for the next frame.
 
     def stopped(self) -> bool:
         if time.monotonic() >= self.deadline:
@@ -57,6 +61,29 @@ class SSEBridge:
             self.advance.clear()
 
 
+class SSEStream:
+    """Allow the transport to signal cancellation while a pull is in flight."""
+
+    def __init__(self, bridge: SSEBridge, frames: Generator[str | None, None, None]) -> None:
+        self._bridge = bridge
+        self._frames = frames
+
+    def __iter__(self) -> SSEStream:
+        return self
+
+    def __next__(self) -> str:
+        if self._bridge.disconnected.is_set() or (frame := next(self._frames)) is None:
+            raise StopIteration
+        return frame
+
+    def cancel(self) -> None:
+        self._bridge.disconnected.set()
+        self._bridge.cancel()
+
+    def close(self) -> None:
+        self._frames.close()
+
+
 def stream_sse(
     run_id: str,
     clock: Callable[[], datetime],
@@ -64,10 +91,23 @@ def stream_sse(
     keepalive_s: float,
     work: Callable[[SSEBridge, float], None],
     save: Callable[[DigestRun | None, bool, float], None],
-) -> Iterator[str]:
+) -> SSEStream:
+    bridge = SSEBridge()
+    return SSEStream(bridge, _frames(bridge, run_id, clock, run_timeout_s, keepalive_s, work, save))
+
+
+def _frames(
+    bridge: SSEBridge,
+    run_id: str,
+    clock: Callable[[], datetime],
+    run_timeout_s: float,
+    keepalive_s: float,
+    work: Callable[[SSEBridge, float], None],
+    save: Callable[[DigestRun | None, bool, float], None],
+) -> Generator[str | None, None, None]:
     started = time.monotonic()
     deadline = started + run_timeout_s
-    bridge = SSEBridge(deadline)
+    bridge.deadline = deadline
     worker = Thread(target=work, args=(bridge, started), name=f"veribrief-{run_id}", daemon=True)
     seq = 0
     terminal = False
@@ -86,6 +126,9 @@ def stream_sse(
                 if time.monotonic() < deadline:
                     yield ": ping\n\n"
                 continue
+            if bridge.disconnected.is_set():
+                yield None  # Return control to the transport so it can close and join.
+                return
             if bridge.stopped():
                 break
             terminal = len(frames) == 2
