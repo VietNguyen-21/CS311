@@ -132,7 +132,7 @@ export function DigestItemCard({
             href={externalHref}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-accent underline-offset-2 hover:underline"
+            className="inline-flex items-center gap-1 font-medium text-accent underline-offset-2 hover:underline max-sm:min-h-11 max-sm:min-w-11"
           >
             <span className="break-all">{item.source || externalHref}</span>
             <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

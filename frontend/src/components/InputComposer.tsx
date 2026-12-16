@@ -267,7 +267,7 @@ export function InputComposer({
                     setValidationError(null);
                   }}
                   placeholder="Ví dụ: LLM evaluation, RAG, bảo mật AI…"
-                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder max-sm:min-h-11"
                 />
                 <p className="mt-1 text-xs text-ink-muted">
                   Ngăn cách nhiều chủ đề bằng dấu phẩy. Dùng để xếp hạng và tô sáng từ khóa khớp.
@@ -290,7 +290,7 @@ export function InputComposer({
                   value={excludedText}
                   onChange={(event) => setExcludedText(event.target.value)}
                   placeholder="Ví dụ: crypto, quảng cáo…"
-                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder max-sm:min-h-11"
                 />
                 <p className="mt-1 text-xs text-ink-muted">
                   Bài viết chứa chủ đề loại trừ sẽ bị lọc hoàn toàn trước bước truy xuất.
@@ -311,7 +311,7 @@ export function InputComposer({
                   max={20}
                   value={topK}
                   onChange={(event) => setTopK(Number(event.target.value))}
-                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink"
+                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink max-sm:min-h-11"
                 />
               </div>
 
@@ -327,7 +327,7 @@ export function InputComposer({
                   max={90}
                   value={days}
                   onChange={(event) => setDays(Number(event.target.value))}
-                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink"
+                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm tabular-nums text-ink max-sm:min-h-11"
                 />
               </div>
 
@@ -340,7 +340,7 @@ export function InputComposer({
                   name="language"
                   value={outputLanguage}
                   onChange={(event) => setOutputLanguage(event.target.value as OutputLanguage)}
-                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink"
+                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink max-sm:min-h-11"
                 >
                   <option value="en">Tiếng Anh (en)</option>
                   <option value="vi">Tiếng Việt (vi)</option>
@@ -397,7 +397,7 @@ export function InputComposer({
                       value={description}
                       onChange={(event) => setDescription(event.target.value)}
                       placeholder="Ưu tiên bài phân tích kỹ thuật chuyên sâu, benchmark có số liệu cụ thể…"
-                      className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
+                      className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder max-sm:min-h-11"
                     />
                   </div>
 
@@ -410,7 +410,7 @@ export function InputComposer({
                         {ALL_CONTENT_KINDS.map((kind) => (
                           <label
                             key={kind}
-                            className="flex cursor-pointer items-center gap-2 rounded border border-border bg-surface px-2.5 py-2 text-xs text-ink"
+                            className="flex cursor-pointer items-center gap-2 rounded border border-border bg-surface px-2.5 py-2 text-xs text-ink max-sm:min-h-11"
                           >
                             <input
                               type="checkbox"
@@ -436,7 +436,7 @@ export function InputComposer({
                         onChange={(event) => setLanguagesText(event.target.value)}
                         spellCheck={false}
                         placeholder="Ví dụ: en, vi…"
-                        className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm text-ink placeholder:text-ink-placeholder"
+                        className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm text-ink placeholder:text-ink-placeholder max-sm:min-h-11"
                       />
                       <p className="mt-1 text-xs text-ink-muted">
                         Bài viết không gắn nhãn ngôn ngữ vẫn được giữ lại.

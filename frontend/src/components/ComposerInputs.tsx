@@ -156,7 +156,7 @@ export function PastePanel({
                     value={article.title}
                     onChange={(event) => updateArticle(index, { title: event.target.value })}
                     placeholder="Ví dụ: Đánh giá độ trung thực RAG 2026…"
-                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
+                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder max-sm:min-h-11"
                   />
                 </div>
                 <div>
@@ -173,7 +173,7 @@ export function PastePanel({
                     type="datetime-local"
                     value={article.publishedAt}
                     onChange={(event) => updateArticle(index, { publishedAt: event.target.value })}
-                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm text-ink"
+                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm text-ink max-sm:min-h-11"
                   />
                 </div>
               </div>

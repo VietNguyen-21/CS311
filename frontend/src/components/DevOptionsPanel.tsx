@@ -40,7 +40,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
 
       {expanded && (
         <div className="space-y-3 border-t border-warning-border px-3.5 py-3 text-xs text-ink">
-          <label className="flex items-center gap-2 font-medium">
+          <label className="flex items-center gap-2 font-medium max-sm:min-h-11">
             <input
               type="checkbox"
               checked={value.enabled}
@@ -61,7 +61,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 onChange={(event) =>
                   patch({ backend: event.target.value as DevOptionsDraft["backend"] })
                 }
-                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink max-sm:min-h-11"
               >
                 <option value="auto">auto</option>
                 <option value="local">local</option>
@@ -81,7 +81,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 onChange={(event) =>
                   patch({ embedding: event.target.value as DevOptionsDraft["embedding"] })
                 }
-                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink max-sm:min-h-11"
               >
                 <option value="lsa">lsa</option>
                 <option value="sentence_transformer">sentence_transformer</option>
@@ -98,7 +98,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 onChange={(event) =>
                   patch({ dataset: event.target.value as DevOptionsDraft["dataset"] })
                 }
-                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink max-sm:min-h-11"
               >
                 <option value="live">live</option>
                 <option value="demo">demo</option>
@@ -107,7 +107,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
           </div>
 
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            <label className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 max-sm:min-h-11">
               <input
                 type="checkbox"
                 checked={value.verify}
@@ -118,7 +118,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 verify
               </span>
             </label>
-            <label className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 max-sm:min-h-11">
               <input
                 type="checkbox"
                 checked={value.deduplicate}
@@ -129,7 +129,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 deduplicate
               </span>
             </label>
-            <label className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 max-sm:min-h-11">
               <input
                 type="checkbox"
                 checked={value.history}
@@ -140,7 +140,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 history
               </span>
             </label>
-            <label className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 max-sm:min-h-11">
               <input
                 type="checkbox"
                 checked={value.routing}
@@ -151,7 +151,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 routing
               </span>
             </label>
-            <label className="flex items-center gap-1.5">
+            <label className="flex items-center gap-1.5 max-sm:min-h-11">
               <input
                 type="checkbox"
                 checked={value.multi_agent}
@@ -176,7 +176,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 max={DEV_OPTION_BOUNDS.max_rounds.max}
                 value={value.max_rounds}
                 onChange={(event) => patch({ max_rounds: Number(event.target.value) })}
-                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink"
+                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink max-sm:min-h-11"
               />
             </div>
 
@@ -191,7 +191,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 max={DEV_OPTION_BOUNDS.candidate_k.max}
                 value={value.candidate_k}
                 onChange={(event) => patch({ candidate_k: Number(event.target.value) })}
-                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink"
+                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink max-sm:min-h-11"
               />
             </div>
 
@@ -204,7 +204,7 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
                 type="datetime-local"
                 value={value.as_of}
                 onChange={(event) => patch({ as_of: event.target.value })}
-                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink"
+                className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs text-ink max-sm:min-h-11"
               />
             </div>
           </div>
