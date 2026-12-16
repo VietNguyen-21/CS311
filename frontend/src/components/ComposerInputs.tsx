@@ -4,7 +4,12 @@ import type { ChangeEvent, DragEvent } from "react";
 import { MAX_SINGLE_FILE_BYTES } from "../api/client.ts";
 import type { CrawlMode } from "../api/types.ts";
 import { formatCount, formatFileSize } from "../lib/messages.ts";
-import { MAX_PASTE_ARTICLES, MAX_PASTE_TEXT_CHARS, MAX_UPLOAD_FILES, MAX_WEB_URLS } from "../lib/requestBuilder.ts";
+import {
+  MAX_PASTE_ARTICLES,
+  MAX_PASTE_TEXT_CHARS,
+  MAX_UPLOAD_FILES,
+  MAX_WEB_URLS,
+} from "../lib/requestBuilder.ts";
 import type { ArticleDraft } from "../lib/requestBuilder.ts";
 
 interface PastePanelProps {
@@ -25,9 +30,7 @@ export function PastePanel({
   onArticlesChange,
 }: PastePanelProps) {
   const addArticle = () => {
-    if (articles.length >= MAX_PASTE_ARTICLES) {
-      return;
-    }
+    if (articles.length >= MAX_PASTE_ARTICLES) return;
     onArticlesChange([
       ...articles,
       { key: `art-${Date.now()}-${articles.length}`, title: "", publishedAt: "", content: "" },
@@ -41,31 +44,21 @@ export function PastePanel({
   };
 
   const removeArticle = (index: number) => {
-    if (articles.length <= 1) {
-      return;
-    }
+    if (articles.length <= 1) return;
     onArticlesChange(articles.filter((_, idx) => idx !== index));
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="radiogroup"
-          aria-label="Kiểu dán văn bản"
-          className="inline-flex rounded-md border border-border bg-bg p-0.5"
-        >
+    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <div className="article-meta-row">
+        <div role="radiogroup" aria-label="Kiểu dán văn bản" className="source-tag-group">
           <button
             type="button"
             role="radio"
             aria-checked={pasteMode === "text"}
             data-testid="paste-mode-text"
+            className={`btn btn-sm${pasteMode === "text" ? " btn-primary" : ""}`}
             onClick={() => onPasteModeChange("text")}
-            className={`min-h-[44px] rounded-xs px-3 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[38px] ${
-              pasteMode === "text"
-                ? "bg-surface text-ink shadow-xs"
-                : "text-ink-muted hover:text-ink"
-            }`}
           >
             Một văn bản dài
           </button>
@@ -74,34 +67,23 @@ export function PastePanel({
             role="radio"
             aria-checked={pasteMode === "articles"}
             data-testid="paste-mode-articles"
+            className={`btn btn-sm${pasteMode === "articles" ? " btn-primary" : ""}`}
             onClick={() => onPasteModeChange("articles")}
-            className={`min-h-[44px] rounded-xs px-3 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[38px] ${
-              pasteMode === "articles"
-                ? "bg-surface text-ink shadow-xs"
-                : "text-ink-muted hover:text-ink"
-            }`}
           >
             Danh sách bài viết ({articles.length}/{MAX_PASTE_ARTICLES})
           </button>
         </div>
 
-        <p className="text-xs text-ink-muted">
-          Mỗi mục cần từ <span className="font-mono font-medium">30</span> ký tự trở lên (ngắn hơn
-          sẽ bị bỏ qua với cảnh báo{" "}
-          <span className="font-mono" translate="no">
-            content_too_short
-          </span>
-          ).
-        </p>
+        <span className="feed-domain">
+          Tối thiểu 30 ký tự mỗi mục (content_too_short nếu ngắn hơn)
+        </span>
       </div>
 
       {pasteMode === "text" ? (
-        <div>
-          <div className="flex items-baseline justify-between gap-2">
-            <label htmlFor="paste-single-text" className="text-sm font-medium text-ink">
-              Nội dung văn bản nguồn
-            </label>
-            <span className="font-mono text-xs tabular-nums text-ink-muted">
+        <div className="dev-field">
+          <div className="article-meta-row">
+            <label htmlFor="paste-single-text">Nội dung văn bản nguồn</label>
+            <span className="feed-domain">
               {formatCount(singleText.length)} / {formatCount(MAX_PASTE_TEXT_CHARS)} ký tự
             </span>
           </div>
@@ -113,40 +95,38 @@ export function PastePanel({
             value={singleText}
             onChange={(event) => onSingleTextChange(event.target.value)}
             placeholder="Dán bài viết, ghi chú nghiên cứu hoặc thông cáo kỹ thuật cần kiểm chứng…"
-            className="mt-1.5 w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-ink placeholder:text-ink-placeholder"
+            className="glass-textarea"
           />
         </div>
       ) : (
-        <div className="space-y-3">
+        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
           {articles.map((article, index) => (
             <fieldset
               key={article.key}
-              className="rounded-md border border-border bg-bg/60 p-3.5"
+              className="glass-subtle"
+              style={{ padding: "14px 16px", display: "flex", flexDirection: "column", gap: "10px" }}
             >
-              <div className="mb-2.5 flex items-center justify-between gap-2">
-                <legend className="font-mono text-xs font-medium text-ink-muted">
+              <div className="article-meta-row">
+                <legend className="feed-domain" style={{ margin: 0 }}>
                   Bài viết #{index + 1}
                 </legend>
                 {articles.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => removeArticle(index)}
+                    className="btn btn-sm btn-danger"
                     aria-label={`Xóa bài viết số ${index + 1}`}
-                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded px-2 py-1 text-xs text-contradicted transition-colors duration-150 hover:bg-contradicted-bg sm:min-h-[36px]"
+                    onClick={() => removeArticle(index)}
                   >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Trash2 size={13} aria-hidden="true" />
                     <span>Xóa</span>
                   </button>
                 )}
               </div>
 
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor={`article-title-${article.key}`}
-                    className="block text-xs font-medium text-ink"
-                  >
-                    Tiêu đề <span className="font-normal text-ink-muted">(tùy chọn, ≤ 300)</span>
+              <div className="dev-form-grid">
+                <div className="dev-field">
+                  <label htmlFor={`article-title-${article.key}`}>
+                    Tiêu đề (tùy chọn, ≤ 300)
                   </label>
                   <input
                     id={`article-title-${article.key}`}
@@ -156,16 +136,12 @@ export function PastePanel({
                     value={article.title}
                     onChange={(event) => updateArticle(index, { title: event.target.value })}
                     placeholder="Ví dụ: Đánh giá độ trung thực RAG 2026…"
-                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder max-sm:min-h-11"
+                    className="glass-input"
                   />
                 </div>
-                <div>
-                  <label
-                    htmlFor={`article-date-${article.key}`}
-                    className="block text-xs font-medium text-ink"
-                  >
-                    Thời gian xuất bản{" "}
-                    <span className="font-normal text-ink-muted">(tùy chọn, đổi sang UTC)</span>
+                <div className="dev-field">
+                  <label htmlFor={`article-date-${article.key}`}>
+                    Thời gian xuất bản (tùy chọn, đổi sang UTC)
                   </label>
                   <input
                     id={`article-date-${article.key}`}
@@ -173,18 +149,13 @@ export function PastePanel({
                     type="datetime-local"
                     value={article.publishedAt}
                     onChange={(event) => updateArticle(index, { publishedAt: event.target.value })}
-                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm text-ink max-sm:min-h-11"
+                    className="glass-input"
                   />
                 </div>
               </div>
 
-              <div className="mt-3">
-                <label
-                  htmlFor={`article-content-${article.key}`}
-                  className="block text-xs font-medium text-ink"
-                >
-                  Nội dung <span className="text-contradicted">*</span>
-                </label>
+              <div className="dev-field">
+                <label htmlFor={`article-content-${article.key}`}>Nội dung *</label>
                 <textarea
                   id={`article-content-${article.key}`}
                   name={`article_content_${index}`}
@@ -193,22 +164,24 @@ export function PastePanel({
                   value={article.content}
                   onChange={(event) => updateArticle(index, { content: event.target.value })}
                   placeholder="Nhập tối thiểu 30 ký tự nội dung bài viết…"
-                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-ink placeholder:text-ink-placeholder"
+                  className="glass-textarea"
                 />
               </div>
             </fieldset>
           ))}
 
           {articles.length < MAX_PASTE_ARTICLES && (
-            <button
-              type="button"
-              data-testid="add-article-btn"
-              onClick={addArticle}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-dashed border-border bg-surface px-3.5 py-2 text-xs font-medium text-ink transition-colors duration-150 hover:border-accent hover:text-accent sm:min-h-[40px]"
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>Thêm bài viết</span>
-            </button>
+            <div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                data-testid="add-article-btn"
+                onClick={addArticle}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>Thêm bài viết</span>
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -241,9 +214,7 @@ export function UploadPanel({
 
   const mergeFiles = (incoming: FileList | File[]) => {
     const candidates = Array.from(incoming);
-    if (candidates.length === 0) {
-      return;
-    }
+    if (candidates.length === 0) return;
 
     const errors: string[] = [];
     const accepted: File[] = [...files];
@@ -283,35 +254,26 @@ export function UploadPanel({
     }
   };
 
-  const removeFile = (index: number) => {
-    onFilesChange(files.filter((_, idx) => idx !== index));
-    onFileErrorChange(null);
-  };
-
   return (
-    <div className="space-y-3">
+    <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
       <div
+        className={`dev-dropzone${dragging ? " dragging" : ""}`}
         onDragOver={(event) => {
           event.preventDefault();
           setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={handleDrop}
-        className={`flex flex-col items-center justify-center rounded-md border border-dashed px-4 py-7 text-center transition-colors duration-150 ${
-          dragging
-            ? "border-accent bg-accent-soft"
-            : "border-border bg-bg/60 hover:border-ink/30"
-        }`}
       >
-        <Upload className="h-6 w-6 text-ink-muted" aria-hidden="true" />
-        <p className="mt-2 text-sm font-medium text-ink">
-          Kéo thả tệp <span className="font-mono">.txt</span> hoặc{" "}
-          <span className="font-mono">.md</span> vào đây
-        </p>
-        <p className="mt-1 text-xs text-ink-muted">
-          Tối đa {MAX_UPLOAD_FILES} tệp · ≤ 1 MB mỗi tệp · ≤ 4 MB cho toàn bộ yêu cầu · Mã hóa UTF-8.
-        </p>
+        <Upload size={22} aria-hidden="true" />
+        <div style={{ fontWeight: 600, fontSize: "14px" }}>
+          Kéo thả tệp .txt hoặc .md vào đây
+        </div>
+        <div className="feed-domain">
+          Tối đa {MAX_UPLOAD_FILES} tệp · ≤ 1 MB mỗi tệp · ≤ 4 MB toàn yêu cầu · UTF-8
+        </div>
 
+        {/* FE-17: Named input excluded from redundant Tab order; visible button triggers picker */}
         <input
           ref={inputRef}
           id="upload-file-input"
@@ -322,63 +284,60 @@ export function UploadPanel({
           onChange={handleInputChange}
           aria-label="Tệp .txt hoặc .md"
           tabIndex={-1}
-          className="sr-only"
+          style={{
+            position: "absolute",
+            width: "1px",
+            height: "1px",
+            overflow: "hidden",
+            clip: "rect(0, 0, 0, 0)",
+          }}
         />
 
         <button
           type="button"
+          className="btn btn-sm"
           onClick={() => inputRef.current?.click()}
-          className="mt-3 inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-border bg-surface px-4 py-2 text-xs font-medium text-ink transition-colors duration-150 hover:border-accent hover:text-accent sm:min-h-[38px]"
         >
-          <FileText className="h-4 w-4" aria-hidden="true" />
+          <FileText size={14} aria-hidden="true" />
           <span>Chọn tệp từ máy tính</span>
         </button>
       </div>
 
       {fileError && (
-        <p
-          role="alert"
-          className="rounded-md border border-contradicted-border bg-contradicted-bg px-3 py-2 text-xs text-contradicted"
-        >
+        <p role="alert" className="probe-result err">
           {fileError}
         </p>
       )}
 
       {files.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-xs text-ink-muted">
-            <span>
-              Đã chọn <span className="font-mono font-medium text-ink">{files.length}</span> /{" "}
-              {MAX_UPLOAD_FILES} tệp
+        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+          <div className="article-meta-row">
+            <span className="feed-domain">
+              Đã chọn {files.length}/{MAX_UPLOAD_FILES} tệp
             </span>
-            <span className="font-mono tabular-nums">
-              {formatFileSize(totalBytes)}
-            </span>
+            <span className="feed-domain">{formatFileSize(totalBytes)}</span>
           </div>
-          <ul className="divide-y divide-border rounded-md border border-border bg-surface">
-            {files.map((file, index) => (
-              <li
-                key={`${file.name}-${file.lastModified}-${index}`}
-                className="flex items-center justify-between gap-2 px-3 py-2"
+          {files.map((file, index) => (
+            <div
+              key={`${file.name}-${file.lastModified}-${index}`}
+              className="toggle-row"
+            >
+              <span className="wrap-anywhere">
+                {file.name} ({formatFileSize(file.size)})
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                aria-label={`Xóa tệp ${file.name}`}
+                onClick={() => {
+                  onFilesChange(files.filter((_, idx) => idx !== index));
+                  onFileErrorChange(null);
+                }}
               >
-                <div className="flex min-w-0 items-center gap-2">
-                  <FileText className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
-                  <span className="truncate text-sm text-ink">{file.name}</span>
-                  <span className="shrink-0 font-mono text-xs tabular-nums text-ink-muted">
-                    {formatFileSize(file.size)}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => removeFile(index)}
-                  aria-label={`Xóa tệp ${file.name}`}
-                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-ink-muted transition-colors duration-150 hover:bg-contradicted-bg hover:text-contradicted sm:h-9 sm:w-9"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </li>
-            ))}
-          </ul>
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -408,17 +367,11 @@ export function WebPanel({
     .filter((line) => line.length > 0).length;
 
   return (
-    <div className="space-y-4">
-      <div>
-        <div className="flex items-baseline justify-between gap-2">
-          <label htmlFor="web-urls-input" className="text-sm font-medium text-ink">
-            Danh sách URL bài viết (mỗi dòng 1 địa chỉ)
-          </label>
-          <span
-            className={`font-mono text-xs tabular-nums ${
-              urlCount > MAX_WEB_URLS ? "font-semibold text-contradicted" : "text-ink-muted"
-            }`}
-          >
+    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+      <div className="dev-field">
+        <div className="article-meta-row">
+          <label htmlFor="web-urls-input">Danh sách URL bài viết (mỗi dòng 1 địa chỉ)</label>
+          <span className="feed-domain">
             {urlCount} / {MAX_WEB_URLS} URL
           </span>
         </div>
@@ -429,52 +382,38 @@ export function WebPanel({
           value={urlsText}
           onChange={(event) => onUrlsTextChange(event.target.value)}
           spellCheck={false}
-          placeholder={"https://example.com/bai-viet-1…\nhttps://example.com/bai-viet-2…"}
-          className="mt-1.5 w-full rounded-md border border-border bg-surface px-3.5 py-2.5 font-mono text-sm text-ink placeholder:text-ink-placeholder"
+          placeholder={"https://example.com/bai-viet-1\nhttps://example.com/bai-viet-2"}
+          className="glass-textarea"
+          style={{ fontFamily: "var(--font-mono)" }}
         />
-        <p className="mt-1 text-xs text-ink-muted">
-          Hỗ trợ 1–10 URL <span className="font-mono">http://</span> hoặc{" "}
-          <span className="font-mono">https://</span> (≤ 2048 ký tự mỗi URL). Máy chủ tự động kiểm
-          tra an toàn SSRF và tuân thủ <span className="font-mono">robots.txt</span>.
-        </p>
+        <span className="feed-domain">
+          Hỗ trợ 1–10 URL http(s) (≤ 2048 ký tự). SafeFetcher kiểm tra SSRF &amp; robots.txt.
+        </span>
       </div>
 
-      <fieldset className="space-y-2">
-        <legend className="text-sm font-medium text-ink">Phương thức thu thập nội dung</legend>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          <label
-            className={`flex cursor-pointer items-start gap-2.5 rounded-md border px-3.5 py-3 transition-colors duration-150 ${
-              crawlMode === "fetch"
-                ? "border-accent bg-accent-soft"
-                : "border-border bg-surface hover:bg-bg"
-            }`}
-          >
+      <fieldset style={{ border: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "10px" }}>
+        <legend className="field-label">Phương thức thu thập nội dung</legend>
+        <div className="dev-crawl-grid">
+          <label className={`dev-crawl-option${crawlMode === "fetch" ? " selected" : ""}`}>
             <input
               type="radio"
               name="web_crawl_mode"
               value="fetch"
               checked={crawlMode === "fetch"}
               onChange={() => onCrawlModeChange("fetch")}
-              className="mt-0.5 h-4 w-4 accent-accent"
             />
-            <span className="min-w-0">
-              <span className="flex items-center gap-1.5 text-sm font-medium text-ink">
-                <Globe className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+            <span>
+              <strong style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "13px" }}>
+                <Globe size={13} aria-hidden="true" />
                 Tải trực tiếp (fetch)
-              </span>
-              <span className="mt-0.5 block text-xs text-ink-muted">
-                Trích xuất HTML tĩnh an toàn, hoạt động miễn phí ở chế độ Local.
-              </span>
+              </strong>
+              <span className="feed-desc">Trích xuất HTML tĩnh an toàn, hoạt động ở chế độ Local.</span>
             </span>
           </label>
 
           <label
-            className={`flex items-start gap-2.5 rounded-md border px-3.5 py-3 transition-colors duration-150 ${
-              !hasByok
-                ? "cursor-not-allowed border-border bg-bg opacity-75"
-                : crawlMode === "llm"
-                  ? "cursor-pointer border-accent bg-accent-soft"
-                  : "cursor-pointer border-border bg-surface hover:bg-bg"
+            className={`dev-crawl-option${
+              !hasByok ? " disabled" : crawlMode === "llm" ? " selected" : ""
             }`}
           >
             <input
@@ -484,28 +423,31 @@ export function WebPanel({
               disabled={!hasByok}
               checked={hasByok && crawlMode === "llm"}
               onChange={() => onCrawlModeChange("llm")}
-              className="mt-0.5 h-4 w-4 accent-accent"
             />
-            <span className="min-w-0">
-              <span className="block text-sm font-medium text-ink">
+            <span>
+              <strong style={{ display: "block", fontSize: "13px" }}>
                 Trích xuất bằng LLM (BYOK)
-              </span>
-              <span className="mt-0.5 block text-xs text-ink-muted">
+              </strong>
+              <span className="feed-desc">
                 {hasByok
-                  ? "Dùng mô hình BYOK để làm sạch nội dung bám sát câu nguồn."
+                  ? "Dùng mô hình BYOK để trích xuất bài viết bám sát câu nguồn."
                   : "Cần cấu hình khóa BYOK trước khi bật."}
               </span>
             </span>
           </label>
         </div>
+
+        {/* FE-18: Keep enabled opener button outside dimmed disabled radio label */}
         {!hasByok && (
-          <button
-            type="button"
-            onClick={(event) => onOpenByok(event.currentTarget)}
-            className="inline-flex min-h-[44px] items-center rounded px-3.5 text-xs font-medium text-accent underline underline-offset-2 hover:text-accent-hover sm:min-h-0"
-          >
-            Mở cấu hình BYOK
-          </button>
+          <div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={(event) => onOpenByok(event.currentTarget)}
+            >
+              Mở cấu hình BYOK
+            </button>
+          </div>
         )}
       </fieldset>
     </div>

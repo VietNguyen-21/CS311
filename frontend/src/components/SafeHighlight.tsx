@@ -16,7 +16,7 @@ export function SafeHighlight({ text, keywords, className }: SafeHighlightProps)
         segment.highlighted ? (
           <mark
             key={`${index}-${segment.text}`}
-            className="rounded-xs bg-highlight-bg px-0.5 text-ink"
+            className="kw-mark"
           >
             {segment.text}
           </mark>

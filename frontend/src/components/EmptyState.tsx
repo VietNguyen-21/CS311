@@ -1,99 +1,97 @@
-import { FileSearch, FileText, Globe, ShieldCheck, Upload } from "lucide-react";
-import type { OriginType } from "../api/types.ts";
+import { Rss, ShieldCheck, SlidersHorizontal, Zap } from "lucide-react";
 
 interface FirstLoadEmptyStateProps {
-  onSelectTab: (tab: OriginType) => void;
+  profileName: string;
+  activeSourcesCount: number;
+  isRunning: boolean;
+  onSynthesize: () => void;
+  onOpenSources: () => void;
 }
 
-const WAYS_IN: ReadonlyArray<{
-  tab: OriginType;
-  title: string;
-  description: string;
-  hint: string;
-}> = [
-  {
-    tab: "paste",
-    title: "Dán văn bản",
-    description:
-      "Dán một bài viết dài hoặc nhập danh sách nhiều bài viết kèm tiêu đề và thời gian xuất bản.",
-    hint: "Tối thiểu 30 ký tự · Chạy ngay ở chế độ Local",
-  },
-  {
-    tab: "upload",
-    title: "Tải tệp .txt / .md",
-    description:
-      "Kéo thả tối đa 10 tệp ghi chú hoặc tài liệu Markdown chuẩn UTF-8 để đối chiếu theo từng câu.",
-    hint: "≤ 1 MB mỗi tệp · ≤ 4 MB tổng dung lượng",
-  },
-  {
-    tab: "web",
-    title: "URL / Crawl Web",
-    description:
-      "Nhập 1–10 địa chỉ bài viết công khai để tải trực tiếp (fetch) hoặc trích xuất bằng LLM (BYOK).",
-    hint: "Tự động kiểm tra SSRF & robots.txt",
-  },
-];
-
-export function FirstLoadEmptyState({ onSelectTab }: FirstLoadEmptyStateProps) {
+export function FirstLoadEmptyState({
+  profileName,
+  activeSourcesCount,
+  isRunning,
+  onSynthesize,
+  onOpenSources,
+}: FirstLoadEmptyStateProps) {
   return (
     <section
+      className="glass-surface article-card"
       data-testid="empty-state"
-      aria-label="Hướng dẫn bắt đầu"
-      className="rounded-lg border border-border bg-surface p-5 sm:p-6"
+      aria-label="Sẵn sàng tổng hợp bản tin"
     >
-      <div className="max-w-2xl">
-        <div className="inline-flex items-center gap-1.5 rounded border border-supported-border bg-supported-bg px-2.5 py-0.5 text-xs font-medium text-supported">
-          <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Kiểm chứng từng câu nguồn (chỉ mục 0-based)</span>
-        </div>
-        <h2 className="mt-3 font-serif text-xl font-semibold text-balance text-ink sm:text-2xl">
-          Ba cách đưa tài liệu vào bàn kiểm chứng
-        </h2>
-        <p className="mt-1.5 text-sm leading-relaxed text-ink-muted">
-          Mọi nhận định xuất bản đều được đối chiếu nguyên văn với câu nguồn tương ứng. Chọn một
-          trong ba nguồn đầu vào bên dưới và nhập chủ đề bạn quan tâm để bắt đầu.
-        </p>
+      <div className="article-meta-row">
+        <span className="meta-badge verified">
+          <ShieldCheck size={13} aria-hidden="true" />
+          <span>Kiểm chứng câu gốc 0-based</span>
+        </span>
+        <span className="meta-badge ttl">
+          {activeSourcesCount} nguồn công nghệ đang bật
+        </span>
       </div>
 
-      <div className="mt-5 grid grid-cols-1 gap-3.5 md:grid-cols-3">
-        {WAYS_IN.map((way) => (
-          <button
-            key={way.tab}
-            type="button"
-            onClick={() => onSelectTab(way.tab)}
-            className="flex flex-col items-start rounded-md border border-border bg-bg/60 p-4 text-left transition-colors duration-150 hover:border-accent hover:bg-accent-soft/50"
-          >
-            <span className="inline-flex h-8 w-8 items-center justify-center rounded border border-border bg-surface text-accent">
-              {way.tab === "paste" && <FileText className="h-4 w-4" aria-hidden="true" />}
-              {way.tab === "upload" && <Upload className="h-4 w-4" aria-hidden="true" />}
-              {way.tab === "web" && <Globe className="h-4 w-4" aria-hidden="true" />}
-            </span>
-            <span className="mt-3 font-serif text-base font-semibold text-ink">{way.title}</span>
-            <span className="mt-1 text-xs leading-relaxed text-ink-muted">{way.description}</span>
-            <span className="mt-auto pt-3 font-mono text-[11px] text-ink-muted">{way.hint}</span>
-          </button>
-        ))}
+      <h2 className="article-headline">
+        Sẵn sàng tổng hợp bản tin công nghệ cho hồ sơ “{profileName}”
+      </h2>
+
+      <p className="feed-desc" style={{ maxWidth: "66ch" }}>
+        VeriBrief thu thập trực tiếp từ các nguồn RSS, arXiv và GitHub bạn đang theo dõi qua
+        SafeFetcher, đối chiếu từng nhận định với chỉ mục câu gốc 0-based và tự động chặn các câu
+        mâu thuẫn trước khi xuất bản.
+      </p>
+
+      <div className="source-tag-group">
+        <button
+          type="button"
+          className="btn btn-primary"
+          data-testid="empty-synthesize-btn"
+          disabled={isRunning || activeSourcesCount === 0}
+          onClick={onSynthesize}
+        >
+          <Zap size={16} aria-hidden="true" />
+          <span>Tổng hợp bản tin ngay</span>
+        </button>
+
+        <button
+          type="button"
+          className="btn"
+          data-testid="empty-open-sources-btn"
+          onClick={onOpenSources}
+        >
+          <Rss size={15} aria-hidden="true" />
+          <span>Tùy chỉnh nguồn tin ({activeSourcesCount})</span>
+        </button>
       </div>
     </section>
   );
 }
 
-export function ZeroItemsState() {
+interface ZeroItemsStateProps {
+  onAdjustFilters?: () => void;
+}
+
+export function ZeroItemsState({ onAdjustFilters }: ZeroItemsStateProps) {
   return (
     <section
+      className="glass-surface article-card"
       data-testid="zero-items-state"
-      aria-label="Không có kết quả đạt kiểm chứng"
-      className="rounded-lg border border-border bg-surface p-6 text-center"
+      aria-label="Không có mục phù hợp"
     >
-      <FileSearch className="mx-auto h-7 w-7 text-ink-muted" aria-hidden="true" />
-      <h3 className="mt-3 font-serif text-lg font-semibold text-ink">
-        Không có mục nào vượt qua bước kiểm chứng
-      </h3>
-      <p className="mx-auto mt-1.5 max-w-lg text-sm leading-relaxed text-ink-muted">
-        Tài liệu đầu vào có thể nằm ngoài phạm vi chủ đề/bộ lọc, bị loại trừ theo chủ đề không mong
-        muốn, hoặc không có nhận định nào khớp đủ bằng chứng từ câu nguồn. Hãy mở rộng chủ đề quan
-        tâm hoặc nới lỏng cửa sổ ngày rồi thử lại.
+      <h2 className="article-headline">Không có bài viết nào phù hợp với bộ lọc hiện tại</h2>
+      <p className="feed-desc">
+        Các nguồn đang theo dõi không có bài viết thỏa mãn hồ sơ quan tâm, từ khóa loại trừ và khung
+        thời gian vừa chọn. Bạn có thể mở rộng khung thời gian, điều chỉnh chủ đề hoặc bật thêm
+        nguồn tin rồi chạy lại.
       </p>
+      {onAdjustFilters && (
+        <div className="source-tag-group">
+          <button type="button" className="btn btn-sm" onClick={onAdjustFilters}>
+            <SlidersHorizontal size={14} aria-hidden="true" />
+            <span>Xem kho nguồn tin</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }

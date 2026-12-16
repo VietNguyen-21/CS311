@@ -7,12 +7,14 @@ import "@fontsource/be-vietnam-pro/vietnamese-600.css";
 import "@fontsource/be-vietnam-pro/latin-700.css";
 import "@fontsource/be-vietnam-pro/vietnamese-700.css";
 
-import "@fontsource/source-serif-4/latin-400.css";
-import "@fontsource/source-serif-4/vietnamese-400.css";
-import "@fontsource/source-serif-4/latin-600.css";
-import "@fontsource/source-serif-4/vietnamese-600.css";
-import "@fontsource/source-serif-4/latin-700.css";
-import "@fontsource/source-serif-4/vietnamese-700.css";
+import "@fontsource/newsreader/latin-500.css";
+import "@fontsource/newsreader/vietnamese-500.css";
+import "@fontsource/newsreader/latin-500-italic.css";
+import "@fontsource/newsreader/vietnamese-500-italic.css";
+import "@fontsource/newsreader/latin-600.css";
+import "@fontsource/newsreader/vietnamese-600.css";
+import "@fontsource/newsreader/latin-700.css";
+import "@fontsource/newsreader/vietnamese-700.css";
 
 import "@fontsource/ibm-plex-mono/latin-400.css";
 import "@fontsource/ibm-plex-mono/vietnamese-400.css";

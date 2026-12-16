@@ -1,4 +1,13 @@
-import { AlertTriangle, Ban, CheckCircle2, Circle, Loader2, Minus, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  Ban,
+  Check,
+  Circle,
+  CircleDot,
+  Minus,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   NODE_LABELS,
   collectDisplayWarnings,
@@ -9,181 +18,175 @@ import type { PipelineRunState, StepState } from "../lib/pipelineState.ts";
 
 interface PipelineStepperProps {
   state: PipelineRunState;
+  hasByok?: boolean;
+  byokModel?: string;
 }
 
-const STATUS_LABELS: Record<StepState["status"], string> = {
-  pending: "chờ",
-  running: "đang chạy",
-  ok: "xong",
-  failed: "lỗi",
-  skipped: "bỏ qua",
-  cancelled: "đã hủy",
-};
+function StepIcon({ status }: { status: StepState["status"] }) {
+  switch (status) {
+    case "ok":
+      return <Check size={13} aria-hidden="true" />;
+    case "running":
+      return <CircleDot size={13} aria-hidden="true" />;
+    case "failed":
+      return <XCircle size={13} aria-hidden="true" />;
+    case "skipped":
+      return <Minus size={13} aria-hidden="true" />;
+    case "cancelled":
+      return <Ban size={13} aria-hidden="true" />;
+    default:
+      return <Circle size={12} aria-hidden="true" />;
+  }
+}
 
-function buildLiveAnnouncement(state: PipelineRunState): string {
-  if (state.phase === "running") {
-    const active = state.steps.find((step) => step.status === "running");
-    if (active) {
-      const roundLabel = formatRoundLabel(active.node, active.round);
-      return `Đang chạy bước ${NODE_LABELS[active.node]}${roundLabel ? ` (${roundLabel})` : ""}…`;
+export function PipelineStepper({
+  state,
+  hasByok = false,
+  byokModel,
+}: PipelineStepperProps) {
+  const [expanded, setExpanded] = useState(false);
+
+  useEffect(() => {
+    if (state.phase === "running") {
+      setExpanded(true);
     }
-    return "Đang khởi chạy tiến trình kiểm chứng…";
-  }
-  if (state.phase === "completed") {
-    return "Đã hoàn tất tiến trình kiểm chứng bản tin.";
-  }
-  if (state.phase === "cancelled") {
-    return "Tiến trình kiểm chứng đã được hủy.";
-  }
-  if (state.phase === "failed") {
-    return "Tiến trình kiểm chứng dừng do gặp lỗi.";
-  }
-  return "";
-}
+  }, [state.phase]);
 
-export function PipelineStepper({ state }: PipelineStepperProps) {
+  const activeSteps = state.steps.filter((s) => s.status !== "skipped");
+  const doneCount = activeSteps.filter((s) => s.status === "ok").length;
+  const totalCount = activeSteps.length || state.steps.length;
+  const runningStep = state.steps.find((s) => s.status === "running");
+
+  const warnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
+
+  const engineLabel =
+    state.runMode === "byok" || (state.runMode === null && hasByok)
+      ? `BYOK · ${byokModel?.trim() || state.backend || "LLM"}`
+      : "AI Máy chủ (Miễn phí)";
+
+  let statusText: string;
   if (state.phase === "idle") {
-    return null;
+    statusText = `Sẵn sàng chạy ${state.steps.length} bước LangGraph · ${engineLabel}`;
+  } else if (state.phase === "running") {
+    if (runningStep) {
+      const roundLabel = formatRoundLabel(runningStep.node, runningStep.round);
+      statusText = `Đang chạy (${doneCount}/${totalCount}): ${NODE_LABELS[runningStep.node]}${roundLabel ? ` (${roundLabel})` : ""} (${runningStep.node})`;
+    } else {
+      statusText = `Đang khởi tạo luồng kiểm chứng SSE (${doneCount}/${totalCount})…`;
+    }
+  } else if (state.phase === "completed") {
+    const duration = formatDurationMs(state.totalDurationMs);
+    statusText = `Đã hoàn tất ${doneCount}/${totalCount} bước LangGraph · ${engineLabel}${duration ? ` · ${duration}` : ""}`;
+  } else if (state.phase === "cancelled") {
+    statusText = `Đã hủy tiến trình kiểm chứng (${doneCount}/${totalCount} bước hoàn tất)`;
+  } else {
+    statusText = `Tiến trình kiểm chứng gặp lỗi (${doneCount}/${totalCount} bước hoàn tất)`;
   }
 
-  const completedCount = state.steps.filter((step) => step.status === "ok").length;
-  const totalCount = state.steps.filter((step) => step.status !== "skipped").length;
-
-  const displayWarnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
-
-  const announcement = buildLiveAnnouncement(state);
+  const pulseClass =
+    state.phase === "running"
+      ? "running"
+      : state.phase === "failed"
+        ? "failed"
+        : state.phase === "cancelled"
+          ? "cancelled"
+          : state.phase === "idle"
+            ? "idle"
+            : "";
 
   return (
     <section
-      aria-label="Tiến trình kiểm chứng thời gian thực"
+      className={`glass-surface sse-panel${expanded ? "" : " collapsed"}`}
       data-testid="pipeline-stepper"
-      className="rounded-lg border border-border bg-surface p-4 sm:p-5"
+      aria-label="Tiến trình kiểm chứng LangGraph"
+      aria-live="polite"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-serif text-base font-semibold text-ink">
-            Tiến trình kiểm chứng
-          </h2>
-          {state.runId && (
-            <span
-              className="rounded border border-border bg-bg px-2 py-0.5 font-mono text-xs text-ink-muted"
-              translate="no"
-            >
-              {state.runId}
-            </span>
-          )}
-          {state.runMode && (
-            <span className="rounded border border-border bg-bg px-2 py-0.5 font-mono text-xs text-ink-muted">
-              {state.runMode === "byok" ? "BYOK" : "Local"}
-            </span>
-          )}
+      <div className="sse-header">
+        <div className="sse-status">
+          <span className={`sse-pulse ${pulseClass}`} aria-hidden="true" />
+          <span className="wrap-anywhere" data-testid="stepper-status-text">
+            {statusText}
+          </span>
         </div>
 
-        <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-ink-muted">
-          <span>
-            {completedCount}/{totalCount} bước
-          </span>
-          {state.totalDurationMs !== null && (
-            <span className="font-medium text-ink" translate="no">
-              {formatDurationMs(state.totalDurationMs)}
-            </span>
-          )}
-        </div>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          data-testid="stepper-toggle-btn"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {expanded ? "Thu gọn" : "Xem tiến trình"}
+        </button>
       </div>
 
-      {/* Screen-reader + subtle visible live status line */}
-      <p
-        aria-live="polite"
-        aria-atomic="true"
-        className="mt-1.5 text-xs text-ink-muted"
-      >
-        {announcement}
-      </p>
+      {expanded && (
+        <div className="sse-steps-grid">
+          {state.steps.map((step) => {
+            const roundLabel = formatRoundLabel(step.node, step.round);
+            const duration = formatDurationMs(step.durationMs);
+            const nodeCls =
+              step.status === "ok"
+                ? "done"
+                : step.status === "running"
+                  ? "running"
+                  : step.status === "failed"
+                    ? "failed"
+                    : step.status === "skipped"
+                      ? "skipped"
+                      : step.status === "cancelled"
+                        ? "cancelled"
+                        : "";
 
-      <ol className="mt-3.5 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-        {state.steps.map((step) => {
-          const roundLabel = formatRoundLabel(step.node, step.round);
-          const durationLabel = formatDurationMs(step.durationMs);
+            const statusDetail =
+              step.status === "ok"
+                ? duration || "xong"
+                : step.status === "running"
+                  ? roundLabel || "đang chạy"
+                  : step.status === "skipped"
+                    ? "bỏ qua"
+                    : step.status === "cancelled"
+                      ? "đã hủy"
+                      : step.status === "failed"
+                        ? "lỗi"
+                        : "chờ";
 
-          const cardClass =
-            step.status === "running"
-              ? "border-accent bg-accent-soft text-ink"
-              : step.status === "ok"
-                ? "border-supported-border bg-supported-bg/60 text-ink"
-                : step.status === "failed"
-                  ? "border-contradicted-border bg-contradicted-bg text-contradicted"
-                  : "border-border bg-bg/50 text-ink-muted";
-
-          return (
-            <li
-              key={step.node}
-              data-testid={`step-${step.node}`}
-              data-status={step.status}
-              className={`flex items-start justify-between gap-2 rounded-md border px-3 py-2 transition-colors duration-200 motion-reduce:transition-none ${cardClass}`}
-            >
-              <div className="flex min-w-0 items-start gap-2">
-                <span className="mt-0.5 shrink-0" aria-hidden="true">
-                  {step.status === "running" && (
-                    <Loader2 className="h-4 w-4 animate-spin text-accent motion-reduce:animate-none" />
-                  )}
-                  {step.status === "ok" && (
-                    <CheckCircle2 className="h-4 w-4 text-supported" />
-                  )}
-                  {step.status === "failed" && (
-                    <XCircle className="h-4 w-4 text-contradicted" />
-                  )}
-                  {step.status === "pending" && (
-                    <Circle className="h-4 w-4 text-ink-muted/50" />
-                  )}
-                  {step.status === "skipped" && <Minus className="h-4 w-4 text-ink-muted" />}
-                  {step.status === "cancelled" && <Ban className="h-4 w-4 text-ink-muted" />}
+            return (
+              <div
+                key={step.node}
+                data-testid={`step-${step.node}`}
+                data-status={step.status}
+                className={`sse-node ${nodeCls}`}
+                title={`${NODE_LABELS[step.node]}${step.message ? ` — ${step.message}` : ""}`}
+              >
+                <span className="sse-node-left">
+                  <StepIcon status={step.status} />
+                  <span className="sse-node-label" translate="no">
+                    {step.node}
+                  </span>
                 </span>
-
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-xs font-medium text-ink">
-                      {NODE_LABELS[step.node] ?? step.node}
-                    </span>
-                    {roundLabel && (
-                      <span className="rounded bg-surface/90 px-1.5 py-0.5 font-mono text-[11px] text-ink-muted">
-                        {roundLabel}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-ink-muted">
-                    <span>{STATUS_LABELS[step.status]}</span>
-                    {durationLabel && (
-                      <span className="font-mono tabular-nums" translate="no">
-                        · {durationLabel}
-                      </span>
-                    )}
-                  </div>
-                </div>
+                <span className="sse-node-ms">{statusDetail}</span>
               </div>
-            </li>
-          );
-        })}
-      </ol>
+            );
+          })}
+        </div>
+      )}
 
-      {displayWarnings.length > 0 && (
+      {warnings.length > 0 && (
         <div
+          className="warnings-list"
+          data-testid="stepper-warnings"
           aria-label="Cảnh báo trong quá trình chạy"
-          className="mt-4 rounded-md border border-warning-border bg-warning-bg px-3.5 py-3"
         >
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-warning">
-            <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Cảnh báo ({displayWarnings.length})</span>
-          </div>
-          <ul className="mt-2 space-y-1.5 text-xs text-warning">
-            {displayWarnings.map((warning) => (
-              <li key={warning.key} className="leading-relaxed">
-                <span
-                  className="mr-1.5 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[11px]"
-                  translate="no"
-                >
+          <span className="field-label">Cảnh báo ({warnings.length})</span>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "6px" }}>
+            {warnings.map((warning) => (
+              <li key={warning.key} className="warning-row" role="status">
+                <AlertTriangle size={15} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+                <span className="warning-code font-mono" translate="no">
                   {warning.code}
                 </span>
-                <span className="[overflow-wrap:anywhere]">{warning.message}</span>
+                <span className="wrap-anywhere">{warning.message}</span>
               </li>
             ))}
           </ul>

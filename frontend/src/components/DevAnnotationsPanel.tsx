@@ -1,4 +1,4 @@
-import { Loader2, Send, Tag } from "lucide-react";
+import { Loader2, Send } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, createAnnotation, listAnnotations } from "../api/client.ts";
@@ -12,7 +12,7 @@ import type {
 import { formatDateTime, formatErrorMessage } from "../lib/messages.ts";
 
 interface DevAnnotationsPanelProps {
-  result: BriefResult;
+  result: BriefResult | null;
 }
 
 const LABEL_VI: Record<AnnotationLabel, string> = {
@@ -22,10 +22,9 @@ const LABEL_VI: Record<AnnotationLabel, string> = {
 };
 
 export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
-  const allClaims: ClaimView[] = result.items.flatMap((item) => [
-    ...item.claims,
-    ...item.contradicted_claims,
-  ]);
+  const allClaims: ClaimView[] = result
+    ? result.items.flatMap((item) => [...item.claims, ...item.contradicted_claims])
+    : [];
 
   const [selectedClaimId, setSelectedClaimId] = useState(allClaims[0]?.id ?? "");
   const [label, setLabel] = useState<AnnotationLabel>("correct");
@@ -37,7 +36,16 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    setSelectedClaimId(allClaims[0]?.id ?? "");
+    if (!result) {
+      setAnnotations([]);
+      setSelectedClaimId("");
+      return;
+    }
+    const claims = result.items.flatMap((item) => [
+      ...item.claims,
+      ...item.contradicted_claims,
+    ]);
+    setSelectedClaimId(claims[0]?.id ?? "");
     const controller = new AbortController();
     setLoading(true);
     setError(null);
@@ -49,9 +57,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
         }
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted || isAbortError(err)) {
-          return;
-        }
+        if (controller.signal.aborted || isAbortError(err)) return;
         setError(
           err instanceof ApiError
             ? formatErrorMessage(err.code, err.message)
@@ -64,10 +70,29 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
         }
       });
 
-    return () => {
-      controller.abort();
-    };
-  }, [result.run_id]);
+    return () => controller.abort();
+  }, [result]);
+
+  if (!result) {
+    return (
+      <section
+        className="glass-surface dev-panel"
+        data-testid="dev-annotations-panel"
+        aria-label="Gán nhãn nhận định nhà phát triển"
+      >
+        <h3 className="dev-section-title">Claim Verification Annotations (/api/dev/annotations)</h3>
+        <p className="feed-desc">
+          Chưa có lượt chạy nào hoàn tất để gán nhãn. Hãy chạy một bản tin ở tab “Đầu vào thử
+          nghiệm” hoặc “Bản tin hôm nay” rồi quay lại đây.
+        </p>
+      </section>
+    );
+  }
+
+  const counts = { correct: 0, incorrect: 0, unsure: 0 };
+  for (const row of annotations) {
+    counts[row.label] += 1;
+  }
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
@@ -89,7 +114,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
       const updated = await listAnnotations(result.run_id);
       setAnnotations(updated);
       setNote("");
-      setSavedNotice("Đã lưu nhãn đánh giá.");
+      setSavedNotice("Đã lưu nhãn đánh giá vào máy chủ.");
     } catch (err: unknown) {
       setError(
         err instanceof ApiError
@@ -103,57 +128,54 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
 
   return (
     <section
+      className="glass-surface dev-panel"
       data-testid="dev-annotations-panel"
-      aria-label="Gán nhãn nhà phát triển"
-      className="rounded-lg border border-warning-border bg-surface p-5"
+      aria-label="Gán nhãn nhận định nhà phát triển"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <Tag className="h-4 w-4 text-warning" aria-hidden="true" />
-          <h3 className="font-serif text-base font-semibold text-ink">Gán nhãn</h3>
-          <span className="rounded border border-warning-border bg-warning-bg px-1.5 py-0.5 font-mono text-[11px] text-warning">
-            DEV ONLY
+      <div className="article-meta-row">
+        <div>
+          <h3 className="dev-section-title">Claim Verification Annotations</h3>
+          <span className="feed-domain" translate="no">
+            run_id: {result.run_id}
           </span>
         </div>
-        <span className="font-mono text-xs text-ink-muted" translate="no">
-          {result.run_id}
-        </span>
+        <div className="source-tag-group">
+          <span className="meta-badge verified">correct: {counts.correct}</span>
+          <span className="meta-badge">unsure: {counts.unsure}</span>
+          <span className="meta-badge contradicted">incorrect: {counts.incorrect}</span>
+        </div>
       </div>
 
       {allClaims.length === 0 ? (
-        <p className="mt-3 text-xs text-ink-muted">
-          Lượt chạy này không có nhận định nào để gán nhãn.
-        </p>
+        <p className="feed-desc">Lượt chạy này không có nhận định nào để gán nhãn.</p>
       ) : (
-        <form onSubmit={(e) => void handleSubmit(e)} className="mt-4 space-y-3">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label htmlFor="dev-ann-claim" className="block text-xs font-medium text-ink">
-                Nhận định
-              </label>
+        <form onSubmit={(e) => void handleSubmit(e)} className="annot-card">
+          <div className="dev-form-grid">
+            <div className="dev-field">
+              <label htmlFor="dev-ann-claim">Nhận định (claim_id)</label>
               <select
                 id="dev-ann-claim"
+                data-testid="dev-ann-claim-select"
+                className="glass-select"
                 value={selectedClaimId}
                 onChange={(event) => setSelectedClaimId(event.target.value)}
-                className="mt-1 w-full rounded-md border border-border bg-surface px-2.5 py-2 text-xs text-ink"
               >
                 {allClaims.map((claim) => (
                   <option key={claim.id} value={claim.id}>
-                    {claim.id} — {claim.text.slice(0, 80)}
+                    {claim.id} — {claim.text.slice(0, 76)}
                   </option>
                 ))}
               </select>
             </div>
 
-            <div>
-              <label htmlFor="dev-ann-label" className="block text-xs font-medium text-ink">
-                Nhãn đánh giá
-              </label>
+            <div className="dev-field">
+              <label htmlFor="dev-ann-label">Nhãn đánh giá</label>
               <select
                 id="dev-ann-label"
+                data-testid="dev-ann-label-select"
+                className="glass-select"
                 value={label}
                 onChange={(event) => setLabel(event.target.value as AnnotationLabel)}
-                className="mt-1 w-full rounded-md border border-border bg-surface px-2.5 py-2 text-xs text-ink"
               >
                 <option value="correct">{LABEL_VI.correct}</option>
                 <option value="incorrect">{LABEL_VI.incorrect}</option>
@@ -162,36 +184,48 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
             </div>
           </div>
 
-          <div>
-            <label htmlFor="dev-ann-note" className="block text-xs font-medium text-ink">
-              Ghi chú (tùy chọn)
-            </label>
+          <div className="annot-actions">
+            {(["correct", "incorrect", "unsure"] as const).map((choice) => (
+              <button
+                key={choice}
+                type="button"
+                data-testid={`dev-ann-quick-${choice}`}
+                className={`annot-btn${label === choice ? ` sel-${choice}` : ""}`}
+                onClick={() => setLabel(choice)}
+              >
+                {choice}
+              </button>
+            ))}
             <input
               id="dev-ann-note"
+              data-testid="dev-ann-note-input"
               type="text"
+              className="glass-input"
+              style={{ flex: 1, minWidth: "200px" }}
               value={note}
               onChange={(event) => setNote(event.target.value)}
-              placeholder="Ghi nhận nguyên nhân hoặc câu đối chiếu…"
-              className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-placeholder"
+              placeholder="Ghi chú đánh giá kỹ sư (tùy chọn)..."
+              aria-label="Ghi chú đánh giá kỹ sư"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="article-meta-row">
             <button
               type="submit"
+              className="btn btn-primary btn-sm"
+              data-testid="dev-ann-save-btn"
               disabled={saving}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-md bg-accent px-3.5 py-1.5 text-xs font-medium text-white transition-colors duration-150 hover:bg-accent-hover disabled:opacity-60"
             >
               {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
               ) : (
-                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                <Send size={14} aria-hidden="true" />
               )}
               <span>Lưu nhãn</span>
             </button>
 
             {savedNotice && (
-              <span role="status" aria-live="polite" className="text-xs text-supported">
+              <span role="status" aria-live="polite" className="verdict-pill">
                 {savedNotice}
               </span>
             )}
@@ -200,37 +234,27 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
       )}
 
       {error && (
-        <p role="alert" className="mt-3 text-xs text-contradicted">
+        <p role="alert" className="probe-result err">
           {error}
         </p>
       )}
 
-      <div className="mt-4 border-t border-border pt-3">
-        <div className="flex items-center justify-between text-xs text-ink-muted">
-          <span className="font-medium text-ink">
-            Nhãn đã lưu ({annotations.length})
-          </span>
-          {loading && <span>Đang tải…</span>}
+      <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+        <div className="article-meta-row">
+          <span className="dev-section-title">Nhãn đã lưu ({annotations.length})</span>
+          {loading && <span className="feed-domain">Đang tải…</span>}
         </div>
-        {annotations.length > 0 && (
-          <ul className="mt-2 divide-y divide-border rounded-md border border-border bg-bg/50">
-            {annotations.map((row) => (
-              <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
-                <div className="min-w-0">
-                  <span className="font-mono text-ink-muted" translate="no">
-                    {row.claim_id}
-                  </span>
-                  <span className="mx-1.5 text-border">·</span>
-                  <span className="font-medium text-ink">{LABEL_VI[row.label]}</span>
-                  {row.note && <span className="ml-2 text-ink-muted">— {row.note}</span>}
-                </div>
-                <span className="font-mono text-[11px] text-ink-muted">
-                  {formatDateTime(row.created_at)}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
+        {annotations.length > 0 &&
+          annotations.map((row) => (
+            <div key={row.id} className="toggle-row">
+              <div className="wrap-anywhere">
+                <span translate="no">{row.claim_id}</span> ·{" "}
+                <strong>{LABEL_VI[row.label]}</strong>
+                {row.note ? ` — ${row.note}` : ""}
+              </div>
+              <span className="feed-domain">{formatDateTime(row.created_at)}</span>
+            </div>
+          ))}
       </div>
     </section>
   );
