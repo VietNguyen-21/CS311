@@ -40,12 +40,13 @@ export function useRunSession(
     notify("Đã hủy tiến trình kiểm chứng.");
   };
 
-  const reportInvalidRequest = (message: string) => {
+  const reportInvalidRequest = (message: string | null = null) => {
     detachRun();
     setRunState({
       ...createInitialRunState(),
       phase: "failed",
-      error: { code: "invalid_request", message, stage: null },
+      error: { code: "invalid_request", message: "", stage: null },
+      localValidationMessage: message,
     });
   };
 

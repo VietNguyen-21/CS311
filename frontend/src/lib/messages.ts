@@ -46,6 +46,8 @@ export const CONTENT_KIND_LABELS: Record<FilterContentKind, string> = {
   release_notes: "Ghi chú phát hành",
 };
 
+export const MISSING_SOURCES_MESSAGE = "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin.";
+
 const ERROR_MESSAGES: Record<string, string> = {
   byok_required:
     "Tính năng trích xuất bằng LLM (BYOK) yêu cầu khóa API. Vui lòng mở “Cấu hình BYOK” để nhập khóa hoặc chuyển sang “Tải trực tiếp (fetch)”.",

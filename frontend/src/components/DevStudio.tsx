@@ -25,7 +25,7 @@ interface DevStudioProps {
   sessionRuns: readonly SessionRunRecord[];
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onRunWithDevInputs: (payload: SubmitBriefPayload) => void;
-  onInvalidDevInputs: (message: string) => void;
+  onInvalidDevInputs: () => void;
   onQuickRunFollowedSources: () => void;
   onCancelRun: () => void;
   onNotify: (message: string) => void;
@@ -360,7 +360,8 @@ export function DevStudio({
           <div>
             <strong>Không thể hoàn tất lượt chạy thử ({runState.error.code})</strong>
             <p style={{ margin: "4px 0 0" }}>
-              {formatErrorMessage(runState.error.code, runState.error.message)}
+              {runState.localValidationMessage
+                ?? formatErrorMessage(runState.error.code, runState.error.message)}
             </p>
           </div>
         </div>

@@ -19,7 +19,7 @@ interface InputComposerProps {
   isRunning: boolean;
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onSubmit: (payload: SubmitBriefPayload) => void;
-  onInvalidRequest?: (message: string) => void;
+  onInvalidRequest?: () => void;
   onCancel: () => void;
   devOptions?: DevOptionsDraft;
 }
@@ -79,7 +79,7 @@ export function InputComposer({
 
   const reportInvalidRequest = (message: string) => {
     setValidationError(message);
-    onInvalidRequest?.(message);
+    onInvalidRequest?.();
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {

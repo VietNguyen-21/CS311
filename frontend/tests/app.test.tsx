@@ -511,6 +511,18 @@ it.each(["user", "studio"] as const)(
   },
 );
 
+it.each(["user", "studio"] as const)("uses the fixed %s message for a server invalid_request (FE-51)", async (workspace) => {
+  const serverMessage = "Server validation details";
+  mockApi(true, () => Response.json({ error: { code: "invalid_request", message: serverMessage } }, { status: 422 }));
+  render(<App />);
+  if (workspace === "studio") await openDev();
+  click(workspace === "studio" ? "dev-quick-run-btn" : "synthesize-btn");
+
+  const banner = await screen.findByTestId(workspace === "studio" ? "dev-error-banner" : "error-banner");
+  expect(banner.textContent).toContain("Dữ liệu yêu cầu chưa hợp lệ.");
+  expect(banner.textContent).not.toContain(serverMessage);
+});
+
 it.each(["draft", "post", "refresh"] as const)(
   "keeps an obsolete annotation %s out of the next Studio run (FE-40)",
   async (ordering) => {

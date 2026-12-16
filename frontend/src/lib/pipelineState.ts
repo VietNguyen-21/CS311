@@ -38,6 +38,7 @@ export interface PipelineRunState {
   warnings: StreamWarning[];
   result: BriefResult | null;
   error: ErrorDetail | null;
+  localValidationMessage: string | null;
   totalDurationMs: number | null;
 }
 
@@ -70,6 +71,7 @@ export function createInitialRunState(): PipelineRunState {
     warnings: [],
     result: null,
     error: null,
+    localValidationMessage: null,
     totalDurationMs: null,
   };
 }

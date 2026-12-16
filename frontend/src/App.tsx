@@ -13,7 +13,7 @@ import { PipelineStepper } from "./components/PipelineStepper.tsx";
 import { ProfileHistoryView } from "./components/ProfileHistoryView.tsx";
 import { SourcesView } from "./components/SourcesView.tsx";
 import { SplitWorkbench } from "./components/SplitWorkbench.tsx";
-import { formatErrorMessage } from "./lib/messages.ts";
+import { formatErrorMessage, MISSING_SOURCES_MESSAGE } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
 import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
 import { useRunSession } from "./lib/useRunSession.ts";
@@ -450,6 +450,7 @@ export function App() {
                     className="btn btn-primary"
                     data-testid="synthesize-btn"
                     disabled={activeSources.length === 0}
+                    aria-describedby={activeSources.length === 0 ? "missing-sources-notice" : undefined}
                     onClick={() => handleSynthesizeUserBrief(false)}
                   >
                     <Zap size={16} aria-hidden="true" />
@@ -478,6 +479,16 @@ export function App() {
                 />
               ) : (
                 <>
+                  {activeSources.length === 0 && (
+                    <p
+                      id="missing-sources-notice"
+                      data-testid="missing-sources-notice"
+                      role="status"
+                      className="status-banner neutral"
+                    >
+                      {MISSING_SOURCES_MESSAGE}
+                    </p>
+                  )}
                   {activeNav === "brief" && (
                     <section
                       className="view-section"
@@ -534,7 +545,8 @@ export function App() {
                               )}
                             </div>
                             <p style={{ margin: 0 }}>
-                              {formatErrorMessage(runState.error.code, runState.error.message)}
+                              {runState.localValidationMessage
+                                ?? formatErrorMessage(runState.error.code, runState.error.message)}
                             </p>
                           </div>
                         </div>

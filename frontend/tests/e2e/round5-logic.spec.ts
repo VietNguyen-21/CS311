@@ -179,6 +179,45 @@ test("locks the annotation draft during save and refresh (FE-50)", async ({ page
   await expect(note).toHaveValue("Ghi chú mới");
 });
 
+for (const workspace of ["User", "Studio"] as const) {
+  for (const missing of ["interests", "sources"] as const) {
+    test(`${workspace} explains missing ${missing} before submitting (FE-51)`, async ({ page }) => {
+      await mockHealth(page, true);
+      let posts = 0;
+      await page.route("**/api/briefs/stream", (route) => {
+        posts += 1;
+        return route.abort();
+      });
+      await page.goto("/");
+      if (missing === "interests") {
+        const chips = page.getByRole("button", { name: /^Gỡ chủ đề quan tâm / });
+        while (await chips.count() > 0) await chips.first().click();
+      } else {
+        await railClick(page, "rail-nav-sources");
+        const sources = page.getByRole("switch", { checked: true });
+        while (await sources.count() > 0) await sources.first().click();
+        if (workspace === "User") {
+          await expect(page.getByTestId("synthesize-btn")).toBeDisabled();
+          await expect(page.getByTestId("missing-sources-notice")).toHaveText(
+            "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin.",
+          );
+          expect(posts).toBe(0);
+          return;
+        }
+      }
+
+      if (workspace === "Studio") await railClick(page, "dev-studio-btn");
+      await page.getByTestId(workspace === "Studio" ? "dev-quick-run-btn" : "synthesize-btn").click();
+      const banner = page.getByTestId(workspace === "Studio" ? "dev-error-banner" : "error-banner");
+      await expect(banner).toContainText("invalid_request");
+      await expect(banner).toContainText(missing === "interests"
+        ? "Vui lòng nhập ít nhất 1 chủ đề quan tâm"
+        : "Vui lòng bật ít nhất 1 nguồn tin công nghệ");
+      expect(posts).toBe(0);
+    });
+  }
+}
+
 for (const theme of ["light", "dark"] as const) {
   test(`lays out the complete step labels at 390 px in ${theme} mode (FE-47)`, async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "e2e:mobile", "Measures narrow cards");

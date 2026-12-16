@@ -8,7 +8,7 @@ import type {
   PastedArticle,
   WebSourceInput,
 } from "../api/types.ts";
-import { formatCount } from "./messages.ts";
+import { formatCount, MISSING_SOURCES_MESSAGE } from "./messages.ts";
 import { validateWebUrl } from "./urls.ts";
 
 export const MAX_PASTE_TEXT_CHARS = 200_000;
@@ -188,7 +188,7 @@ function buildInputs(source: SourceDraft): {
 
   if (source.tab === "sources") {
     if (source.sources.length === 0) {
-      return { error: "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin." };
+      return { error: MISSING_SOURCES_MESSAGE };
     }
     if (source.sources.length > MAX_WEB_SOURCES) {
       return { error: `Chỉ được theo dõi tối đa ${MAX_WEB_SOURCES} nguồn tin trong một lần tổng hợp.` };
