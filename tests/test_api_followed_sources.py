@@ -182,4 +182,3 @@ def test_stop_between_followed_sources(monkeypatch, stop):
     stream = workbench.stream_brief(request, {})
     list(stream)
     assert requested == ["/feed.xml"]
-

@@ -178,4 +178,3 @@ def test_probe_rejects_nonempty_body(client, install_provider):
     calls = install_provider(lambda request: pytest.fail("invalid request reached the provider"))
     assert_error(client.post(PATH, headers=HEADERS, json={"model": MODEL}), 422, "invalid_request")
     assert not calls
-
