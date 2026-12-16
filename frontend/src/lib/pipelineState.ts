@@ -126,7 +126,7 @@ export function applyStreamFrame(
 ): PipelineRunState {
   if (state.phase !== "running") return state;
 
-  const runId = frame.data.run_id;
+  const runId = frame.data?.run_id;
   if (
     typeof runId !== "string" ||
     runId.trim().length === 0 ||
