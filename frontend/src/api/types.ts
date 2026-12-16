@@ -312,3 +312,25 @@ export interface ByokConfig {
   baseUrl?: string;
   model?: string;
 }
+
+export type AnnotationLabel = "correct" | "incorrect" | "unsure";
+
+export interface AnnotationInput {
+  run_id: string;
+  claim_id: string;
+  label: AnnotationLabel;
+  note?: string;
+}
+
+export interface AnnotationFeedback {
+  id: string;
+  run_id: string;
+  claim_id: string;
+  label: AnnotationLabel;
+  note: string | null;
+  created_at: string;
+}
+
+export interface AnnotationCreated {
+  id: string;
+}

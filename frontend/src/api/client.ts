@@ -1,6 +1,9 @@
 import { isAbortError, parseSseStream } from "./sse.ts";
 import type { RawSseEvent } from "./sse.ts";
 import type {
+  AnnotationCreated,
+  AnnotationFeedback,
+  AnnotationInput,
   BriefRequest,
   BriefStreamFrame,
   ByokConfig,
@@ -215,4 +218,43 @@ export async function streamBrief({
   );
 
   return outcome.status === "aborted" ? { status: "aborted" } : { status: "completed" };
+}
+
+export async function listAnnotations(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<AnnotationFeedback[]> {
+  const params = new URLSearchParams({ run_id: runId });
+  const response = await fetch(`/api/dev/annotations?${params.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as AnnotationFeedback[];
+}
+
+export async function createAnnotation(
+  input: AnnotationInput,
+  signal?: AbortSignal,
+): Promise<AnnotationCreated> {
+  const response = await fetch("/api/dev/annotations", {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(input),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as AnnotationCreated;
 }
