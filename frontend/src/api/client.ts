@@ -1,0 +1,218 @@
+import { isAbortError, parseSseStream } from "./sse.ts";
+import type { RawSseEvent } from "./sse.ts";
+import type {
+  BriefRequest,
+  BriefStreamFrame,
+  ByokConfig,
+  ErrorCode,
+  ErrorEnvelope,
+  Health,
+} from "./types.ts";
+
+export class ApiError extends Error {
+  readonly code: ErrorCode | (string & {});
+  readonly stage: string | null;
+  readonly status: number;
+
+  constructor(params: {
+    code: ErrorCode | (string & {});
+    message: string;
+    stage?: string | null;
+    status: number;
+  }) {
+    super(params.message);
+    this.name = "ApiError";
+    this.code = params.code;
+    this.stage = params.stage ?? null;
+    this.status = params.status;
+  }
+}
+
+function isErrorEnvelope(value: unknown): value is ErrorEnvelope {
+  if (typeof value !== "object" || value === null || !("error" in value)) {
+    return false;
+  }
+  const inner = (value as { error: unknown }).error;
+  if (typeof inner !== "object" || inner === null) {
+    return false;
+  }
+  const record = inner as Record<string, unknown>;
+  return typeof record.code === "string" && typeof record.message === "string";
+}
+
+async function parseApiError(response: Response): Promise<ApiError> {
+  try {
+    const body: unknown = await response.json();
+    if (isErrorEnvelope(body)) {
+      return new ApiError({
+        code: body.error.code,
+        message: body.error.message,
+        stage: typeof body.error.stage === "string" ? body.error.stage : null,
+        status: response.status,
+      });
+    }
+  } catch {
+    // Fall back to generic internal_error when body is not a JSON error envelope.
+  }
+
+  return new ApiError({
+    code: "internal_error",
+    message: `Request failed with status ${response.status}.`,
+    stage: null,
+    status: response.status,
+  });
+}
+
+function attachByokHeaders(headers: Headers, byok?: ByokConfig): void {
+  const apiKey = byok?.apiKey.trim() ?? "";
+  if (apiKey.length === 0) {
+    return;
+  }
+  headers.set("X-LLM-Api-Key", apiKey);
+
+  const baseUrl = byok?.baseUrl?.trim() ?? "";
+  if (baseUrl.length > 0) {
+    headers.set("X-LLM-Base-URL", baseUrl);
+  }
+
+  const model = byok?.model?.trim() ?? "";
+  if (model.length > 0) {
+    headers.set("X-LLM-Model", model);
+  }
+}
+
+function resolveUploadMime(file: File): string {
+  const lowerName = file.name.toLowerCase();
+  if (lowerName.endsWith(".md")) {
+    return "text/markdown";
+  }
+  if (lowerName.endsWith(".txt")) {
+    return "text/plain";
+  }
+  return file.type;
+}
+
+function normalizeUploadFile(file: File): File {
+  const mime = resolveUploadMime(file);
+  return new File([file], file.name, {
+    type: mime,
+    lastModified: file.lastModified,
+  });
+}
+
+const KNOWN_EVENTS = new Set<BriefStreamFrame["event"]>([
+  "run_started",
+  "node_started",
+  "node_finished",
+  "warning",
+  "result",
+  "error",
+  "done",
+]);
+
+function toBriefStreamFrame(raw: RawSseEvent): BriefStreamFrame | null {
+  if (!KNOWN_EVENTS.has(raw.event as BriefStreamFrame["event"])) {
+    return null;
+  }
+  return {
+    id: raw.id,
+    event: raw.event,
+    data: raw.data,
+  } as BriefStreamFrame;
+}
+
+export async function getHealth(signal?: AbortSignal): Promise<Health> {
+  const response = await fetch("/api/health", {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as Health;
+}
+
+export interface StreamBriefParams {
+  request: BriefRequest;
+  files?: Record<string, File>;
+  byok?: ByokConfig;
+  signal?: AbortSignal;
+  onFrame: (frame: BriefStreamFrame) => void;
+}
+
+export type StreamBriefOutcome = { status: "completed" } | { status: "aborted" };
+
+export async function streamBrief({
+  request,
+  files,
+  byok,
+  signal,
+  onFrame,
+}: StreamBriefParams): Promise<StreamBriefOutcome> {
+  if (signal?.aborted) {
+    return { status: "aborted" };
+  }
+
+  const headers = new Headers({ Accept: "text/event-stream" });
+  attachByokHeaders(headers, byok);
+
+  const fileEntries = files ? Object.entries(files) : [];
+  let body: BodyInit;
+
+  if (fileEntries.length > 0) {
+    const formData = new FormData();
+    formData.append("request", JSON.stringify(request));
+    for (const [fieldName, file] of fileEntries) {
+      const normalized = normalizeUploadFile(file);
+      formData.append(fieldName, normalized, normalized.name);
+    }
+    body = formData;
+  } else {
+    headers.set("Content-Type", "application/json");
+    body = JSON.stringify(request);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch("/api/briefs/stream", {
+      method: "POST",
+      headers,
+      body,
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted || isAbortError(error)) {
+      return { status: "aborted" };
+    }
+    throw error;
+  }
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  if (!response.body) {
+    throw new ApiError({
+      code: "internal_error",
+      message: "Empty response stream.",
+      stage: null,
+      status: response.status,
+    });
+  }
+
+  const outcome = await parseSseStream(
+    response.body,
+    (raw) => {
+      const frame = toBriefStreamFrame(raw);
+      if (frame !== null) {
+        onFrame(frame);
+      }
+    },
+    signal,
+  );
+
+  return outcome.status === "aborted" ? { status: "aborted" } : { status: "completed" };
+}

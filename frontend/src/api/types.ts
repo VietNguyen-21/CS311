@@ -1,0 +1,314 @@
+export type OriginType = "paste" | "upload" | "web";
+
+export type RunMode = "local" | "byok";
+
+export type ContentKind =
+  | "full_text"
+  | "abstract"
+  | "feed_summary"
+  | "release_notes"
+  | "demo";
+
+export type FilterContentKind = Exclude<ContentKind, "demo">;
+
+export type Verdict = "supported" | "contradicted" | "not_mentioned" | "unclear";
+
+export type CrawlMode = "fetch" | "llm";
+
+export type OutputLanguage = "en" | "vi";
+
+export type MatchTier = "in_profile" | "filter_fill";
+
+export type NodeName =
+  | "ingest"
+  | "load"
+  | "retrieve"
+  | "deduplicate"
+  | "rank"
+  | "history"
+  | "writer"
+  | "claim_extractor"
+  | "verifier"
+  | "editor"
+  | "finalize";
+
+export type ErrorCode =
+  | "invalid_request"
+  | "no_articles"
+  | "invalid_encoding"
+  | "unsupported_media_type"
+  | "payload_too_large"
+  | "byok_required"
+  | "invalid_llm_endpoint"
+  | "option_not_allowed"
+  | "option_unavailable"
+  | "unauthorized"
+  | "not_found"
+  | "export_unverified"
+  | "internal_error"
+  | "provider_error"
+  | "pipeline_error"
+  | "timeout"
+  | "cancelled";
+
+export type KnownWarningCode =
+  | "content_too_short"
+  | "future_dated"
+  | "fetch_blocked"
+  | "robots_disallowed"
+  | "fetch_failed"
+  | "llm_crawl_unverifiable"
+  | "translation_requires_byok"
+  | "warning";
+
+export interface ProfileFilters {
+  source_ids: string[];
+  content_kinds: ContentKind[];
+  languages: string[];
+}
+
+export interface ProfileFiltersInput {
+  source_ids?: string[];
+  content_kinds?: FilterContentKind[];
+  languages?: string[];
+}
+
+export interface Profile {
+  id: string;
+  name: string;
+  interests: string[];
+  excluded_topics: string[];
+  description: string;
+  filters: ProfileFilters;
+}
+
+export interface ProfileInput {
+  id?: string | null;
+  name?: string;
+  interests: string[];
+  excluded_topics?: string[];
+  description?: string;
+  filters?: ProfileFiltersInput;
+}
+
+export interface PastedArticle {
+  title?: string | null;
+  content: string;
+  published_at?: string | null;
+}
+
+export type PasteInput =
+  | {
+      origin_type: "paste";
+      text: string;
+      articles?: null;
+    }
+  | {
+      origin_type: "paste";
+      articles: PastedArticle[];
+      text?: null;
+    };
+
+export interface UploadInput {
+  origin_type: "upload";
+  file_field: string;
+}
+
+export interface WebInput {
+  origin_type: "web";
+  urls: string[];
+  crawl?: CrawlMode;
+}
+
+export type BriefInput = PasteInput | UploadInput | WebInput;
+
+export interface BriefOptions {
+  top_k?: number;
+  days?: number;
+  language?: OutputLanguage;
+  backend?: "auto" | "local" | "llm" | "cross_encoder" | "jev";
+  embedding?: "lsa" | "sentence_transformer";
+  deduplicate?: boolean;
+  history?: boolean;
+  verify?: boolean;
+  routing?: boolean;
+  multi_agent?: boolean;
+  max_rounds?: number;
+  candidate_k?: number;
+  as_of?: string | null;
+  dataset?: "demo" | "live";
+}
+
+export interface BriefRequest {
+  profile: ProfileInput;
+  inputs: BriefInput[];
+  options?: BriefOptions;
+}
+
+export interface Evidence {
+  article_id: string;
+  sentence_id: number;
+  quote: string;
+  url: string;
+}
+
+export interface ClaimView {
+  id: string;
+  text: string;
+  verdict: Verdict;
+  confidence: number;
+  reason: string;
+  evidence: Evidence[];
+  verifier: string;
+  published: boolean;
+}
+
+export interface DigestItemView {
+  id: string;
+  title: string;
+  article_ids: string[];
+  url: string;
+  source: string;
+  published_at: string;
+  content_kind: string;
+  rank_score: number;
+  ranking_reason: string;
+  summary: string;
+  claims: ClaimView[];
+  contradicted_claims: ClaimView[];
+  match_tier: MatchTier;
+  matched_keywords: string[];
+  background: Record<string, unknown>[];
+  what_changed: string;
+  translation: string;
+  status: string;
+}
+
+export interface SourceSentence {
+  sentence_id: number;
+  text: string;
+}
+
+export interface SourceView {
+  article_id: string;
+  title: string | null;
+  url: string;
+  source: string | null;
+  origin_type: OriginType | null;
+  published_at: string | null;
+  content_kind: ContentKind | null;
+  source_sentences: SourceSentence[];
+  source_expired: boolean;
+}
+
+export interface Trace {
+  stage: string;
+  status: string;
+  message: string;
+  duration_ms: number;
+  timestamp: string;
+}
+
+export interface BriefResult {
+  run_id: string;
+  created_at: string;
+  status: "completed";
+  verified: boolean;
+  run_mode: RunMode;
+  backend: string;
+  verification_backend: string;
+  profile: Profile;
+  items: DigestItemView[];
+  sources: SourceView[];
+  warnings: string[];
+  metrics: Record<string, unknown>;
+  trace: Trace[];
+  export_markdown: string;
+}
+
+export interface ErrorDetail {
+  code: ErrorCode | (string & {});
+  message: string;
+  stage?: string | null;
+}
+
+export interface ErrorEnvelope {
+  error: ErrorDetail;
+}
+
+export interface HealthModes {
+  local: boolean;
+  byok: boolean;
+  llm_crawl: "byok_only" | (string & {});
+}
+
+export interface HealthStorage {
+  backend: "memory" | "sqlite" | "supabase";
+  status: "ok" | "unavailable" | "not_configured";
+}
+
+export interface Health {
+  status: "ok" | "degraded";
+  version: string;
+  dev_mode: boolean;
+  modes: HealthModes;
+  storage: HealthStorage;
+  db_configured: boolean;
+}
+
+export interface FrameMeta {
+  run_id: string;
+  seq: number;
+  ts: string;
+}
+
+export interface RunStartedPayload extends FrameMeta {
+  run_mode: RunMode;
+  backend: string;
+  verification_backend: string;
+  input_articles: number;
+  nodes: NodeName[];
+}
+
+export interface NodeStartedPayload extends FrameMeta {
+  node: NodeName;
+  round: number | null;
+}
+
+export interface NodeFinishedPayload extends FrameMeta {
+  node: NodeName;
+  round: number | null;
+  status: "ok" | "failed";
+  duration_ms: number;
+  message: string;
+}
+
+export interface WarningPayload extends FrameMeta {
+  code: KnownWarningCode | (string & {});
+  message: string;
+  stage: string | null;
+}
+
+export interface ResultPayload extends BriefResult, FrameMeta {}
+
+export interface ErrorPayload extends FrameMeta, ErrorEnvelope {}
+
+export interface DonePayload extends FrameMeta {
+  status: "completed" | "failed" | "cancelled";
+  duration_ms: number;
+}
+
+export type BriefStreamFrame =
+  | { id: string | null; event: "run_started"; data: RunStartedPayload }
+  | { id: string | null; event: "node_started"; data: NodeStartedPayload }
+  | { id: string | null; event: "node_finished"; data: NodeFinishedPayload }
+  | { id: string | null; event: "warning"; data: WarningPayload }
+  | { id: string | null; event: "result"; data: ResultPayload }
+  | { id: string | null; event: "error"; data: ErrorPayload }
+  | { id: string | null; event: "done"; data: DonePayload };
+
+export interface ByokConfig {
+  apiKey: string;
+  baseUrl?: string;
+  model?: string;
+}
