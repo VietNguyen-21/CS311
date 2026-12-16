@@ -26,9 +26,14 @@ export function FilterChips({
 
   useLayoutEffect(() => {
     const flow = flowRef.current;
-    if (!flow || total === 0) return;
+    if (!flow || total === 0) {
+      setLayout(null);
+      return;
+    }
+    let disposed = false;
     const chips = Array.from(flow.children);
     const measure = () => {
+      if (disposed) return;
       // The same wrapped flow supplies both heights, so the first row never reflows on toggle.
       const bounds = flow.getBoundingClientRect();
       let firstRowCount = 0;
@@ -50,11 +55,37 @@ export function FilterChips({
     };
     measure();
 
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(flow);
-    for (const chip of chips) observer.observe(chip);
-    return () => observer.disconnect();
+    const rafId =
+      typeof window !== "undefined" && typeof window.requestAnimationFrame === "function"
+        ? window.requestAnimationFrame(measure)
+        : null;
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", measure);
+    }
+
+    const fonts = typeof document !== "undefined" ? document.fonts : undefined;
+    const handleFonts = () => measure();
+    void fonts?.ready?.then(handleFonts);
+    fonts?.addEventListener?.("loadingdone", handleFonts);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(measure);
+      observer.observe(flow);
+      for (const chip of chips) observer.observe(chip);
+    }
+
+    return () => {
+      disposed = true;
+      if (rafId !== null && typeof window !== "undefined") {
+        window.cancelAnimationFrame(rafId);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", measure);
+      }
+      fonts?.removeEventListener?.("loadingdone", handleFonts);
+      observer?.disconnect();
+    };
   }, [interests, excludes, total]);
 
   const firstRowCount = layout?.firstRowCount ?? total;

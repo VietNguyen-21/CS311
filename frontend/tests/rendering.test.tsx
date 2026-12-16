@@ -56,6 +56,45 @@ it("shows the first chip row and makes the remaining chips available on expansio
   expect(last.hasAttribute("inert")).toBe(true);
 });
 
+it("re-measures chip row after document.fonts.ready resolves (FE-29)", async () => {
+  const [profile] = createInitialProfiles();
+  const activeProfile = { ...profile, interests: ["RAG", "LLM"], excludes: ["quảng cáo"] };
+  let fontsLoaded = false;
+  let resolveFonts!: () => void;
+  const ready = new Promise<void>((resolve) => { resolveFonts = resolve; });
+  Object.defineProperty(document, "fonts", {
+    configurable: true,
+    value: { ready },
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".active-chips-flow")) return new DOMRect(0, 0, 250, fontsLoaded ? 110 : 71);
+    if (this.matches(".topic-chip")) {
+      if (this.matches(":nth-child(1)")) return new DOMRect(0, 0, 120, 32);
+      if (this.matches(":nth-child(2)")) return new DOMRect(0, fontsLoaded ? 39 : 0, 140, 32);
+      return new DOMRect(0, fontsLoaded ? 78 : 39, 100, 32);
+    }
+    return new DOMRect();
+  });
+
+  render(<FilterBar
+    profiles={[activeProfile]} activeProfile={activeProfile} days={7} language="vi"
+    activeSourcesCount={1} onSelectProfile={noop} onDaysChange={noop} onLanguageChange={noop}
+    onJumpToSources={noop} onUpdateProfile={noop} onNotify={noop}
+  />);
+
+  const second = screen.getByText("LLM").closest(".topic-chip")!;
+  expect(screen.getByTestId("toggle-filter-chips-btn").textContent).toBe("+1");
+  expect(second.hasAttribute("inert")).toBe(false);
+
+  fontsLoaded = true;
+  resolveFonts();
+  await ready;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  expect(screen.getByTestId("toggle-filter-chips-btn").textContent).toBe("+2");
+  expect(second.hasAttribute("inert")).toBe(true);
+});
+
 it("renders markup in titles, summaries and keywords as text and marks literal Unicode matches", () => {
   const script = "<script>alert(1)</script>";
   const image = "<img src=x onerror=alert(1)>";
