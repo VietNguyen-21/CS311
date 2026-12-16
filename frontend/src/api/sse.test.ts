@@ -87,4 +87,43 @@ describe("parseSseStream", () => {
     expect(events).toHaveLength(1);
     expect(events[0]?.event).toBe("node_started");
   });
+
+  it("joins CRLF data lines and decodes Vietnamese split inside a UTF-8 character before done", async () => {
+    const encoder = new TextEncoder();
+    const prefix = ': ping\r\n\r\nid: 0\r\nevent: error\r\ndata: {"error":\r\ndata: {"message":"Đ';
+    const encoded = encoder.encode(
+      prefix + 'ã xảy ra lỗi"}}\r\n\r\nid: 1\r\nevent: done\r\ndata: {"status":"failed"}\r\n\r\n',
+    );
+    const split = encoder.encode(prefix).length - 1;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoded.slice(0, split));
+        controller.enqueue(encoded.slice(split));
+        controller.close();
+      },
+    });
+    const events: RawSseEvent[] = [];
+
+    await expect(parseSseStream(stream, (event) => events.push(event))).resolves.toEqual({
+      status: "ended",
+    });
+    expect(events).toEqual([
+      { id: "0", event: "error", data: { error: { message: "Đã xảy ra lỗi" } } },
+      { id: "1", event: "done", data: { status: "failed" } },
+    ]);
+  });
+
+  it("cancels a pending read and absorbs a rejected cancellation from the underlying stream", async () => {
+    const controller = new AbortController();
+    const stream = new ReadableStream<Uint8Array>({
+      cancel: () => Promise.reject(new Error("Transport already closed")),
+    });
+    const frames: RawSseEvent[] = [];
+    const outcome = parseSseStream(stream, (frame) => frames.push(frame), controller.signal);
+    controller.abort();
+
+    await expect(outcome).resolves.toEqual({ status: "aborted" });
+    expect(stream.locked).toBe(false);
+    expect(frames).toEqual([]);
+  });
 });

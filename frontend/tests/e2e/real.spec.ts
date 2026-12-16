@@ -1,0 +1,99 @@
+import { execFileSync, spawn } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+import type { BriefStreamFrame } from "../../src/api/types.ts";
+import { parseSseStream } from "../../src/api/sse.ts";
+import { citation, expectActiveSentence, fillPaste } from "./workbench.ts";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const backendUrl = "http://127.0.0.1:8000";
+let backend: ChildProcess | undefined;
+let dataDir: string | undefined;
+
+test.beforeAll(async () => {
+  // Let uv locate the virtual environment, then own the Python process directly.
+  const python = execFileSync("uv", ["run", "--offline", "--no-sync", "python", "-c",
+    "import sys; print(sys.executable)"], { cwd: root, encoding: "utf8" }).trim();
+  dataDir = await mkdtemp(join(tmpdir(), "veribrief-playwright-"));
+  const env = {
+    ...process.env,
+    DATABASE_URL: "",
+    VERIBRIEF_DATA_DIR: dataDir,
+    PYTHON_DOTENV_DISABLED: "1",
+  };
+  // The API also builds credentials from request headers only.
+  for (const name of ["VERIBRIEF_DEV_MODE", "LLM_API_KEY", "JEV_API_KEY"]) {
+    delete (env as NodeJS.ProcessEnv)[name];
+  }
+  backend = spawn(python, ["-m", "uvicorn", "api.index:app", "--host", "127.0.0.1", "--port", "8000"],
+    { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
+  let log = "";
+  backend.stderr?.on("data", (data: Buffer) => { log += data.toString(); });
+  await expect.poll(async () => {
+    if (backend?.exitCode !== null) throw new Error(`FastAPI startup failed:\n${log}`);
+    if (!log.includes("Uvicorn running on")) return false;
+    const response = await fetch(`${backendUrl}/api/health`);
+    expect(await response.json()).toMatchObject({
+      dev_mode: false, db_configured: false, modes: { local: true },
+    });
+    return response.ok;
+  }, { timeout: 15_000 }).toBe(true);
+});
+
+test.afterAll(async () => {
+  try {
+    if (backend?.pid && backend.exitCode === null && backend.signalCode === null) {
+      const exited = once(backend, "exit");
+      backend.kill();
+      await exited;
+    }
+  } finally {
+    if (dataDir) await rm(dataDir, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("real Local paste SSE completes and all displayed citations match their source sentences", async ({ page }) => {
+  await page.goto("/");
+  await fillPaste(page);
+  const [response] = await Promise.all([
+    page.waitForResponse("**/api/briefs/stream"),
+    page.getByTestId("run-brief-btn").click(),
+  ]);
+  expect(response.ok()).toBe(true);
+  expect(response.headers()["content-type"]).toMatch(/^text\/event-stream/);
+  expect(response.headers()["cache-control"]).toBe("no-cache");
+  expect(response.headers()["x-accel-buffering"]).toBe("no");
+  expect(Object.keys(response.request().headers()).some((name) => name.startsWith("x-llm-"))).toBe(false);
+  const frames: BriefStreamFrame[] = [];
+  const stream = new Response(new Uint8Array(await response.body())).body;
+  if (!stream) throw new Error("FastAPI returned no SSE body");
+  await parseSseStream(stream, (event) => frames.push(event as BriefStreamFrame));
+  expect(frames.at(-1)).toMatchObject({ event: "done", data: { status: "completed" } });
+  const result = frames.find((frame) => frame.event === "result")?.data;
+  if (!result) throw new Error("Completed SSE stream did not contain a result");
+  expect(result).toMatchObject({ run_mode: "local", verified: true });
+
+  let checked = 0;
+  for (const item of result.items) {
+    for (const claim of [...item.claims, ...item.contradicted_claims]) {
+      if (claim.verdict === "contradicted") {
+        const toggle = page.getByTestId(`contradicted-toggle-${item.id}`);
+        if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
+      }
+      for (const evidence of claim.evidence) {
+        await citation(page, claim.id, evidence).click();
+        await expectActiveSentence(page, evidence);
+        checked += 1;
+      }
+    }
+  }
+  expect(checked).toBeGreaterThan(0);
+  await expect(page.locator('button[data-testid^="citation-"]')).toHaveCount(checked);
+  await expect(page.getByTestId("dev-options-panel")).toHaveCount(0);
+  await expect(page.getByTestId("dev-annotations-panel")).toHaveCount(0);
+});
