@@ -104,7 +104,7 @@ describe("parseSseStream", () => {
     });
     const events: RawSseEvent[] = [];
 
-    await expect(parseSseStream(stream, (event) => events.push(event))).resolves.toEqual({
+    await expect(parseSseStream(stream, (event) => { events.push(event); })).resolves.toEqual({
       status: "ended",
     });
     expect(events).toEqual([
@@ -119,7 +119,7 @@ describe("parseSseStream", () => {
       cancel: () => Promise.reject(new Error("Transport already closed")),
     });
     const frames: RawSseEvent[] = [];
-    const outcome = parseSseStream(stream, (frame) => frames.push(frame), controller.signal);
+    const outcome = parseSseStream(stream, (frame) => { frames.push(frame); }, controller.signal);
     controller.abort();
 
     await expect(outcome).resolves.toEqual({ status: "aborted" });

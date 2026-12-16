@@ -73,7 +73,7 @@ test("real Local paste SSE completes and all displayed citations match their sou
   const frames: BriefStreamFrame[] = [];
   const stream = new Response(new Uint8Array(await response.body())).body;
   if (!stream) throw new Error("FastAPI returned no SSE body");
-  await parseSseStream(stream, (event) => frames.push(event as BriefStreamFrame));
+  await parseSseStream(stream, (event) => { frames.push(event as BriefStreamFrame); });
   expect(frames.at(-1)).toMatchObject({ event: "done", data: { status: "completed" } });
   const result = frames.find((frame) => frame.event === "result")?.data;
   if (!result) throw new Error("Completed SSE stream did not contain a result");

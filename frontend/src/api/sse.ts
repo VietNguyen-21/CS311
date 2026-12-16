@@ -19,6 +19,8 @@ interface EventAccumulator {
   dataLines: string[];
 }
 
+type EventHandler = (event: RawSseEvent) => false | void;
+
 function resetAccumulator(acc: EventAccumulator): void {
   acc.id = null;
   acc.event = "";
@@ -28,17 +30,18 @@ function resetAccumulator(acc: EventAccumulator): void {
 function processLine(
   line: string,
   acc: EventAccumulator,
-  onEvent: (event: RawSseEvent) => void,
-): void {
+  onEvent: EventHandler,
+): false | void {
   if (line === "") {
     if (acc.dataLines.length > 0) {
       const payload = acc.dataLines.join("\n");
       const parsed: unknown = JSON.parse(payload);
-      onEvent({
+      const keepReading = onEvent({
         id: acc.id,
         event: acc.event || "message",
         data: parsed,
       });
+      if (keepReading === false) return false;
     }
     resetAccumulator(acc);
     return;
@@ -70,8 +73,8 @@ function drainLines(
   buffer: string,
   flush: boolean,
   acc: EventAccumulator,
-  onEvent: (event: RawSseEvent) => void,
-): string {
+  onEvent: EventHandler,
+): string | null {
   let cursor = 0;
 
   while (cursor < buffer.length) {
@@ -96,7 +99,7 @@ function drainLines(
     const line = buffer.slice(cursor, breakIndex);
     const step = buffer[breakIndex] === "\r" && buffer[breakIndex + 1] === "\n" ? 2 : 1;
     cursor = breakIndex + step;
-    processLine(line, acc, onEvent);
+    if (processLine(line, acc, onEvent) === false) return null;
   }
 
   const remaining = buffer.slice(cursor);
@@ -109,7 +112,7 @@ function drainLines(
 
 export async function parseSseStream(
   stream: ReadableStream<Uint8Array>,
-  onEvent: (event: RawSseEvent) => void,
+  onEvent: EventHandler,
   signal?: AbortSignal,
 ): Promise<SseReadOutcome> {
   if (signal?.aborted) {
@@ -155,7 +158,13 @@ export async function parseSseStream(
       }
 
       buffer += decoder.decode(readResult.value, { stream: true });
-      buffer = drainLines(buffer, false, acc, onEvent);
+      const remaining = drainLines(buffer, false, acc, onEvent);
+      if (remaining === null) {
+        // The caller found a terminal frame. Discard any remaining bytes.
+        void reader.cancel().catch(() => undefined);
+        return { status: "ended" };
+      }
+      buffer = remaining;
     }
   } finally {
     signal?.removeEventListener("abort", handleAbort);

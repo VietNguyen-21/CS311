@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
+import { AlertTriangle, Ban, CheckCircle2, Circle, Loader2, Minus, XCircle } from "lucide-react";
 import {
   NODE_LABELS,
   collectDisplayWarnings,
@@ -16,6 +16,8 @@ const STATUS_LABELS: Record<StepState["status"], string> = {
   running: "đang chạy",
   ok: "xong",
   failed: "lỗi",
+  skipped: "bỏ qua",
+  cancelled: "đã hủy",
 };
 
 function buildLiveAnnouncement(state: PipelineRunState): string {
@@ -45,7 +47,7 @@ export function PipelineStepper({ state }: PipelineStepperProps) {
   }
 
   const completedCount = state.steps.filter((step) => step.status === "ok").length;
-  const totalCount = state.steps.length;
+  const totalCount = state.steps.filter((step) => step.status !== "skipped").length;
 
   const displayWarnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
 
@@ -133,6 +135,8 @@ export function PipelineStepper({ state }: PipelineStepperProps) {
                   {step.status === "pending" && (
                     <Circle className="h-4 w-4 text-ink-muted/50" />
                   )}
+                  {step.status === "skipped" && <Minus className="h-4 w-4 text-ink-muted" />}
+                  {step.status === "cancelled" && <Ban className="h-4 w-4 text-ink-muted" />}
                 </span>
 
                 <div className="min-w-0">

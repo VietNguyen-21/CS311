@@ -17,6 +17,7 @@ import {
   applyStreamFrame,
   createInitialRunState,
   createRunningState,
+  finishRun,
 } from "./lib/pipelineState.ts";
 import type { PipelineRunState } from "./lib/pipelineState.ts";
 
@@ -93,11 +94,7 @@ export function App() {
       controller.abort();
       runAbortRef.current = null;
     }
-    setRunState((prev) =>
-      prev.phase === "running"
-        ? { ...prev, phase: "cancelled", error: null }
-        : prev,
-    );
+    setRunState((prev) => finishRun(prev, "cancelled"));
   };
 
   const handleSubmitBrief = async ({ request, files }: SubmitBriefPayload) => {
@@ -121,30 +118,13 @@ export function App() {
         },
       });
 
-      if (outcome.status === "aborted" || controller.signal.aborted) {
-        setRunState((prev) => ({
-          ...prev,
-          phase: "cancelled",
-          error: null,
-        }));
-      } else {
-        setRunState((prev) => {
-          if (prev.phase !== "running") {
-            return prev;
-          }
-          if (prev.error) {
-            return { ...prev, phase: "failed" };
-          }
-          return { ...prev, phase: prev.result ? "completed" : "failed" };
-        });
+      if (outcome.status === "aborted" && runAbortRef.current === controller) {
+        setRunState((prev) => finishRun(prev, "cancelled"));
       }
     } catch (error: unknown) {
+      if (runAbortRef.current !== controller) return;
       if (controller.signal.aborted || isAbortError(error)) {
-        setRunState((prev) => ({
-          ...prev,
-          phase: "cancelled",
-          error: null,
-        }));
+        setRunState((prev) => finishRun(prev, "cancelled"));
         return;
       }
 
@@ -152,16 +132,12 @@ export function App() {
         error instanceof ApiError
           ? { code: error.code, message: error.message, stage: error.stage }
           : {
-              code: "internal_error",
+              code: "transport_error",
               message: "Không thể kết nối tới máy chủ kiểm chứng.",
               stage: null,
             };
 
-      setRunState((prev) => ({
-        ...prev,
-        phase: "failed",
-        error: detail,
-      }));
+      setRunState((prev) => finishRun(prev, "failed", detail));
     } finally {
       if (runAbortRef.current === controller) {
         runAbortRef.current = null;
@@ -198,7 +174,7 @@ export function App() {
               hasByok={hasByok}
               devMode={devMode}
               isRunning={isRunning}
-              hasResult={runState.result !== null}
+              hasResult={runState.phase === "completed" && runState.result !== null}
               onOpenByok={handleOpenByok}
               onSubmit={(payload) => void handleSubmitBrief(payload)}
               onCancel={handleCancelRun}
@@ -268,7 +244,7 @@ export function App() {
             <SplitWorkbench result={runState.result} />
           ))}
 
-        {devMode && runState.result !== null && (
+        {devMode && runState.phase === "completed" && runState.result !== null && (
           <DevAnnotationsPanel result={runState.result} />
         )}
         </main>

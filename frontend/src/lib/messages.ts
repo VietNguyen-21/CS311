@@ -71,6 +71,8 @@ const ERROR_MESSAGES: Record<string, string> = {
     "Nhà cung cấp LLM trả về lỗi hoặc vượt giới hạn phản hồi. Vui lòng kiểm tra khóa API, Base URL và tên mô hình.",
   pipeline_error:
     "Tiến trình kiểm chứng gặp sự cố khi xử lý tài liệu. Vui lòng thử lại.",
+  stream_incomplete:
+    "Luồng kiểm chứng kết thúc trước khi nhận đủ kết quả. Vui lòng chạy lại.",
   timeout:
     "Quá thời gian xử lý tối đa của máy chủ. Hãy giảm số lượng tài liệu hoặc độ dài đầu vào rồi thử lại.",
   cancelled: "Tiến trình kiểm chứng đã được hủy.",

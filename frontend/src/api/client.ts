@@ -146,7 +146,7 @@ export interface StreamBriefParams {
   onFrame: (frame: BriefStreamFrame) => void;
 }
 
-export type StreamBriefOutcome = { status: "completed" } | { status: "aborted" };
+export type StreamBriefOutcome = { status: "ended" } | { status: "aborted" };
 
 export async function streamBrief({
   request,
@@ -197,27 +197,32 @@ export async function streamBrief({
     throw await parseApiError(response);
   }
 
-  if (!response.body) {
+  let receivedDone = false;
+  if (response.body) {
+    const outcome = await parseSseStream(
+      response.body,
+      (raw) => {
+        const frame = toBriefStreamFrame(raw);
+        if (!frame) return;
+        onFrame(frame);
+        if (frame.event === "done") {
+          receivedDone = true;
+          return false;
+        }
+      },
+      signal,
+    );
+    if (outcome.status === "aborted") return outcome;
+  }
+
+  if (!receivedDone) {
     throw new ApiError({
-      code: "internal_error",
-      message: "Empty response stream.",
-      stage: null,
+      code: "stream_incomplete",
+      message: "Response stream ended without a terminal frame.",
       status: response.status,
     });
   }
-
-  const outcome = await parseSseStream(
-    response.body,
-    (raw) => {
-      const frame = toBriefStreamFrame(raw);
-      if (frame !== null) {
-        onFrame(frame);
-      }
-    },
-    signal,
-  );
-
-  return outcome.status === "aborted" ? { status: "aborted" } : { status: "completed" };
+  return { status: "ended" };
 }
 
 export async function listAnnotations(

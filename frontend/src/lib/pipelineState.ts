@@ -7,7 +7,7 @@ import type {
 } from "../api/types.ts";
 import { DEFAULT_PIPELINE_NODES } from "./messages.ts";
 
-export type StepStatus = "pending" | "running" | "ok" | "failed";
+export type StepStatus = "pending" | "running" | "ok" | "failed" | "skipped" | "cancelled";
 
 export interface StepState {
   node: NodeName;
@@ -40,14 +40,14 @@ export interface PipelineRunState {
   totalDurationMs: number | null;
 }
 
-function makeSteps(nodes: readonly NodeName[]): StepState[] {
-  return nodes.map((node) => ({
+function makeStep(node: NodeName): StepState {
+  return {
     node,
     status: "pending",
     round: null,
     durationMs: null,
     message: "",
-  }));
+  };
 }
 
 export function createInitialRunState(): PipelineRunState {
@@ -58,7 +58,7 @@ export function createInitialRunState(): PipelineRunState {
     backend: null,
     verificationBackend: null,
     inputArticles: null,
-    steps: makeSteps(DEFAULT_PIPELINE_NODES),
+    steps: DEFAULT_PIPELINE_NODES.map(makeStep),
     warnings: [],
     result: null,
     error: null,
@@ -68,17 +68,9 @@ export function createInitialRunState(): PipelineRunState {
 
 export function createRunningState(runMode: RunMode): PipelineRunState {
   return {
+    ...createInitialRunState(),
     phase: "running",
-    runId: null,
     runMode,
-    backend: null,
-    verificationBackend: null,
-    inputArticles: null,
-    steps: makeSteps(DEFAULT_PIPELINE_NODES),
-    warnings: [],
-    result: null,
-    error: null,
-    totalDurationMs: null,
   };
 }
 
@@ -89,26 +81,45 @@ function upsertStep(
 ): StepState[] {
   const index = steps.findIndex((item) => item.node === node);
   if (index === -1) {
-    return [
-      ...steps,
-      updater({
-        node,
-        status: "pending",
-        round: null,
-        durationMs: null,
-        message: "",
-      }),
-    ];
+    return [...steps, updater(makeStep(node))];
   }
   const next = steps.slice();
   next[index] = updater(steps[index]);
   return next;
 }
 
+export function finishRun(
+  state: PipelineRunState,
+  phase: "completed" | "failed" | "cancelled",
+  error: ErrorDetail | null = null,
+  totalDurationMs = state.totalDurationMs,
+): PipelineRunState {
+  if (state.phase !== "running") return state;
+
+  return {
+    ...state,
+    phase,
+    error,
+    totalDurationMs,
+    result: phase === "completed" ? state.result : null,
+    steps: state.steps.map((step) => {
+      if (step.status === "running") {
+        return { ...step, status: phase === "cancelled" ? "cancelled" : "failed" };
+      }
+      if (phase === "completed" && step.status === "pending") {
+        return { ...step, status: "skipped" };
+      }
+      return step;
+    }),
+  };
+}
+
 export function applyStreamFrame(
   state: PipelineRunState,
   frame: BriefStreamFrame,
 ): PipelineRunState {
+  if (state.phase !== "running") return state;
+
   switch (frame.event) {
     case "run_started": {
       const nodes =
@@ -121,7 +132,7 @@ export function applyStreamFrame(
         backend: frame.data.backend,
         verificationBackend: frame.data.verification_backend,
         inputArticles: frame.data.input_articles,
-        steps: makeSteps(nodes),
+        steps: nodes.map((node) => state.steps.find((step) => step.node === node) ?? makeStep(node)),
       };
     }
 
@@ -201,17 +212,17 @@ export function applyStreamFrame(
     }
 
     case "done": {
-      const phase: RunPhase =
-        frame.data.status === "cancelled"
-          ? "cancelled"
-          : frame.data.status === "failed"
-            ? "failed"
-            : "completed";
-      return {
-        ...state,
-        phase,
-        totalDurationMs: frame.data.duration_ms,
+      const { status, duration_ms: duration } = frame.data;
+      if (status === "cancelled") return finishRun(state, "cancelled", null, duration);
+      if (status === "completed" && state.result && !state.error) {
+        return finishRun(state, "completed", null, duration);
+      }
+      const error = state.error ?? {
+        code: status === "failed" ? "pipeline_error" : "stream_incomplete",
+        message: "",
+        stage: null,
       };
+      return finishRun(state, "failed", error, duration);
     }
   }
 }
