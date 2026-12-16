@@ -16,20 +16,18 @@ Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 Resolver = Callable[[str], Iterable[Address | str]]
 
 
-def pin_request(url: str, resolver: Resolver) -> tuple[str, str, str]:
+def pin_request(url: str, resolver: Resolver, *, ascii_host: str) -> tuple[str, str, str]:
     """Return the connect URL, HTTP authority and TLS hostname for a resolved URL."""
     parts = urlsplit(url)
-    host = parts.hostname
-    if not host:
+    if not ascii_host or not ascii_host.isascii():
         raise ValueError(_ERROR)
-    host = host.encode("idna").decode("ascii")
-    ip = ipaddress.ip_address(next(iter(resolver(host))))
-    authority = f"[{host}]" if ":" in host else host
+    ip = ipaddress.ip_address(next(iter(resolver(ascii_host))))
+    authority = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
     address = f"[{ip}]" if ip.version == 6 else str(ip)
     if parts.port is not None:
         authority = f"{authority}:{parts.port}"
         address = f"{address}:{parts.port}"
-    return urlunsplit(parts._replace(netloc=address)), authority, host
+    return urlunsplit(parts._replace(netloc=address)), authority, ascii_host
 
 
 @dataclass(frozen=True)

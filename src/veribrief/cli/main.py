@@ -35,6 +35,7 @@ from veribrief.services import (
 )
 from veribrief.services.annotations import add_annotation, list_annotations
 from veribrief.services.refresh import build_fetcher, refresh_with_fetcher
+from veribrief.services.workbench import validate_byok_key
 from veribrief.storage.sqlite import SQLiteRepository
 
 from .evaluate import (
@@ -84,9 +85,10 @@ def _headers(args: Any) -> dict[str, str]:
     headers: dict[str, str] = {}
     key_env = getattr(args, "llm_key_env", None)
     key = os.environ.get(key_env) if key_env else None
-    if key_env and not key:
+    if key_env and key is None:
         raise CliUsageError("missing LLM key environment variable")
-    if key:
+    if key is not None:
+        validate_byok_key(key)
         headers["X-LLM-Api-Key"] = key
     if getattr(args, "llm_base_url", None):
         headers["X-LLM-Base-URL"] = args.llm_base_url
@@ -141,6 +143,7 @@ def _parse_frame(frame: str) -> tuple[str | None, dict[str, Any] | None]:
 
 
 def _cmd_brief(args: Any, ctx: _Context) -> int:
+    headers = _headers(args)
     values = [value for group in args.inputs for value in group]
     profile = load_profile_input(args.profile)
     inputs, uploads = _build_inputs(values)
@@ -155,7 +158,6 @@ def _cmd_brief(args: Any, ctx: _Context) -> int:
         )
     except ValidationError:
         raise CliUsageError("invalid brief request") from None
-    headers = _headers(args)
     result_payload: dict[str, Any] | None = None
     error_payload: dict[str, Any] | None = None
     with SQLiteRepository(_repo_path(args)) as repo:

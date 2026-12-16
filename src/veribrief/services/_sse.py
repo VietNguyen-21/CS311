@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from .errors import WorkbenchError
 
 SSEEvent = tuple[str, dict]
 _CLEANUP_GRACE_S = 1.0
+_LOGGER = logging.getLogger(__name__)
 
 
 def elapsed_ms(started: float) -> float:
@@ -100,13 +102,13 @@ def stream_sse(
             bridge.advance.set()
     finally:
         bridge.cancel()
-        # The worker releases network resources before the reader closes storage.
-        worker.join(run_timeout_s + _CLEANUP_GRACE_S)
+        # The reader owns persistence even if an in-flight transport overruns its budget.
+        worker.join(max(0.0, deadline + _CLEANUP_GRACE_S - time.monotonic()))
         if not terminal:
             try:
                 save(bridge.snapshot, True, started)
             except Exception:
-                raise WorkbenchError("internal_error") from None
+                _LOGGER.warning("Could not save the cancelled run")
     for kind, payload in error_events(WorkbenchError("timeout"), started):
         yield frame(kind, payload)
         seq += 1

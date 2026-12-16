@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+import httpx
 from pydantic import ValidationError
 
 from veribrief.core import net
@@ -33,7 +34,7 @@ from .dto import DEV_OPTIONS, BriefRequest, BriefResult, RunMode, SourceView, We
 from .errors import WorkbenchError
 from .evaluate import require_models
 
-_KEY = re.compile(r"[ -~]{1,512}")
+_KEY = re.compile(r"[ -~]{16,512}")
 _MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
 _ENDPOINT = re.compile(r"https?://[^\x00-\x20\x7f\\?#]+", re.IGNORECASE)
 _TRANSLATION_WARNING = "translation_requires_byok"
@@ -54,22 +55,21 @@ _STRUCTURAL_FIELDS = {
 }
 
 
+def validate_byok_key(key: str) -> None:
+    if not _KEY.fullmatch(key):
+        raise WorkbenchError("invalid_llm_endpoint")
+
+
 def _redactor(credentials: Credentials) -> Callable[[str], str]:
     if not credentials.has_llm:
         return lambda value: value
     endpoint = credentials.llm_base_url
     path = urlsplit(endpoint).path
     key = credentials.llm_api_key.get_secret_value()
-    secrets = {endpoint}
+    secrets = {endpoint, key}
     if path not in {"", "/", "/v1"}:
         secrets.update((path, unquote(path)))
-    alternatives = [re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)]
-    if len(key) < 8:
-        # Short keys can also be ordinary words or fragments of generated IDs.
-        alternatives.append(r"(?<!\w)" + re.escape(key) + r"(?!\w)")
-    else:
-        alternatives.insert(0, re.escape(key))
-    pattern = re.compile("|".join(alternatives))
+    pattern = re.compile("|".join(re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)))
     return lambda value: pattern.sub("[REDACTED]", value)
 
 
@@ -79,10 +79,12 @@ def _redact_values(value: Any, redact: Callable[[str], str]) -> Any:
     if isinstance(value, list):
         return [_redact_values(item, redact) for item in value]
     if isinstance(value, dict):
-        fields = {
-            key: item if key in _STRUCTURAL_FIELDS else _redact_values(item, redact)
-            for key, item in value.items()
-        }
+        fields = {}
+        for key, item in value.items():
+            redacted = _redact_values(item, redact)
+            if redact(key) != key or (key in _STRUCTURAL_FIELDS and redacted != item):
+                raise WorkbenchError("internal_error")
+            fields[key] = redacted
         url = value.get("url")
         if isinstance(url, str) and fields["url"] != url and not is_safe_article_url(fields["url"]):
             fields["url"] = "https://redacted.invalid/"
@@ -123,7 +125,8 @@ class Workbench:
             if endpoint is not None or model is not None:
                 raise WorkbenchError("invalid_llm_endpoint")
             return Credentials()
-        if not _KEY.fullmatch(key) or (model is not None and not _MODEL.fullmatch(model)):
+        validate_byok_key(key)
+        if model is not None and not _MODEL.fullmatch(model):
             raise WorkbenchError("invalid_request")
         fields = {}
         try:
@@ -136,9 +139,10 @@ class Workbench:
                 ):
                     raise ValueError
                 fields["llm_base_url"] = Credentials.valid_endpoint(endpoint)
+            default = Credentials.model_fields["llm_base_url"].default
+            parsed_endpoint = httpx.URL(fields.get("llm_base_url", default))
             if self.deployed:
-                default = Credentials.model_fields["llm_base_url"].default
-                net.resolve_public_host(urlsplit(fields.get("llm_base_url", default)).hostname)
+                net.resolve_public_host(parsed_endpoint.raw_host.decode("ascii"))
             if model is not None:
                 fields["llm_model"] = model
         except Exception:
@@ -149,8 +153,8 @@ class Workbench:
         self, request: BriefRequest, headers: Mapping[str, str], uploads: Sequence[UploadPart] = ()
     ) -> Iterator[str]:
         """Validate eagerly so callers can select the HTTP status before streaming."""
-        now = self.clock().astimezone(UTC)
         credentials = self.credentials_from_headers(headers)
+        now = self.clock().astimezone(UTC)
         web_inputs = tuple(item for item in request.inputs if isinstance(item, WebInput))
         if not credentials.has_llm and any(item.crawl == "llm" for item in web_inputs):
             raise WorkbenchError("byok_required")
@@ -163,9 +167,13 @@ class Workbench:
         except ValueError:
             raise WorkbenchError("option_unavailable") from None
         articles, warnings = prepare_local_inputs(request, uploads, now)
-        host = urlsplit(credentials.llm_base_url).hostname if credentials.has_llm else None
+        host = httpx.URL(credentials.llm_base_url).raw_host.decode("ascii") if credentials.has_llm else None
+        redact = _redactor(credentials)
+        run_id = "run_" + uuid4().hex[:16]
+        if redact(run_id) != run_id:
+            raise WorkbenchError("internal_error")
         run = DigestRun(
-            run_id="run_" + uuid4().hex[:16],
+            run_id=run_id,
             created_at=now,
             profile=request.profile.to_profile(),
             options=options,
@@ -186,7 +194,7 @@ class Workbench:
         def save(snapshot: DigestRun | None, cancelled: bool, started: float) -> None:
             if cancelled:
                 if snapshot is None:
-                    snapshot = self._snapshot(fallback, _redactor(credentials))
+                    snapshot = self._snapshot(fallback, redact)
                 snapshot = snapshot.model_copy(update={"status": "cancelled", "error": "Run cancelled"})
                 snapshot.metrics = snapshot.metrics | {"duration_ms": elapsed_ms(started)}
             if snapshot is None:

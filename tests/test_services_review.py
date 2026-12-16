@@ -93,7 +93,7 @@ def test_cancel_waits_for_held_provider_and_persists_once(tmp_path, disconnect):
     def held(request):
         requests.append(request)
         entered.set()
-        time.sleep(1.85)
+        time.sleep(1.35)
         return httpx.Response(503)
 
     db = tmp_path / "cancel.db"

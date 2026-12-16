@@ -112,7 +112,7 @@ def test_deployed_byok_rejects_non_public_addresses(monkeypatch, ip):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *a: [(None, None, None, None, (ip, 443))])
     with pytest.raises(WorkbenchError) as exc:
         workbench(deployed=True).credentials_from_headers(
-            {"x-llm-api-key": "private-key-123", "x-llm-base-url": "https://example.test/private-path"}
+            {"x-llm-api-key": "private-key-123-synthetic", "x-llm-base-url": "https://example.test/private-path"}
         )
     assert (exc.value.code, exc.value.status) == ("invalid_llm_endpoint", 400)
     assert "private" not in str(exc.value)
@@ -126,9 +126,9 @@ def test_deployed_byok_rejects_non_public_addresses(monkeypatch, ip):
         {"X-LLM-Api-Key": ""},
         {"X-LLM-Api-Key": "secret\nkey"},
         {"X-LLM-Api-Key": "a" * 513},
-        {"X-LLM-Api-Key": "secret", "X-LLM-Model": "bad model"},
-        {"X-LLM-Api-Key": "secret", "X-LLM-Base-URL": "https://example.test:a/v1"},
-        {"X-LLM-Api-Key": "secret", "X-LLM-Base-URL": "https://@example.test/v1"},
+        {"X-LLM-Api-Key": "synthetic-secret-key", "X-LLM-Model": "bad model"},
+        {"X-LLM-Api-Key": "synthetic-secret-key", "X-LLM-Base-URL": "https://example.test:a/v1"},
+        {"X-LLM-Api-Key": "synthetic-secret-key", "X-LLM-Base-URL": "https://@example.test/v1"},
     ],
 )
 def test_byok_headers_are_validated(headers):
@@ -180,7 +180,7 @@ def test_llm_crawl_grounds_sentences_and_uses_fetched_identity(monkeypatch):
         provider_transport=httpx.MockTransport(complete),
     )
     request = request_with({"origin_type": "web", "urls": ["https://example.test"], "crawl": "llm"})
-    frames = "".join(wb.stream_brief(request, {"x-llm-api-key": "request-secret"}))
+    frames = "".join(wb.stream_brief(request, {"x-llm-api-key": "request-secret-synthetic"}))
     assert '"input_articles":1' in frames
     assert '"status":"completed"' in frames
     assert "request-secret" not in frames
@@ -203,7 +203,7 @@ def test_llm_crawl_drops_page_without_grounded_sentences():
         provider_transport=httpx.MockTransport(complete),
     )
     request = request_with({"origin_type": "web", "urls": ["https://example.test"], "crawl": "llm"})
-    events = [decode(frame) for frame in wb.stream_brief(request, {"X-LLM-Api-Key": "example-key"})]
+    events = [decode(frame) for frame in wb.stream_brief(request, {"X-LLM-Api-Key": "example-key-synthetic"})]
     assert any(p.get("code") == "llm_crawl_unverifiable" for _, p in events)
     assert events[-2][1]["error"]["code"] == "no_articles"
     assert "result" not in [name for name, _ in events]

@@ -38,6 +38,7 @@ _VALIDATORS = {"If-None-Match", "If-Modified-Since"}
 _GZIP_WBITS = 16 + zlib.MAX_WBITS
 # Small input slices also bound short-lived output from a single zlib call.
 _GZIP_INPUT_SLICE = 16
+_OriginKey = tuple[str, str, int | None]
 
 
 class FetchError(Exception):
@@ -64,6 +65,7 @@ class _Target:
     host: str
     authority: str
     origin: str
+    origin_key: _OriginKey
 
 
 class SafeFetcher:
@@ -82,7 +84,7 @@ class SafeFetcher:
         self._max_bytes = max_bytes
         self._max_redirects = max_redirects
         self._user_agent = user_agent
-        self._robots: dict[str, RobotFileParser] = {}
+        self._robots: dict[_OriginKey, RobotFileParser] = {}
         self._client = httpx.Client(
             transport=transport,
             follow_redirects=False,
@@ -126,28 +128,29 @@ class SafeFetcher:
             if parts.username is not None or not is_safe_article_url(canonical):
                 raise ValueError
             original = httpx.URL(canonical)
-            # Preserve explicit ports while using HTTPX's canonical ASCII request path.
-            effective = f"{original.scheme}://{parts.netloc}{original.raw_path.decode('ascii')}"
-            pinned, authority, host = pin_request(effective, self._resolver)
-            effective_url = f"{original.scheme}://{authority}{original.raw_path.decode('ascii')}"
-            origin = f"{original.scheme}://{original.netloc.decode('ascii')}"
-            return _Target(effective_url, pinned, host, authority, origin)
+            pinned, authority, host = pin_request(
+                canonical, self._resolver, ascii_host=original.raw_host.decode("ascii")
+            )
+            origin = f"{original.scheme}://{authority}"
+            # HTTPX normalizes default ports for origin comparisons. Keep explicit ports on the wire.
+            origin_key = (original.scheme, host, original.port)
+            return _Target(origin + original.raw_path.decode("ascii"), pinned, host, authority, origin, origin_key)
         except Exception:
             raise FetchError("fetch_blocked") from None
 
-    def _robots_policy(self, origin: str, budget: RequestBudget) -> RobotFileParser:
-        if origin in self._robots:
-            return self._robots[origin]
+    def _robots_policy(self, target: _Target, budget: RequestBudget) -> RobotFileParser:
+        if target.origin_key in self._robots:
+            return self._robots[target.origin_key]
         parser = RobotFileParser()
         try:
-            result = self._fetch(f"{origin}/robots.txt", {"Accept": "text/plain"}, budget, robots=True)
+            result = self._fetch(f"{target.origin}/robots.txt", {"Accept": "text/plain"}, budget, robots=True)
             if 400 <= result.status_code < 500:
                 parser.allow_all = True
             else:
                 parser.parse(result.content.decode("utf-8-sig", errors="replace").splitlines())
         except FetchError:
             parser.disallow_all = True
-        self._robots[origin] = parser
+        self._robots[target.origin_key] = parser
         return parser
 
     def _fetch(
@@ -158,10 +161,10 @@ class SafeFetcher:
             for _ in range(self._max_redirects + 1):
                 budget.timeout(self._timeout)
                 target = self._pin(url)
-                if previous_origin is not None and previous_origin != target.origin:
+                if previous_origin is not None and previous_origin != target.origin_key:
                     headers = {name: value for name, value in headers.items() if name not in _VALIDATORS}
-                previous_origin = target.origin
-                if not robots and not self._robots_policy(target.origin, budget).can_fetch(
+                previous_origin = target.origin_key
+                if not robots and not self._robots_policy(target, budget).can_fetch(
                     self._user_agent, target.url
                 ):
                     raise FetchError("robots_disallowed")
