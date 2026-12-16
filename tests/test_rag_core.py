@@ -373,7 +373,7 @@ def test_decision_backends_contracts(corpus, profile, monkeypatch):
 def test_provider_secrets_and_validation_contracts():
     secret = "topsecret"
     cfg = Credentials(llm_api_key=secret)
-    session = ProviderSession(cfg, httpx.MockTransport(lambda r: httpx.Response(401, text="Unauthorized")))
+    session = ProviderSession(cfg, httpx.MockTransport(lambda r: httpx.Response(401, text=secret)))
     with pytest.raises(ProviderError, match="HTTP 401") as err:
         session.structured("probe", "test", {}, Probe)
     assert secret not in str(err.value)

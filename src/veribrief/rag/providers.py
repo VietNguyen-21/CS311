@@ -109,14 +109,14 @@ class ProviderSession:
                     raise ProviderError("API connection failed or timed out; check the endpoint") from None
                 time.sleep(0.3 * 2**attempt)
                 continue
-            self._reject_secret_echo(response.text)
             if response.status_code in {429, 500, 502, 503, 504, 529} and attempt < 2:
                 time.sleep(0.3 * 2**attempt)
                 continue
-            if response.status_code >= 300:
+            if not response.is_success:
                 raise ProviderError(
                     f"API returned HTTP {response.status_code}; check key, endpoint and model"
                 )
+            self._reject_secret_echo(response.text)
             try:
                 data = response.json()
                 if not isinstance(data, dict):
