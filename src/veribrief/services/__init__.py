@@ -17,6 +17,8 @@ from .dto import (
     WebInput,
 )
 from .errors import WorkbenchError
+from .export import export_json, export_markdown
+from .refresh import refresh_corpus
 from .workbench import Workbench
 
 __all__ = [
@@ -36,4 +38,7 @@ __all__ = [
     "WebInput",
     "Workbench",
     "WorkbenchError",
+    "export_json",
+    "export_markdown",
+    "refresh_corpus",
 ]

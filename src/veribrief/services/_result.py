@@ -8,6 +8,7 @@ from veribrief.rag.decisions import validate_evidence
 
 from .dto import BriefResult, ClaimView, DigestItemView, RunMode, SourceSentence, SourceView
 from .errors import WorkbenchError
+from .export import markdown_for_result
 
 
 def _evidence_valid(claim: Claim, articles: dict[str, Article], allow_expired: bool) -> bool:
@@ -108,7 +109,7 @@ def brief_result(
         for claim in claims + contradicted:
             for evidence in claim.evidence:
                 references.setdefault(evidence.article_id, {}).setdefault("url", evidence.url)
-    return BriefResult(
+    result = BriefResult(
         run_id=snapshot.run_id,
         created_at=snapshot.created_at,
         status="completed",
@@ -122,3 +123,4 @@ def brief_result(
         metrics=snapshot.metrics,
         trace=snapshot.trace,
     )
+    return result.model_copy(update={"export_markdown": markdown_for_result(result)})
