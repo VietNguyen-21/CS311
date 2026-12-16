@@ -11,16 +11,6 @@ export default defineConfig({
         changeOrigin: true,
         timeout: 0,
         proxyTimeout: 0,
-        configure: (proxy) => {
-          proxy.on("proxyRes", (proxyRes, _req, res) => {
-            const contentType = proxyRes.headers["content-type"];
-            if (typeof contentType === "string" && contentType.includes("text/event-stream")) {
-              res.setHeader("Cache-Control", "no-cache");
-              res.setHeader("X-Accel-Buffering", "no");
-              res.flushHeaders();
-            }
-          });
-        },
       },
     },
   },
