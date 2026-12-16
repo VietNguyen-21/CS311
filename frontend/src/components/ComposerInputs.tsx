@@ -124,7 +124,7 @@ export function PastePanel({
             value={singleText}
             onChange={(event) => onSingleTextChange(event.target.value)}
             placeholder="Dán bài viết, ghi chú nghiên cứu hoặc thông cáo kỹ thuật cần kiểm chứng…"
-            className="mt-1.5 w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-ink placeholder:text-ink-muted/60"
+            className="mt-1.5 w-full rounded-md border border-border bg-surface px-3.5 py-2.5 text-sm leading-relaxed text-ink placeholder:text-ink-placeholder"
           />
         </div>
       ) : (
@@ -167,7 +167,7 @@ export function PastePanel({
                     value={article.title}
                     onChange={(event) => updateArticle(index, { title: event.target.value })}
                     placeholder="Ví dụ: Đánh giá độ trung thực RAG 2026…"
-                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60"
+                    className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
                   />
                 </div>
                 <div>
@@ -204,7 +204,7 @@ export function PastePanel({
                   value={article.content}
                   onChange={(event) => updateArticle(index, { content: event.target.value })}
                   placeholder="Nhập tối thiểu 30 ký tự nội dung bài viết…"
-                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-ink placeholder:text-ink-muted/60"
+                  className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm leading-relaxed text-ink placeholder:text-ink-placeholder"
                 />
               </div>
             </fieldset>
@@ -445,7 +445,7 @@ export function WebPanel({
           onChange={(event) => onUrlsTextChange(event.target.value)}
           spellCheck={false}
           placeholder={"https://example.com/bai-viet-1…\nhttps://example.com/bai-viet-2…"}
-          className="mt-1.5 w-full rounded-md border border-border bg-surface px-3.5 py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted/60"
+          className="mt-1.5 w-full rounded-md border border-border bg-surface px-3.5 py-2.5 font-mono text-sm text-ink placeholder:text-ink-placeholder"
         />
         <p className="mt-1 text-xs text-ink-muted">
           Hỗ trợ 1–10 URL <span className="font-mono">http://</span> hoặc{" "}

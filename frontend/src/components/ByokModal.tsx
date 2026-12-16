@@ -200,7 +200,7 @@ export function ByokModal({
                   autoComplete="off"
                   spellCheck={false}
                   placeholder="sk-…"
-                  className="w-full rounded-md border border-border bg-surface py-2.5 pr-11 pl-3 font-mono text-sm text-ink placeholder:text-ink-muted/60"
+                  className="w-full rounded-md border border-border bg-surface py-2.5 pr-11 pl-3 font-mono text-sm text-ink placeholder:text-ink-placeholder"
                 />
                 <button
                   type="button"
@@ -237,7 +237,7 @@ export function ByokModal({
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="https://api.openai.com/v1…"
-                className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted/60"
+                className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2.5 font-mono text-sm text-ink placeholder:text-ink-placeholder"
               />
               <p className="mt-1 text-xs text-ink-muted">
                 Để trống để dùng điểm cuối OpenAI mặc định. Gửi qua tiêu đề{" "}
@@ -264,7 +264,7 @@ export function ByokModal({
                 autoComplete="off"
                 spellCheck={false}
                 placeholder="gpt-4o-mini…"
-                className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2.5 font-mono text-sm text-ink placeholder:text-ink-muted/60"
+                className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2.5 font-mono text-sm text-ink placeholder:text-ink-placeholder"
               />
             </div>
 

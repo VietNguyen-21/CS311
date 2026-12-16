@@ -172,7 +172,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
               value={note}
               onChange={(event) => setNote(event.target.value)}
               placeholder="Ghi nhận nguyên nhân hoặc câu đối chiếu…"
-              className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-muted/60"
+              className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-xs text-ink placeholder:text-ink-placeholder"
             />
           </div>
 

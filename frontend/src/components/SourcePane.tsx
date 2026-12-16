@@ -125,7 +125,7 @@ export function SourcePane({
                   <span className="max-w-[160px] truncate">
                     {src.title || src.source || src.article_id}
                   </span>
-                  <span className="font-mono text-[11px] opacity-80" translate="no">
+                  <span className="font-mono text-[11px]" translate="no">
                     {src.article_id}
                   </span>
                 </button>

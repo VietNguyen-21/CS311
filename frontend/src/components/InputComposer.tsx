@@ -467,7 +467,7 @@ export function InputComposer({
                     setValidationError(null);
                   }}
                   placeholder="Ví dụ: LLM evaluation, RAG, bảo mật AI…"
-                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60"
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
                 />
                 <p className="mt-1 text-xs text-ink-muted">
                   Ngăn cách nhiều chủ đề bằng dấu phẩy. Dùng để xếp hạng và tô sáng từ khóa khớp.
@@ -490,7 +490,7 @@ export function InputComposer({
                   value={excludedText}
                   onChange={(event) => setExcludedText(event.target.value)}
                   placeholder="Ví dụ: crypto, quảng cáo…"
-                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60"
+                  className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
                 />
                 <p className="mt-1 text-xs text-ink-muted">
                   Bài viết chứa chủ đề loại trừ sẽ bị lọc hoàn toàn trước bước truy xuất.
@@ -597,7 +597,7 @@ export function InputComposer({
                       value={description}
                       onChange={(event) => setDescription(event.target.value)}
                       placeholder="Ưu tiên bài phân tích kỹ thuật chuyên sâu, benchmark có số liệu cụ thể…"
-                      className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-muted/60"
+                      className="mt-1 w-full rounded-md border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-placeholder"
                     />
                   </div>
 
@@ -636,7 +636,7 @@ export function InputComposer({
                         onChange={(event) => setLanguagesText(event.target.value)}
                         spellCheck={false}
                         placeholder="Ví dụ: en, vi…"
-                        className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm text-ink placeholder:text-ink-muted/60"
+                        className="mt-1.5 w-full rounded-md border border-border bg-surface px-3 py-2 font-mono text-sm text-ink placeholder:text-ink-placeholder"
                       />
                       <p className="mt-1 text-xs text-ink-muted">
                         Bài viết không gắn nhãn ngôn ngữ vẫn được giữ lại.
