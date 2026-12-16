@@ -10,8 +10,6 @@ import { SplitWorkbench } from "../src/components/SplitWorkbench.tsx";
 import { createInitialRunState } from "../src/lib/pipelineState.ts";
 import { createInitialProfiles } from "../src/lib/presets.ts";
 import type { PipelineRunState } from "../src/lib/pipelineState.ts";
-import type { OriginType } from "../src/api/types.ts";
-import { useState } from "react";
 import { makeManySourcesResult, makeResult } from "./fixtures.ts";
 
 afterEach(() => {
@@ -205,23 +203,15 @@ it("deduplicates, consolidates, and localizes real Local API warnings without wa
 });
 
 it("implements roving tabIndex, focus movement, and wraparound across composer, mobile, and source tab lists (FE-10)", () => {
-  function ComposerHarness() {
-    const [tab, setTab] = useState<OriginType>("paste");
-    return (
-      <InputComposer
-        activeTab={tab}
-        onTabChange={setTab}
-        hasByok={false}
-        devMode={false}
-        isRunning={false}
-        onOpenByok={noop}
-        onSubmit={noop}
-        onCancel={noop}
-      />
-    );
-  }
-
-  render(<ComposerHarness />);
+  render(
+    <InputComposer
+      hasByok={false}
+      isRunning={false}
+      onOpenByok={noop}
+      onSubmit={noop}
+      onCancel={noop}
+    />,
+  );
   const composerList = screen.getByTestId("dev-input-type-tabs");
   const composerTabs = within(composerList).getAllByRole("tab");
   expect(composerTabs.map((el) => el.tabIndex)).toEqual([0, -1, -1]);

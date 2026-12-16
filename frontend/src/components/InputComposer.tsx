@@ -3,7 +3,6 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import type { CrawlMode, OutputLanguage, OriginType } from "../api/types.ts";
 import {
-  INITIAL_DEV_OPTIONS,
   buildBriefRequest,
   parseCommaList,
 } from "../lib/requestBuilder.ts";
@@ -16,10 +15,7 @@ import { PastePanel, UploadPanel, WebPanel } from "./ComposerInputs.tsx";
 import { SlidingTabs } from "./SlidingTabs.tsx";
 
 interface InputComposerProps {
-  activeTab: OriginType;
-  onTabChange: (tab: OriginType) => void;
   hasByok: boolean;
-  devMode: boolean;
   isRunning: boolean;
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onSubmit: (payload: SubmitBriefPayload) => void;
@@ -27,38 +23,61 @@ interface InputComposerProps {
   devOptions?: DevOptionsDraft;
 }
 
+interface ComposerDraft {
+  pasteMode: "text" | "articles";
+  singleText: string;
+  articles: ArticleDraft[];
+  files: File[];
+  fileError: string | null;
+  urlsText: string;
+  crawlMode: CrawlMode;
+  interestsText: string;
+  excludedText: string;
+  topK: number;
+  days: number;
+  outputLanguage: OutputLanguage;
+}
+
+const INITIAL_DRAFT: ComposerDraft = {
+  pasteMode: "text",
+  singleText: "",
+  articles: [{ key: "art-initial", title: "", publishedAt: "", content: "" }],
+  files: [],
+  fileError: null,
+  urlsText: "",
+  crawlMode: "fetch",
+  interestsText: "RAG, LLM evaluation",
+  excludedText: "",
+  topK: 10,
+  days: 7,
+  outputLanguage: "vi",
+};
+
 export function InputComposer({
-  activeTab,
-  onTabChange,
   hasByok,
-  devMode,
   isRunning,
   onOpenByok,
   onSubmit,
   onCancel,
   devOptions,
 }: InputComposerProps) {
-  const [pasteMode, setPasteMode] = useState<"text" | "articles">("text");
-  const [singleText, setSingleText] = useState("");
-  const [articles, setArticles] = useState<ArticleDraft[]>([
-    { key: "art-initial", title: "", publishedAt: "", content: "" },
-  ]);
-  const [files, setFiles] = useState<File[]>([]);
-  const [fileError, setFileError] = useState<string | null>(null);
-  const [urlsText, setUrlsText] = useState("");
-  const [crawlMode, setCrawlMode] = useState<CrawlMode>("fetch");
-
-  const [interestsText, setInterestsText] = useState("RAG, LLM evaluation");
-  const [excludedText, setExcludedText] = useState("");
-  const [topK, setTopK] = useState(10);
-  const [days, setDays] = useState(7);
-  const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("vi");
+  const [activeTab, setActiveTab] = useState<OriginType>("paste");
+  const [draft, setDraft] = useState(INITIAL_DRAFT);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const {
+    pasteMode, singleText, articles, files, fileError, urlsText, crawlMode,
+    interestsText, excludedText, topK, days, outputLanguage,
+  } = draft;
+
+  const patchDraft = (patch: Partial<ComposerDraft>) => {
+    setDraft((current) => ({ ...current, ...patch }));
+  };
 
   const effectiveCrawl: CrawlMode = hasByok ? crawlMode : "fetch";
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (isRunning) return;
     setValidationError(null);
 
     const source =
@@ -78,7 +97,7 @@ export function InputComposer({
       topK,
       days,
       outputLanguage,
-      devOptions: devMode ? (devOptions ?? INITIAL_DEV_OPTIONS) : undefined,
+      devOptions,
     });
 
     if ("error" in built) {
@@ -110,7 +129,7 @@ export function InputComposer({
           testId="dev-input-type-tabs"
           value={activeTab}
           onChange={(tab) => {
-            onTabChange(tab);
+            setActiveTab(tab);
             setValidationError(null);
           }}
           items={[
@@ -124,29 +143,29 @@ export function InputComposer({
       {activeTab === "paste" && (
         <PastePanel
           pasteMode={pasteMode}
-          onPasteModeChange={setPasteMode}
+          onPasteModeChange={(pasteMode) => patchDraft({ pasteMode })}
           singleText={singleText}
-          onSingleTextChange={setSingleText}
+          onSingleTextChange={(singleText) => patchDraft({ singleText })}
           articles={articles}
-          onArticlesChange={setArticles}
+          onArticlesChange={(articles) => patchDraft({ articles })}
         />
       )}
 
       {activeTab === "upload" && (
         <UploadPanel
           files={files}
-          onFilesChange={setFiles}
+          onFilesChange={(files) => patchDraft({ files })}
           fileError={fileError}
-          onFileErrorChange={setFileError}
+          onFileErrorChange={(fileError) => patchDraft({ fileError })}
         />
       )}
 
       {activeTab === "web" && (
         <WebPanel
           urlsText={urlsText}
-          onUrlsTextChange={setUrlsText}
+          onUrlsTextChange={(urlsText) => patchDraft({ urlsText })}
           crawlMode={effectiveCrawl}
-          onCrawlModeChange={setCrawlMode}
+          onCrawlModeChange={(crawlMode) => patchDraft({ crawlMode })}
           hasByok={hasByok}
           onOpenByok={onOpenByok}
         />
@@ -160,7 +179,7 @@ export function InputComposer({
             type="text"
             className="glass-input"
             value={interestsText}
-            onChange={(event) => setInterestsText(event.target.value)}
+            onChange={(event) => patchDraft({ interestsText: event.target.value })}
             placeholder="RAG, LLM evaluation, FastAPI"
           />
         </div>
@@ -172,7 +191,7 @@ export function InputComposer({
             type="text"
             className="glass-input"
             value={excludedText}
-            onChange={(event) => setExcludedText(event.target.value)}
+            onChange={(event) => patchDraft({ excludedText: event.target.value })}
             placeholder="crypto, quảng cáo"
           />
         </div>
@@ -186,7 +205,7 @@ export function InputComposer({
             max={20}
             className="glass-input"
             value={topK}
-            onChange={(event) => setTopK(Number(event.target.value))}
+            onChange={(event) => patchDraft({ topK: Number(event.target.value) })}
           />
         </div>
 
@@ -199,7 +218,7 @@ export function InputComposer({
             max={90}
             className="glass-input"
             value={days}
-            onChange={(event) => setDays(Number(event.target.value))}
+            onChange={(event) => patchDraft({ days: Number(event.target.value) })}
           />
         </div>
 
@@ -209,7 +228,7 @@ export function InputComposer({
             id="dev-lang-select"
             className="glass-select"
             value={outputLanguage}
-            onChange={(event) => setOutputLanguage(event.target.value as OutputLanguage)}
+            onChange={(event) => patchDraft({ outputLanguage: event.target.value as OutputLanguage })}
           >
             <option value="vi">vi (Tiếng Việt)</option>
             <option value="en">en (English)</option>
@@ -229,6 +248,18 @@ export function InputComposer({
             ? `Đang áp dụng ghi đè: backend=${devOptions.backend}, verify=${String(devOptions.verify)}, max_rounds=${devOptions.max_rounds}`
             : "Đang chạy với tùy chọn mặc định của máy chủ"}
         </span>
+
+        <button
+          type="button"
+          className="btn btn-sm"
+          data-testid="dev-reset-inputs-btn"
+          onClick={() => {
+            setDraft(INITIAL_DRAFT);
+            setValidationError(null);
+          }}
+        >
+          Đặt lại đầu vào
+        </button>
 
         {isRunning ? (
           <button

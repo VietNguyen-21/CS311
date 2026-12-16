@@ -521,3 +521,50 @@ it("keeps ADLC aggregates and individual durations, with version buttons as the 
   expect(screen.getByText("Avg Latency: 80 ms")).toBeTruthy();
   expect(screen.getByTestId("adlc-run-run_adlc_2").textContent).toContain("80 ms");
 });
+
+it("keeps the Studio draft across tabs and clears it on reset and exit (FE-32)", async () => {
+  mockApi(true);
+  render(<App />);
+  await openDev();
+  click("dev-tab-inputs");
+  const input = (label: string | RegExp) => screen.getByLabelText<HTMLInputElement>(label);
+  const fill = (label: string | RegExp, value: string) => fireEvent.change(input(label), { target: { value } });
+  const switchAway = () => {
+    click("dev-tab-overrides");
+    expect(screen.queryByRole("form", { name: "Đầu vào thử nghiệm nhà phát triển" })).toBeNull();
+    click("dev-tab-inputs");
+  };
+
+  fill("Nội dung văn bản nguồn", pasteText);
+  fill(/Chủ đề quan tâm/, "vector search");
+  click("paste-mode-articles");
+  fill(/Tiêu đề/, "Saved article");
+  fill("Nội dung *", pasteText);
+  click("dev-tab-upload");
+  fireEvent.change(screen.getByTestId("upload-file-input"), {
+    target: { files: [new NodeFile([pasteText], "saved.md")] },
+  });
+  switchAway();
+  expect(screen.getByRole("button", { name: "Xóa tệp saved.md" })).toBeTruthy();
+  expect(input(/Chủ đề quan tâm/).value).toBe("vector search");
+  click("dev-tab-paste");
+  expect(input(/Tiêu đề/).value).toBe("Saved article");
+  expect(input("Nội dung *").value).toBe(pasteText);
+  click("paste-mode-text");
+  expect(input("Nội dung văn bản nguồn").value).toBe(pasteText);
+
+  click("dev-reset-inputs-btn");
+  expect(input("Nội dung văn bản nguồn").value).toBe("");
+  expect(input(/Chủ đề quan tâm/).value).toBe("RAG, LLM evaluation");
+  click("paste-mode-articles");
+  expect(input(/Tiêu đề/).value).toBe("");
+  click("dev-tab-upload");
+  expect(screen.queryByRole("button", { name: "Xóa tệp saved.md" })).toBeNull();
+  click("dev-tab-paste");
+  click("paste-mode-text");
+  fill("Nội dung văn bản nguồn", pasteText);
+  click("dev-exit-btn");
+  await openDev();
+  click("dev-tab-inputs");
+  expect(input("Nội dung văn bản nguồn").value).toBe("");
+});

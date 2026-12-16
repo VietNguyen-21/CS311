@@ -1,6 +1,6 @@
 import { AlertCircle, Ban, Play } from "lucide-react";
 import { useState } from "react";
-import type { BriefResult, OriginType } from "../api/types.ts";
+import type { BriefResult } from "../api/types.ts";
 import { formatDurationMs, formatErrorMessage } from "../lib/messages.ts";
 import type { PipelineRunState } from "../lib/pipelineState.ts";
 import type { SessionRunRecord } from "../lib/presets.ts";
@@ -56,7 +56,6 @@ export function DevStudio({
   onNotify,
 }: DevStudioProps) {
   const [subTab, setSubTab] = useState<DevSubTab>("overrides");
-  const [composerTab, setComposerTab] = useState<OriginType>("paste");
   const [selectedAdlcIdx, setSelectedAdlcIdx] = useState(0);
 
   const isRunning = runState.phase === "running";
@@ -275,19 +274,16 @@ export function DevStudio({
       )}
 
       {/* Tab 2: Đầu vào thử nghiệm (Raw Paste / Upload / Web URL composer — Dev only) */}
-      {subTab === "inputs" && (
+      <div hidden={subTab !== "inputs"}>
         <InputComposer
-          activeTab={composerTab}
-          onTabChange={setComposerTab}
           hasByok={hasByok}
-          devMode
           isRunning={isRunning}
           onOpenByok={onOpenByok}
           onSubmit={onRunWithDevInputs}
           onCancel={onCancelRun}
           devOptions={devOptions}
         />
-      )}
+      </div>
 
       {/* Tab 3: Claim Annotations (/api/dev/annotations) */}
       {subTab === "annotations" && <DevAnnotationsPanel result={activeResult} />}
