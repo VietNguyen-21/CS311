@@ -214,7 +214,6 @@ it("implements roving tabIndex, focus movement, and wraparound across composer, 
         hasByok={false}
         devMode={false}
         isRunning={false}
-        hasResult={false}
         onOpenByok={noop}
         onSubmit={noop}
         onCancel={noop}

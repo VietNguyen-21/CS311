@@ -1,4 +1,4 @@
-import { Loader2, Play, Square } from "lucide-react";
+import { Play, Square } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { CrawlMode, OutputLanguage, OriginType } from "../api/types.ts";
@@ -21,7 +21,6 @@ interface InputComposerProps {
   hasByok: boolean;
   devMode: boolean;
   isRunning: boolean;
-  hasResult: boolean;
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onSubmit: (payload: SubmitBriefPayload) => void;
   onCancel: () => void;
@@ -247,11 +246,7 @@ export function InputComposer({
             className="btn btn-primary"
             data-testid="dev-submit-inputs-btn"
           >
-            {isRunning ? (
-              <Loader2 size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            ) : (
-              <Play size={15} aria-hidden="true" />
-            )}
+            <Play size={15} aria-hidden="true" />
             <span>Chạy thử nghiệm với đầu vào này</span>
           </button>
         )}
