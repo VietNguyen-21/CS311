@@ -114,6 +114,7 @@ export function InputComposer({
   return (
     <form
       onSubmit={handleSubmit}
+      noValidate
       className="glass-surface dev-panel"
       data-testid="dev-inputs-composer"
       aria-label="Đầu vào thử nghiệm nhà phát triển"

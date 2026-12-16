@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { expandStepper, gotoWorkbench, mockHealth, mockResult, openByok, usePageChecks } from "./workbench.ts";
+import { expandStepper, gotoWorkbench, mockHealth, mockResult, openByok, railClick, usePageChecks } from "./workbench.ts";
 
 usePageChecks(test);
 
@@ -21,6 +21,26 @@ test("keeps the BYOK draft and restores visible focus after resizing (FE-44)", a
   await expect(key).toHaveValue("fixture-key-for-viewport-test");
   await page.getByTestId("byok-close-btn").click();
   await expect(fallback).toBeFocused();
+});
+
+test("out-of-range Studio inputs clear the previous reader without posting (FE-39)", async ({ page }) => {
+  await mockHealth(page, true);
+  await mockResult(page);
+  let posts = 0;
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/briefs/stream")) posts += 1;
+  });
+  await page.goto("/");
+  await railClick(page, "dev-studio-btn");
+  await page.getByTestId("dev-quick-run-btn").click();
+  await expect(page.getByTestId("export-download-json")).toBeEnabled();
+  await page.getByTestId("dev-tab-inputs").click();
+  await page.locator("#dev-topk-input").fill("21");
+  await page.getByTestId("dev-submit-inputs-btn").click();
+  await expect(page.getByTestId("dev-error-banner")).toContainText("invalid_request");
+  await expect(page.getByTestId("split-workbench")).toHaveCount(0);
+  await expect(page.getByTestId("export-download-json")).toHaveCount(0);
+  expect(posts).toBe(1);
 });
 
 for (const theme of ["light", "dark"] as const) {
