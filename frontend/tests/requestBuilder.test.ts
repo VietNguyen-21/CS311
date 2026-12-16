@@ -69,3 +69,22 @@ it.each([
   });
   expect(built).toEqual({ error: `${name} phải là số nguyên từ ${range}.` });
 });
+
+it.each([["Asia/Saigon", -420], ["UTC", 0]] as const)(
+  "sends the entered as_of clock time as UTC in %s (FE-31)",
+  (zone, offset) => {
+    const previous = process.env.TZ;
+    process.env.TZ = zone;
+    try {
+      const as_of = "2026-12-10T10:00";
+      expect(new Date(as_of).getTimezoneOffset()).toBe(offset);
+      expect(buildBriefRequest({
+        ...draft,
+        devOptions: { ...INITIAL_DEV_OPTIONS, enabled: true, as_of },
+      })).toMatchObject({ request: { options: { as_of: "2026-12-10T10:00:00.000Z" } } });
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  },
+);

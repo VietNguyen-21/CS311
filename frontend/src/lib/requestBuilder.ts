@@ -125,8 +125,8 @@ export function parseCommaList(raw: string): string[] {
   return [...new Set(raw.split(/[,;\n]/).map((item) => item.trim()).filter(Boolean))];
 }
 
-function toUtcIso(localDateTime: string): string | null {
-  const parsed = new Date(localDateTime.trim());
+function toUtcIso(dateTime: string): string | null {
+  const parsed = new Date(dateTime.trim());
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
@@ -257,7 +257,7 @@ export function buildBriefRequest(draft: BriefDraft): SubmitBriefPayload | Valid
     }
     const { enabled: _enabled, as_of, ...overrides } = devOptions;
     Object.assign(options, overrides);
-    const asOfIso = toUtcIso(as_of);
+    const asOfIso = as_of ? toUtcIso(`${as_of.trim()}Z`) : null;
     if (asOfIso) options.as_of = asOfIso;
   }
 
