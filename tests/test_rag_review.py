@@ -3,6 +3,7 @@
 import json
 import logging
 import unicodedata
+from collections import UserDict
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -10,7 +11,7 @@ import pytest
 
 from veribrief import Article, Credentials, Profile, RunOptions, run_rag
 from veribrief.rag.pipeline import Pipeline
-from veribrief.rag.providers import ProviderSession
+from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.rag.retrieval import CorpusIndex, expanded_interests, expanded_query
 from veribrief.storage import MemoryRepository
 
@@ -43,10 +44,10 @@ def llm_response(request, *, draft=LEAD, usage=None):
     schema = json.loads(body["messages"][1]["content"])["output_schema"]["title"]
     output = {"summary": draft} if schema == "DraftOutput" else {"claims": [LEAD]}
     return httpx.Response(200, json={
-        "model": request.headers["Authorization"],
+        "model": "provider-reported-model",
         "choices": [{"message": {"content": json.dumps(output)}, "finish_reason": "stop"}],
         "usage": usage if usage is not None else {
-            "prompt_tokens": 4, "completion_tokens": 2, "provider_note": request.headers["Authorization"],
+            "prompt_tokens": 4, "completion_tokens": 2, "provider_note": CREDS.jev_base_url,
         },
     })
 
@@ -81,7 +82,7 @@ def test_jev_telemetry_validates_usage_and_ignores_provider_metadata(malformed):
         question = json.loads(request.content)["questions"]["decision"]
         answer = {"score": 3} if question["type"] == "score" else {"choice": "supported", "confidence": 1}
         return httpx.Response(200, json={
-            "model": request.headers["Authorization"],
+            "model": "provider-reported-jev-model",
             "answers": {"decision": answer},
             "usage": {"input_tokens": "4" if malformed else 4, "output_tokens": 2, "note": CREDS.jev_base_url},
         })
@@ -145,6 +146,96 @@ def test_http_logs_strip_private_request_url(caplog):
     assert "private-llm-path" not in caplog.text
     assert "password" not in caplog.text
     assert "token=hidden" not in caplog.text
+
+
+def test_http_logs_strip_apostrophe_paths_from_url_args_and_formatted_messages(caplog):
+    credentials = CREDS.model_copy(update={"llm_base_url": "https://provider.example/client'private-segment"})
+
+    def handler(request):
+        transport_logger = logging.getLogger("httpcore.connection")
+        transport_logger.debug("Transport URL %s", str(request.url))
+        transport_logger.debug("Named transport URL %(url)s", UserDict(url=request.url))
+        transport_logger.debug(f"Formatted transport URL {request.url}")
+        return llm_response(request)
+
+    session = ProviderSession(credentials, httpx.MockTransport(handler))
+    try:
+        with caplog.at_level(logging.INFO, logger="httpx"), caplog.at_level(logging.DEBUG, logger="httpcore.connection"):
+            run = Pipeline([article("solar")], PROFILE, LIVE, credentials, session).execute()
+    finally:
+        session.close()
+
+    assert run.status == "completed"
+    messages = [(record.name, record.getMessage()) for record in caplog.records]
+    assert any(name == "httpx" and "https://provider.example" in message for name, message in messages)
+    assert ("httpcore.connection", "Transport URL https://provider.example") in messages
+    assert ("httpcore.connection", "Named transport URL https://provider.example") in messages
+    assert ("httpcore.connection", "Formatted transport URL https://provider.example") in messages
+    assert "private-segment" not in caplog.text
+    assert "/chat/completions" not in caplog.text
+    assert all("private-segment" not in repr(record.args) for record in caplog.records)
+
+
+@pytest.mark.parametrize("field", ["ranking_reason", "claims[].reason"])
+def test_llm_decision_reasons_cannot_echo_the_authorization_key(field):
+    def handler(request):
+        data = json.loads(json.loads(request.content)["messages"][1]["content"])
+        schema = data["output_schema"]["title"]
+        reason = request.headers["Authorization"]
+        if schema == "RankedOutput":
+            output = {"scores": [{
+                "article_id": "solar", "score": 1, "reason": reason if field == "ranking_reason" else "Solar fit",
+            }]}
+        elif schema == "VerificationOutput":
+            output = {"decisions": [{
+                "claim_id": data["data"]["claims"][0]["id"],
+                "verdict": "supported",
+                "confidence": 1,
+                "reason": reason if field == "claims[].reason" else "Source match",
+                "evidence": [{"article_id": "solar", "sentence_id": 0}],
+            }]}
+        else:
+            return llm_response(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
+
+    options = LIVE.model_copy(update={"backend": "llm"})
+    session = ProviderSession(CREDS, httpx.MockTransport(handler))
+    try:
+        pipeline = Pipeline([article("solar")], PROFILE, options, CREDS, session)
+        events = list(pipeline.stream())
+    finally:
+        session.close()
+
+    stored = pipeline.store.get_run(pipeline.run.run_id)
+    assert stored is not None
+    assert_no_echo(pipeline.run.model_dump_json() + json.dumps(events) + stored.model_dump_json())
+    assert pipeline.run.status == stored.status == events[-1]["status"] == "failed"
+    assert events[-2]["stage"] == ("rank" if field == "ranking_reason" else "verifier")
+    assert events[-2]["code"] == "provider_error"
+    assert events[-2]["message"] == pipeline.run.error == stored.error == "API response contained confidential data"
+
+
+@pytest.mark.parametrize("echo", ["offline-jev-token", CREDS.llm_base_url, "/private-llm-path"])
+def test_jev_rejects_confidential_text_before_trying_to_parse_response(echo):
+    session = ProviderSession(CREDS, httpx.MockTransport(lambda _: httpx.Response(200, text=f"Invalid JSON {echo}")))
+    try:
+        with pytest.raises(ProviderError, match="^API response contained confidential data$"):
+            session.jev("probe", {}, {})
+    finally:
+        session.close()
+
+
+@pytest.mark.parametrize("path", ["/", "/v1"])
+def test_common_llm_endpoint_paths_do_not_reject_harmless_provider_text(path):
+    credentials = CREDS.model_copy(update={"llm_base_url": f"https://provider.example{path}"})
+    answer = {"score": 3, "note": "Examples use / and /v1 for common API paths."}
+    session = ProviderSession(
+        credentials, httpx.MockTransport(lambda _: httpx.Response(200, json={"answers": {"decision": answer}})),
+    )
+    try:
+        assert session.jev("probe", {}, {}) == answer
+    finally:
+        session.close()
 
 
 def test_failed_run_rag_does_not_return_writer_draft():
@@ -280,6 +371,50 @@ def test_description_hits_cannot_starve_keyword_candidates():
     assert item.article_ids == ["cars"]
     assert item.match_tier == "in_profile"
     assert run.metrics["candidates"] == options.candidate_k
+
+
+@pytest.mark.parametrize(("candidate_k", "top_k", "group_count", "copies"), [(2, 2, 1, 2), (50, 20, 17, 3)])
+def test_keyword_candidates_refill_shortlist_after_deduplication(candidate_k, top_k, group_count, copies, monkeypatch):
+    solar_reports = [
+        article(
+            f"solar-{group:02}-{copy}", f"Solar {group} solar report",
+            f"Solar project{group} released data{group} about system{group} for town{group} after solar change{group}.",
+        )
+        for group in range(group_count)
+        for copy in range(copies)
+    ]
+    remaining = article("remaining-solar", "Energy forecast", "Analysts say solar generation will rise this year.")
+    unrelated = article("cooking", "Cooking news", "Chefs are testing a new family recipe for the autumn festival.")
+    corpus = [*solar_reports, remaining, unrelated]
+    shortlist = CorpusIndex(corpus).search(PROFILE.query, candidate_k)
+    assert len(shortlist) == candidate_k
+    assert all(row["article_id"].startswith("solar-") for row in shortlist)
+    options = OPTIONS.model_copy(update={"top_k": top_k, "candidate_k": candidate_k})
+    pipeline = Pipeline(corpus, PROFILE, options, Credentials())
+    original_rank = pipeline.engine.rank
+    original_compare = pipeline.engine.same_event
+    rank_sizes = []
+    comparisons = []
+
+    def rank(profile, articles, scores):
+        rank_sizes.append(len(articles))
+        return original_rank(profile, articles, scores)
+
+    def compare(first, second):
+        comparisons.append((first.id, second.id))
+        return original_compare(first, second)
+
+    monkeypatch.setattr(pipeline.engine, "rank", rank)
+    monkeypatch.setattr(pipeline.engine, "same_event", compare)
+    run = pipeline.execute()
+
+    assert run.status == "completed"
+    assert len([item for item in run.items if item.match_tier == "in_profile"]) == group_count + 1
+    assert run.items[group_count].article_ids == [remaining.id]
+    assert run.items[group_count].matched_keywords == ["solar"]
+    assert [item.article_ids for item in run.items[group_count + 1:]] == ([[unrelated.id]] if top_k > 2 else [])
+    assert len(rank_sizes) == 1 and rank_sizes[0] <= candidate_k
+    assert len(comparisons) <= 80
 
 
 @pytest.mark.parametrize("decompose_exclusion", [False, True])

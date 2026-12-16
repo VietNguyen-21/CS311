@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Mapping
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
@@ -16,14 +17,14 @@ from veribrief.core.config import Credentials
 from veribrief.core.models import Usage
 
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
-_REQUEST_URL = re.compile(r"""https?://[^\s"'<>]+""", re.IGNORECASE)
+_REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 
 
 class _RequestURLFilter(logging.Filter):
     @staticmethod
-    def _origin(match: re.Match[str]) -> str:
+    def _origin(value: str) -> str:
         try:
-            url = urlsplit(match[0])
+            url = urlsplit(value)
             host = url.hostname
         except ValueError:
             host = None
@@ -33,9 +34,18 @@ class _RequestURLFilter(logging.Filter):
             host = f"[{host}]"
         return f"{url.scheme}://{host}"
 
+    def _sanitize_arg(self, value: Any) -> Any:
+        if isinstance(value, httpx.URL) or (isinstance(value, str) and _REQUEST_URL.match(value)):
+            return self._origin(str(value))
+        return value
+
     def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, Mapping):
+            record.args = {key: self._sanitize_arg(value) for key, value in record.args.items()}
+        elif record.args:
+            record.args = tuple(self._sanitize_arg(value) for value in record.args)
         message = record.getMessage()
-        redacted = _REQUEST_URL.sub(self._origin, message)
+        redacted = _REQUEST_URL.sub(lambda match: self._origin(match[0]), message)
         if redacted != message:
             record.msg, record.args = redacted, ()
         return True
@@ -76,6 +86,15 @@ class ProviderSession:
     def close(self):
         self.client.close()
 
+    def _reject_secret_echo(self, text: str) -> None:
+        c = self.credentials
+        path = urlsplit(c.llm_base_url).path
+        secrets = (c.llm_api_key.get_secret_value(), c.jev_api_key.get_secret_value(), c.llm_base_url)
+        if path not in {"", "/", "/v1"}:
+            secrets += (path,)
+        if any(secret and secret in text for secret in secrets):
+            raise ProviderError("API response contained confidential data")
+
     def _post(self, url: str, key: str, payload: dict) -> dict:
         if self.calls >= self.credentials.max_calls:
             raise ProviderError("API call limit reached; reduce top-k or raise the configured budget")
@@ -90,6 +109,7 @@ class ProviderSession:
                     raise ProviderError("API connection failed or timed out; check the endpoint") from None
                 time.sleep(0.3 * 2**attempt)
                 continue
+            self._reject_secret_echo(response.text)
             if response.status_code in {429, 500, 502, 503, 504, 529} and attempt < 2:
                 time.sleep(0.3 * 2**attempt)
                 continue

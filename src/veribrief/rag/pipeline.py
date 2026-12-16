@@ -9,6 +9,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import closing
 from datetime import timedelta
 from importlib.metadata import version
+from itertools import chain
 from typing import Any, TypedDict
 
 from langgraph.config import get_stream_writer
@@ -159,6 +160,7 @@ class Pipeline:
         self.by_id: dict[str, Article] = {}
         self.groups: dict[str, list[str]] = {}
         self.candidates: list[dict] = []
+        self.remaining_keyword_candidates: list[dict] = []
         self.keywords_by_id: dict[str, list[str]] = {}
         self.index: CorpusIndex | None = None
         self.rounds = 0
@@ -463,6 +465,9 @@ class Pipeline:
         ranked = self.index.search(expanded_query(self.run.profile), len(self.current))
         ranked.sort(key=lambda row: not self.keywords_by_id[row["article_id"]])
         self.candidates = ranked[: self.options.candidate_k]
+        self.remaining_keyword_candidates = [
+            row for row in ranked[self.options.candidate_k:] if self.keywords_by_id[row["article_id"]]
+        ]
         self.run.metrics.update(
             {
                 "candidates": len(self.candidates),
@@ -472,42 +477,52 @@ class Pipeline:
         return {"message": f"Hybrid retrieval returned {len(self.candidates)} candidate articles"}
 
     def deduplicate(self, state):
-        groups: list[list[str]] = []
+        if not self.options.deduplicate:
+            self.groups = {row["article_id"]: [row["article_id"]] for row in self.candidates}
+            self.run.metrics["duplicate_count"] = 0
+            return {"message": f"{len(self.groups)} event groups; 0 duplicate reports grouped"}
+
+        assert self.index is not None
+        groups: dict[str, list[str]] = {}
+        representatives = []
+        vectors = {}
         checks = 0
         limit = 80
-        if not self.options.deduplicate:
-            groups = [[r["article_id"]] for r in self.candidates]
-        else:
+        keyword_groups = 0
+        target = min(self.options.top_k, self.options.candidate_k)
+        candidates = chain(self.candidates, self.remaining_keyword_candidates)
+        for index, row in enumerate(candidates):
+            if index >= len(self.candidates) and keyword_groups >= target:
+                break
+            aid = row["article_id"]
+            vectors[aid] = vector = self.index.article_vector(aid)
             # Complete-link grouping: every member must match, preventing A-B-C chain collapse.
-            assert self.index is not None
-            vectors = {r["article_id"]: self.index.article_vector(r["article_id"]) for r in self.candidates}
-            for row in self.candidates:
-                aid = row["article_id"]
-                placed = False
-                for group in groups:
+            match = None
+            for group in groups.values():
+                if checks >= limit:
+                    break
+                if any(float(vector @ vectors[mid]) < 0.65 for mid in group):
+                    continue
+                for mid in group:
                     if checks >= limit:
                         break
-                    if any(float(vectors[aid] @ vectors[mid]) < 0.65 for mid in group):
-                        continue
-                    matches = True
-                    for mid in group:
-                        checks += 1
-                        if not self.engine.same_event(self.by_id[aid], self.by_id[mid]):
-                            matches = False
-                            break
-                    if matches:
-                        group.append(aid)
-                        placed = True
+                    checks += 1
+                    if not self.engine.same_event(self.by_id[aid], self.by_id[mid]):
                         break
-                if not placed:
-                    groups.append([aid])
-            if checks >= limit:
-                self.run.warnings.append(
-                    "Dedup pair budget reached; remaining articles kept separate conservatively."
-                )
-        self.groups = {group[0]: group for group in groups}
-        self.candidates = [row for row in self.candidates if row["article_id"] in self.groups]
-        self.run.metrics["duplicate_count"] = sum(len(group) - 1 for group in groups)
+                else:
+                    match = group
+                    break
+            if match is None:
+                groups[aid] = [aid]
+                representatives.append(row)
+                keyword_groups += bool(self.keywords_by_id[aid])
+            else:
+                match.append(aid)
+        if checks >= limit:
+            self.run.warnings.append("Dedup pair budget reached; remaining articles kept separate conservatively.")
+        self.groups = groups
+        self.candidates = representatives
+        self.run.metrics["duplicate_count"] = sum(len(group) - 1 for group in groups.values())
         return {
             "message": f"{len(groups)} event groups; {self.run.metrics['duplicate_count']} duplicate reports grouped"
         }

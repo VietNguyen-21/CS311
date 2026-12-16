@@ -328,7 +328,7 @@ def test_decision_backends_contracts(corpus, profile, monkeypatch):
         return httpx.Response(
             200,
             json={
-                "model": "jev-test",
+                "model": "jev-provider-model",
                 "answers": {"decision": out},
                 "usage": {"input_tokens": 40, "output_tokens": 2},
             },
@@ -373,7 +373,7 @@ def test_decision_backends_contracts(corpus, profile, monkeypatch):
 def test_provider_secrets_and_validation_contracts():
     secret = "topsecret"
     cfg = Credentials(llm_api_key=secret)
-    session = ProviderSession(cfg, httpx.MockTransport(lambda r: httpx.Response(401, text=secret)))
+    session = ProviderSession(cfg, httpx.MockTransport(lambda r: httpx.Response(401, text="Unauthorized")))
     with pytest.raises(ProviderError, match="HTTP 401") as err:
         session.structured("probe", "test", {}, Probe)
     assert secret not in str(err.value)
