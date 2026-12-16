@@ -1,4 +1,5 @@
 import type { BriefResult, SourceKind } from "../api/types.ts";
+import type { PipelineRunState } from "./pipelineState.ts";
 
 export interface InterestPreset {
   label: string;
@@ -48,7 +49,7 @@ export interface SessionRunRecord {
   supportedCount: number;
   contradictedCount: number;
   durationMs: number;
-  result: BriefResult;
+  state: PipelineRunState;
 }
 
 export interface AdlcSeriesPoint {

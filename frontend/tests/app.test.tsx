@@ -470,3 +470,26 @@ it("gates a previous Dev trace and annotations when starting another run (FE-22)
   expect(screen.queryByTestId("dev-ann-claim-select")).toBeNull();
   expect(fetchMock.mock.calls.filter(([url]) => url.startsWith("/api/dev/annotations?"))).toHaveLength(1);
 });
+
+it.each([false, true])("restores the terminal steps and warnings (editor ran: %s) (FE-25)", async (editorRan) => {
+  const body = editorRan ? successfulSse() : successfulSse().split("\n\n")
+    .filter((frame) => !frame.includes('"node":"editor"') && !frame.includes('"node":"verifier","round":1'))
+    .join("\n\n");
+  mockApi(false, () => new Response(body));
+  render(<App />);
+  await submit();
+  const editor = screen.getByTestId("step-editor");
+  expect(editor.dataset.status).toBe(editorRan ? "ok" : "skipped");
+  if (editorRan) expect(editor.textContent).toContain("vòng 1 · 33 ms");
+  expect(screen.getByTestId("step-verifier").textContent).toContain(editorRan ? "vòng 2 · 41 ms" : "vòng 1 · 33 ms");
+  const status = screen.getByTestId("stepper-status-text").textContent;
+  const warnings = screen.getByTestId("stepper-warnings").textContent;
+  click("rail-nav-profile");
+  click("profile-tab-history");
+  click(`history-restore-${makeResult().run_id}`);
+  click("stepper-toggle-btn");
+  expect(screen.getByTestId("stepper-status-text").textContent).toBe(status);
+  expect(screen.getByTestId("stepper-warnings").textContent).toBe(warnings);
+  expect(screen.getByTestId("step-editor").textContent).toBe(editor.textContent);
+  expect(screen.getByTestId("step-editor").dataset.status).toBe(editor.dataset.status);
+});

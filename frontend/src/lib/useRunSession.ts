@@ -43,18 +43,7 @@ export function useRunSession(
   const restoreRun = (record: SessionRunRecord) => {
     if (record.source !== source || !sessionHistory.includes(record)) return;
     detachRun();
-    const initialState = createInitialRunState();
-    setRunState({
-      ...initialState,
-      phase: "completed",
-      runId: record.runId,
-      runMode: record.runMode,
-      backend: record.result.backend,
-      verificationBackend: record.result.verification_backend,
-      result: record.result,
-      totalDurationMs: record.durationMs,
-      steps: initialState.steps.map((step) => ({ ...step, status: "ok" })),
-    });
+    setRunState(record.state);
     notify(`Đã mở lại bản tin “${record.profileName}” (${record.runId}).`);
   };
 
@@ -114,7 +103,7 @@ export function useRunSession(
           supportedCount: supported,
           contradictedCount: contradicted,
           durationMs,
-          result,
+          state: latestState,
         };
         setSessionHistory((prev) => [record, ...prev]);
         setRunState(latestState);

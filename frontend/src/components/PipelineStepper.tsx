@@ -140,7 +140,7 @@ export function PipelineStepper({
 
             const statusDetail =
               step.status === "ok"
-                ? duration || "xong"
+                ? [roundLabel, duration].filter(Boolean).join(" · ") || "xong"
                 : step.status === "running"
                   ? roundLabel || "đang chạy"
                   : step.status === "skipped"
