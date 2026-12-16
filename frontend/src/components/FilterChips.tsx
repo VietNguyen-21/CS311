@@ -34,15 +34,24 @@ export function FilterChips({
     const chips = Array.from(flow.children);
     const measure = () => {
       if (disposed) return;
-      // The same wrapped flow supplies both heights, so the first row never reflows on toggle.
+      // Measure untransformed layout offsets so a hidden chip's translateY never pins it to row 2.
       const bounds = flow.getBoundingClientRect();
+      const firstChip = chips[0];
+      const useLayoutOffsets =
+        firstChip instanceof HTMLElement && firstChip.offsetHeight > 0;
+      const firstTop = useLayoutOffsets ? firstChip.offsetTop : bounds.top;
       let firstRowCount = 0;
       let firstRowHeight = 0;
       for (const chip of chips) {
         const row = chip.getBoundingClientRect();
-        if (row.top - bounds.top > 0.5) break;
+        const topDelta =
+          useLayoutOffsets && chip instanceof HTMLElement
+            ? chip.offsetTop - firstTop
+            : row.top - firstTop;
+        if (topDelta > (useLayoutOffsets ? 1 : 0.5)) break;
         firstRowCount += 1;
-        firstRowHeight = Math.max(firstRowHeight, row.bottom - bounds.top);
+        const chipHeight = useLayoutOffsets ? row.height : row.bottom - bounds.top;
+        firstRowHeight = Math.max(firstRowHeight, chipHeight);
       }
       const fullHeight = bounds.height;
       setLayout((previous) =>

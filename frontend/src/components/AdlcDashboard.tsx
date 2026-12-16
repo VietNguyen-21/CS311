@@ -17,7 +17,7 @@ export function AdlcDashboard({
   return (
     <div
       data-testid="dev-adlc-panel"
-      style={{ display: "flex", flexDirection: "column", gap: "20px" }}
+      style={{ display: "flex", flexDirection: "column", gap: "20px", minWidth: 0, maxWidth: "100%" }}
     >
       {adlcData.series.length === 0 ? (
         <div className="glass-surface dev-panel" data-testid="dev-adlc-empty">
@@ -47,7 +47,9 @@ export function AdlcDashboard({
                       aria-pressed={idx === safeAdlcIdx}
                       onClick={() => setSelectedAdlcIdx(idx)}
                     >
-                      {point.version}
+                      <span className="wrap-anywhere" style={{ minWidth: 0, maxWidth: "100%" }}>
+                        {point.version}
+                      </span>
                     </button>
                   ))}
                 </div>

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
 import { encodeFrames, makeResult, pasteText, runningSse, sseForResult } from "../fixtures.ts";
 import {
-  capture, expectMobileTargets, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult,
+  capture, citation, expectMobileTargets, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult,
   expectContrast, openByok, openMobileRail, railClick, usePageChecks,
 } from "./workbench.ts";
 
@@ -717,6 +717,237 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByTestId("dev-studio-btn").click();
       await expect(rail).toHaveCSS("width", "256px");
       await expect(page.getByTestId("dev-studio-workspace")).toBeVisible();
+    });
+
+    test("recomputes chip overflow when available width grows in normal and reduced motion (FE-43)", async ({ page }) => {
+      await mockHealth(page);
+      const isMobile = page.viewportSize()!.width === 390;
+
+      for (const motionMode of ["no-preference", "reduce"] as const) {
+        await page.emulateMedia({ reducedMotion: motionMode });
+        if (isMobile) {
+          await page.setViewportSize({ width: 390, height: 844 });
+        }
+        await gotoWorkbench(page, theme);
+        await page.evaluate(() => document.fonts.ready);
+
+        const chips = page.getByTestId("filter-chips-box");
+        const toggle = page.getByTestId("toggle-filter-chips-btn");
+
+        if (!isMobile) {
+          // 1440px expanded rail: 7 default chips overflow onto 2 rows (+1)
+          await expect(toggle).toHaveText("+1");
+          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(1);
+
+          // Collapsing rail widens available space so all 7 chips fit on layout row 1
+          await page.getByTestId("rail-collapse-btn").click();
+          await expect(page.getByTestId("left-rail")).toHaveCSS("width", "72px");
+          await expect(toggle).toHaveCount(0);
+          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(0);
+          await expect.poll(() => chips.evaluate((box) => {
+            const bounds = box.getBoundingClientRect();
+            const list = [...box.querySelectorAll<HTMLElement>(".topic-chip")];
+            return list.length === 7 && list.every((chip) => {
+              const rect = chip.getBoundingClientRect();
+              const style = getComputedStyle(chip);
+              return Number(style.opacity) === 1
+                && rect.bottom <= bounds.bottom + 0.5
+                && rect.right <= bounds.right + 0.5;
+            });
+          })).toBe(true);
+
+          // Expanding rail back shrinks available width and restores +1 overflow accurately
+          await page.getByTestId("rail-brand-trigger").click();
+          await expect(page.getByTestId("left-rail")).toHaveCSS("width", "256px");
+          await expect(toggle).toHaveText("+1");
+          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(1);
+        } else {
+          // 390px: remove one visible chip leaving 6, then widen to 1440px where all 6 fit on one row
+          await expect(toggle).toBeVisible();
+          await chips.locator(".topic-chip:not([inert]) .topic-chip-remove").first().click();
+          await expect(chips.locator(".topic-chip")).toHaveCount(6);
+          await expect(toggle).toBeVisible();
+
+          await page.setViewportSize({ width: 1440, height: 900 });
+          await expect(toggle).toHaveCount(0);
+          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(0);
+          await expect.poll(() => chips.evaluate((box) => {
+            const bounds = box.getBoundingClientRect();
+            const list = [...box.querySelectorAll<HTMLElement>(".topic-chip")];
+            return list.length === 6 && list.every((chip) => {
+              const rect = chip.getBoundingClientRect();
+              const style = getComputedStyle(chip);
+              return Number(style.opacity) === 1
+                && rect.bottom <= bounds.bottom + 0.5
+                && rect.right <= bounds.right + 0.5;
+            });
+          })).toBe(true);
+        }
+      }
+
+      if (isMobile) {
+        await page.setViewportSize({ width: 390, height: 844 });
+      }
+    });
+
+    test("bounds 100-char BYOK model identifiers inside ADLC cards and buttons at 390px (FE-45)", async ({ page }) => {
+      test.skip(page.viewportSize()!.width !== 390, "Mobile 390px ADLC bounds check");
+      await mockHealth(page, true);
+      await mockResult(page);
+      await gotoWorkbench(page, theme);
+
+      const longModelId = "a".repeat(100);
+      await openByok(page);
+      await page.getByTestId("byok-model-input").fill(longModelId);
+      await page.getByTestId("byok-api-key-input").fill("fixture-key-for-adlc-layout");
+      await page.getByTestId("byok-save-btn").click();
+
+      await railClick(page, "dev-studio-btn");
+      await page.getByTestId("dev-quick-run-btn").click();
+      await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      await page.getByTestId("dev-tab-adlc").click();
+
+      const panel = page.getByTestId("dev-adlc-panel");
+      await expect(panel).toContainText(longModelId);
+
+      const geometry = await panel.evaluate((root) => {
+        const docWidth = document.documentElement.scrollWidth;
+        const cards = [...root.querySelectorAll<HTMLElement>(".dev-panel")];
+        const cardReports = cards.map((card) => {
+          const cardRect = card.getBoundingClientRect();
+          const overflowing = [...card.querySelectorAll<HTMLElement>("*")].filter((child) => {
+            if (child.closest("svg")) return false;
+            const rect = child.getBoundingClientRect();
+            return rect.width > 0 && (rect.right > cardRect.right + 0.5 || rect.left < cardRect.left - 0.5);
+          }).map((el) => ({
+            tag: el.tagName,
+            cls: el.className,
+            right: el.getBoundingClientRect().right,
+            cardRight: cardRect.right,
+          }));
+          return {
+            clientWidth: card.clientWidth,
+            scrollWidth: card.scrollWidth,
+            overflowing,
+          };
+        });
+        const versionButtons = [...root.querySelectorAll<HTMLButtonElement>(".version-pills button")].map((btn) => {
+          const cardRect = btn.closest<HTMLElement>(".dev-panel")!.getBoundingClientRect();
+          const btnRect = btn.getBoundingClientRect();
+          return {
+            text: btn.textContent?.trim() ?? "",
+            insideCard: btnRect.left >= cardRect.left - 0.5 && btnRect.right <= cardRect.right + 0.5,
+            width: btnRect.width,
+            height: btnRect.height,
+          };
+        });
+        return { docWidth, cardReports, versionButtons };
+      });
+
+      expect(geometry.docWidth).toBe(390);
+      expect(geometry.versionButtons).toHaveLength(1);
+      expect(geometry.versionButtons[0].text).toContain(longModelId);
+      expect(geometry.versionButtons[0].insideCard).toBe(true);
+      expect(geometry.versionButtons[0].height).toBeGreaterThanOrEqual(43.99);
+      for (const card of geometry.cardReports) {
+        expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth + 1);
+        expect(card.overflowing).toEqual([]);
+      }
+      await capture(page, "dev-adlc-long-model");
+    });
+
+    test("uses opacity/scale citation ring at 360-480ms calm curve and avoids box-shadow animations (FE-46)", async ({ page }) => {
+      await mockHealth(page);
+      const result = makeResult();
+      await mockResult(page, sseForResult(result));
+      await gotoWorkbench(page, theme);
+
+      // 1. Theme change must not animate box-shadow on .glass-surface or background on scenic sun
+      const surfaceProps = await page.evaluate(() => {
+        const surface = document.querySelector<HTMLElement>(".glass-surface")!;
+        return getComputedStyle(surface).transitionProperty.split(",").map((s) => s.trim());
+      });
+      expect(surfaceProps).not.toContain("box-shadow");
+
+      await railClick(page, "theme-switch-btn");
+      const themeAnims = await page.evaluate(() => {
+        const metaKeys = new Set(["offset", "computedOffset", "easing", "composite"]);
+        return document.getAnimations().map((anim) => {
+          const effect = anim.effect as KeyframeEffect | null;
+          const keyframes = effect?.getKeyframes?.() ?? [];
+          const props = [...new Set(keyframes.flatMap((kf) =>
+            Object.keys(kf).filter((key) => !metaKeys.has(key)),
+          ))];
+          return {
+            transitionProperty: "transitionProperty" in anim ? (anim as CSSTransition).transitionProperty : null,
+            animationName: "animationName" in anim ? (anim as CSSAnimation).animationName : null,
+            props,
+          };
+        });
+      });
+      expect(themeAnims.filter((a) => a.transitionProperty === "box-shadow" || a.props.includes("boxShadow"))).toEqual([]);
+      expect(themeAnims.filter((a) => a.animationName === "sunArcSet" && a.props.some((p) => p.startsWith("background")))).toEqual([]);
+
+      // Close mobile drawer if open before running brief
+      if (page.viewportSize()!.width === 390) {
+        await page.getByTestId("mobile-backdrop").click({ position: { x: 365, y: 25 } });
+      }
+
+      // 2. Citation click produces an opacity/scale ring animation at 360-480ms on cubic-bezier(0.22, 1, 0.36, 1) with no box-shadow
+      await page.getByTestId("synthesize-btn").click();
+      await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      const targetEvidence = result.items[0].claims[0].evidence[0];
+      await citation(page, result.items[0].claims[0].id, targetEvidence).click();
+
+      const citeAnims = await page.evaluate(() => {
+        const metaKeys = new Set(["offset", "computedOffset", "easing", "composite"]);
+        return document.getAnimations()
+          .filter((anim) => {
+            const effect = anim.effect as KeyframeEffect | null;
+            const target = effect?.target;
+            return target instanceof Element && target.matches(".sentence-row.cite-pulse");
+          })
+          .map((anim) => {
+            const effect = anim.effect as KeyframeEffect;
+            const timing = effect.getComputedTiming();
+            const keyframes = effect.getKeyframes();
+            const props = [...new Set(keyframes.flatMap((kf) =>
+              Object.keys(kf).filter((key) => !metaKeys.has(key)),
+            ))];
+            const easings = [...new Set(keyframes.map((kf) => kf.easing).filter(Boolean))];
+            const transforms = keyframes.map((kf) => String(kf.transform ?? "")).filter(Boolean);
+            return {
+              pseudoElement: effect.pseudoElement,
+              duration: Number(timing.duration),
+              props,
+              easings,
+              transforms,
+            };
+          });
+      });
+
+      const ringAnim = citeAnims.find((a) => a.props.includes("opacity") || a.props.includes("transform") || a.props.includes("boxShadow"));
+      expect(ringAnim, "citation ring animation must run").toBeTruthy();
+      expect(ringAnim!.pseudoElement).toBe("::after");
+      expect(ringAnim!.props).not.toContain("boxShadow");
+      expect(ringAnim!.props.sort()).toEqual(["opacity", "transform"]);
+      expect(ringAnim!.transforms.some((t) => t.includes("scale(") || t.includes("matrix("))).toBe(true);
+      expect(ringAnim!.duration).toBeGreaterThanOrEqual(360);
+      expect(ringAnim!.duration).toBeLessThanOrEqual(480);
+      expect(ringAnim!.easings).toContain("cubic-bezier(0.22, 1, 0.36, 1)");
+
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      if (page.viewportSize()!.width === 390) {
+        await page.getByTestId("mobile-pane-digest").click();
+      }
+      await citation(page, result.items[0].claims[0].id, targetEvidence).click();
+      const reducedCiteAnims = await page.evaluate(() =>
+        document.getAnimations().filter((anim) => {
+          const target = (anim.effect as KeyframeEffect | null)?.target;
+          return target instanceof Element && target.matches(".sentence-row");
+        }).length,
+      );
+      expect(reducedCiteAnims).toBe(0);
     });
   });
 }

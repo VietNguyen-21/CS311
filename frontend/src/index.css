@@ -316,8 +316,7 @@ mark.kw-mark {
   contain: layout style;
   transition:
     background-color var(--dur-calm) var(--ease-calm),
-    border-color var(--dur-calm) var(--ease-calm),
-    box-shadow var(--dur-calm) var(--ease-calm);
+    border-color var(--dur-calm) var(--ease-calm);
 }
 
 .glass-subtle {
@@ -713,7 +712,7 @@ html[data-mode="dev"] .brand-mark {
 }
 
 /* =========================================================================
-   6. SCENIC DAY → DUSK → NIGHT THEME SWITCH (~720ms)
+   6. SCENIC DAY → DUSK → NIGHT THEME SWITCH (480ms)
    ========================================================================= */
 .scenic-row {
   position: relative;
@@ -874,7 +873,7 @@ html[data-theme="dark"] .scenic-sun {
 
 @keyframes sunArcSet {
   0% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
-  45% { opacity: 0.92; transform: translate3d(11px, -3px, 0) scale(0.92); background: #FB923C; }
+  45% { opacity: 0.92; transform: translate3d(11px, -3px, 0) scale(0.92); }
   100% { opacity: 0; transform: translate3d(18px, 18px, 0) scale(0.5); }
 }
 
@@ -1566,6 +1565,7 @@ html[data-theme="dark"] .filter-popover {
 }
 
 .active-chips-flow {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -1864,6 +1864,8 @@ html[data-theme="dark"] .filter-popover {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .source-tag-group {
@@ -2258,6 +2260,7 @@ html[data-mode="dev"] .cite-pill.contra-cite.active {
 }
 
 .sentence-row {
+  position: relative;
   display: grid;
   grid-template-columns: 44px minmax(0, 1fr);
   gap: 12px;
@@ -2334,14 +2337,35 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   color: var(--ink);
 }
 
-.sentence-row.cite-pulse {
-  animation: citeHighlightPulse 1.15s var(--ease-calm);
+.sentence-row.cite-pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 2px solid var(--accent);
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.99);
+  animation: citeHighlightRing var(--dur-calm) var(--ease-calm);
 }
 
-@keyframes citeHighlightPulse {
-  0% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0.35); }
-  40% { box-shadow: 0 0 0 6px rgba(79, 70, 229, 0.16); }
-  100% { box-shadow: 0 0 0 0 rgba(79, 70, 229, 0); }
+.sentence-row.is-contra-active.cite-pulse::after {
+  border-color: var(--contradicted);
+}
+
+@keyframes citeHighlightRing {
+  0% {
+    opacity: 0.78;
+    transform: scale(0.99);
+  }
+  45% {
+    opacity: 0.45;
+    transform: scale(1.012);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.02);
+  }
 }
 
 /* =========================================================================
@@ -2538,6 +2562,8 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .dev-section-title {
@@ -2548,6 +2574,10 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   letter-spacing: 0.06em;
   color: var(--accent-ink);
   margin: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .dev-form-grid {
@@ -2707,6 +2737,18 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.version-pills .btn {
+  max-width: 100%;
+  height: auto;
+  border-radius: 18px;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .dev-dropzone {
@@ -2933,7 +2975,9 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   color: var(--ink);
   font-size: 13.5px;
   font-weight: 500;
-  max-width: 360px;
+  max-width: min(360px, 100%);
+  overflow-wrap: anywhere;
+  word-break: break-word;
   animation: toastIn 380ms var(--ease-calm);
 }
 

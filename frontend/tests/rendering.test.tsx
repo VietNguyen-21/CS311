@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DigestItemCard } from "../src/components/DigestItemCard.tsx";
 import { ExportToolbar } from "../src/components/ExportToolbar.tsx";
@@ -93,6 +93,67 @@ it("re-measures chip row after document.fonts.ready resolves (FE-29)", async () 
 
   expect(screen.getByTestId("toggle-filter-chips-btn").textContent).toBe("+2");
   expect(second.hasAttribute("inert")).toBe(true);
+});
+
+it("measures chip rows using untransformed layout offsets when available width grows (FE-43)", () => {
+  const [profile] = createInitialProfiles();
+  const activeProfile = { ...profile, interests: ["RAG", "LLM"], excludes: ["quảng cáo"] };
+  let wide = false;
+  const callbacks: ResizeObserverCallback[] = [];
+  class MockResizeObserver {
+    constructor(cb: ResizeObserverCallback) {
+      callbacks.push(cb);
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", MockResizeObserver);
+
+  const offsetTopSpy = vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".topic-chip")) {
+      return !wide && this.matches(":nth-child(3)") ? 39 : 0;
+    }
+    return 0;
+  });
+  const offsetHeightSpy = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".topic-chip")) return 32;
+    if (this.matches(".active-chips-flow")) return wide ? 32 : 71;
+    return 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".active-chips-flow")) return new DOMRect(0, 0, wide ? 420 : 250, wide ? 32 : 71);
+    if (this.matches(".topic-chip")) {
+      const layoutTop = !wide && this.matches(":nth-child(3)") ? 39 : 0;
+      // Simulate `.topic-chip[inert] { transform: translate3d(0, 6px, 0); }` shifting rect.top by 6px
+      const transformOffset = this.hasAttribute("inert") ? 6 : 0;
+      return new DOMRect(0, layoutTop + transformOffset, 100, 32);
+    }
+    return new DOMRect();
+  });
+
+  render(<FilterBar
+    profiles={[activeProfile]} activeProfile={activeProfile} days={7} language="vi"
+    activeSourcesCount={1} onSelectProfile={noop} onDaysChange={noop} onLanguageChange={noop}
+    onJumpToSources={noop} onUpdateProfile={noop} onNotify={noop}
+  />);
+
+  const third = screen.getByText("− quảng cáo").closest(".topic-chip")!;
+  expect(screen.getByTestId("toggle-filter-chips-btn").textContent).toBe("+1");
+  expect(third.hasAttribute("inert")).toBe(true);
+
+  // Widening puts the 3rd chip onto layout row 1, even while [inert] still shifts its bounding rect +6px
+  wide = true;
+  act(() => {
+    for (const cb of callbacks) cb([], {} as ResizeObserver);
+  });
+
+  expect(screen.queryByTestId("toggle-filter-chips-btn")).toBeNull();
+  expect(third.hasAttribute("inert")).toBe(false);
+  expect(screen.getByTestId("filter-chips-box").style.height).toBe("32px");
+
+  offsetTopSpy.mockRestore();
+  offsetHeightSpy.mockRestore();
 });
 
 it("renders markup in titles, summaries and keywords as text and marks literal Unicode matches", () => {
