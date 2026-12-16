@@ -127,8 +127,12 @@ export function applyStreamFrame(
   if (state.phase !== "running") return state;
 
   const runId = frame.data.run_id;
-  if ((state.runId !== null && state.runId !== runId) ||
-      (frame.event === "result" && state.result !== null)) {
+  if (
+    typeof runId !== "string" ||
+    runId.trim().length === 0 ||
+    (state.runId !== null && state.runId !== runId) ||
+    (frame.event === "result" && state.result !== null)
+  ) {
     return finishRun(state, "failed", STREAM_INCOMPLETE_ERROR);
   }
   if (state.runId === null) state = { ...state, runId };
@@ -194,6 +198,9 @@ export function applyStreamFrame(
       const { seq: _seq, ts: _ts, ...briefResult } = frame.data;
       void _seq;
       void _ts;
+      if (briefResult.status !== "completed") {
+        return finishRun(state, "failed", STREAM_INCOMPLETE_ERROR);
+      }
       return {
         ...state,
         runMode: briefResult.run_mode,

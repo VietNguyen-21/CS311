@@ -6,6 +6,7 @@ import type {
   FilterContentKind,
   OutputLanguage,
   PastedArticle,
+  WebSourceInput,
 } from "../api/types.ts";
 import { formatCount } from "./messages.ts";
 import { validateWebUrl } from "./urls.ts";
@@ -14,6 +15,42 @@ export const MAX_PASTE_TEXT_CHARS = 200_000;
 export const MAX_PASTE_ARTICLES = 50;
 export const MAX_UPLOAD_FILES = 10;
 export const MAX_WEB_URLS = 10;
+export const MAX_WEB_SOURCES = 10;
+
+const GITHUB_LOCATOR_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const ARXIV_LOCATOR_RE = /^[a-z-]+(\.[A-Za-z-]+)?$/;
+const FEED_URL_HINT_RE =
+  /(?:^|[/?&._-])(rss|atom|feed|feeds)(?:$|[/?&.=_-])|\.(?:xml|rss|atom)(?:$|[?#])/i;
+
+export function inferCustomSourceKind(url: string): "rss" | "web" {
+  return FEED_URL_HINT_RE.test(url.trim()) ? "rss" : "web";
+}
+
+export function validateSourceInput(source: WebSourceInput): string | null {
+  const locator = source.locator.trim();
+  if (!locator) {
+    return "Định danh nguồn tin không được để trống.";
+  }
+  if (source.kind === "rss" || source.kind === "web") {
+    return validateWebUrl(locator);
+  }
+  if (source.kind === "github") {
+    if (
+      !GITHUB_LOCATOR_RE.test(locator) ||
+      locator.split("/").some((part) => part === "." || part === "..")
+    ) {
+      return "Nguồn GitHub phải có dạng owner/repo hợp lệ.";
+    }
+    return null;
+  }
+  if (source.kind === "arxiv") {
+    if (!ARXIV_LOCATOR_RE.test(locator)) {
+      return "Danh mục arXiv không hợp lệ (ví dụ: cs.CL).";
+    }
+    return null;
+  }
+  return "Loại nguồn tin không được hỗ trợ.";
+}
 
 export interface ArticleDraft {
   key: string;
@@ -60,10 +97,12 @@ export const INITIAL_DEV_OPTIONS: DevOptionsDraft = {
 type SourceDraft =
   | { tab: "paste"; mode: "text" | "articles"; text: string; articles: ArticleDraft[] }
   | { tab: "upload"; files: File[] }
-  | { tab: "web"; urlsText: string; crawl: CrawlMode };
+  | { tab: "web"; urlsText: string; crawl: CrawlMode }
+  | { tab: "sources"; sources: WebSourceInput[] };
 
 export interface BriefDraft {
   source: SourceDraft;
+  profileName?: string;
   interests: string[];
   excluded: string[];
   description: string;
@@ -147,6 +186,32 @@ function buildInputs(source: SourceDraft): {
     return { inputs, files };
   }
 
+  if (source.tab === "sources") {
+    if (source.sources.length === 0) {
+      return { error: "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin." };
+    }
+    if (source.sources.length > MAX_WEB_SOURCES) {
+      return { error: `Chỉ được theo dõi tối đa ${MAX_WEB_SOURCES} nguồn tin trong một lần tổng hợp.` };
+    }
+    const normalizedSources: WebSourceInput[] = [];
+    for (const [index, entry] of source.sources.entries()) {
+      const locator = entry.locator.trim();
+      const name = entry.name?.trim();
+      const validationError = validateSourceInput({ ...entry, locator });
+      if (validationError) {
+        return { error: `Nguồn #${index + 1}: ${validationError}` };
+      }
+      normalizedSources.push({
+        kind: entry.kind,
+        locator,
+        ...(name ? { name } : {}),
+      });
+    }
+    return {
+      inputs: [{ origin_type: "web", sources: normalizedSources, crawl: "fetch" }],
+    };
+  }
+
   const urls = source.urlsText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (urls.length === 0) return { error: "Vui lòng nhập ít nhất 1 URL bài viết." };
   if (urls.length > MAX_WEB_URLS) {
@@ -201,9 +266,11 @@ export function buildBriefRequest(draft: BriefDraft): SubmitBriefPayload | Valid
     ...(contentKinds.length > 0 ? { content_kinds: contentKinds } : {}),
     ...(languages.length > 0 ? { languages } : {}),
   };
+  const profileName = draft.profileName?.trim();
   return {
     request: {
       profile: {
+        ...(profileName ? { name: profileName } : {}),
         interests,
         ...(excluded.length > 0 ? { excluded_topics: excluded } : {}),
         ...(description ? { description } : {}),

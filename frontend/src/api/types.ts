@@ -57,6 +57,7 @@ export type KnownWarningCode =
   | "fetch_blocked"
   | "robots_disallowed"
   | "fetch_failed"
+  | "feed_rejected"
   | "llm_crawl_unverifiable"
   | "translation_requires_byok"
   | "warning";
@@ -114,11 +115,27 @@ export interface UploadInput {
   file_field: string;
 }
 
-export interface WebInput {
-  origin_type: "web";
-  urls: string[];
-  crawl?: CrawlMode;
+export type SourceKind = "rss" | "arxiv" | "github" | "web";
+
+export interface WebSourceInput {
+  kind: SourceKind;
+  locator: string;
+  name?: string;
 }
+
+export type WebInput =
+  | {
+      origin_type: "web";
+      urls: string[];
+      sources?: never;
+      crawl?: CrawlMode;
+    }
+  | {
+      origin_type: "web";
+      sources: WebSourceInput[];
+      urls?: never;
+      crawl?: "fetch";
+    };
 
 export type BriefInput = PasteInput | UploadInput | WebInput;
 
@@ -312,6 +329,27 @@ export interface ByokConfig {
   baseUrl?: string;
   model?: string;
 }
+
+export type ByokProbeFailureReason =
+  | "auth_failed"
+  | "not_found"
+  | "unreachable"
+  | "timeout"
+  | "bad_response";
+
+export type ByokProbeResult =
+  | {
+      ok: true;
+      provider_host: string;
+      model: string;
+      model_listed: boolean | null;
+      latency_ms: number;
+    }
+  | {
+      ok: false;
+      reason: ByokProbeFailureReason | (string & {});
+      latency_ms: number;
+    };
 
 export type AnnotationLabel = "correct" | "incorrect" | "unsure";
 

@@ -7,6 +7,7 @@ import type {
   BriefRequest,
   BriefStreamFrame,
   ByokConfig,
+  ByokProbeResult,
   ErrorCode,
   ErrorEnvelope,
   Health,
@@ -139,6 +140,30 @@ export async function getHealth(signal?: AbortSignal): Promise<Health> {
   }
 
   return (await response.json()) as Health;
+}
+
+export async function probeByok(
+  byok: ByokConfig,
+  signal?: AbortSignal,
+): Promise<ByokProbeResult> {
+  const headers = new Headers({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  });
+  attachByokHeaders(headers, byok);
+
+  const response = await fetch("/api/byok/probe", {
+    method: "POST",
+    headers,
+    body: "{}",
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as ByokProbeResult;
 }
 
 export interface StreamBriefParams {

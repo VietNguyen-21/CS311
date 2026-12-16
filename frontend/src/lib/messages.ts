@@ -1,4 +1,9 @@
-import type { FilterContentKind, NodeName, OriginType } from "../api/types.ts";
+import type {
+  ByokProbeResult,
+  FilterContentKind,
+  NodeName,
+  OriginType,
+} from "../api/types.ts";
 
 export const DEFAULT_PIPELINE_NODES: readonly NodeName[] = [
   "ingest",
@@ -91,6 +96,8 @@ const WARNING_MESSAGES: Record<string, string> = {
     "Một URL không cho phép thu thập dữ liệu theo chính sách robots.txt của trang nguồn.",
   fetch_failed:
     "Không thể tải nội dung từ một URL (lỗi kết nối, hết thời gian chờ hoặc nội dung không hợp lệ).",
+  feed_rejected:
+    "Một nguồn RSS/Atom/GitHub trả về định dạng không hợp lệ hoặc bị bộ lọc an toàn từ chối.",
   llm_crawl_unverifiable:
     "Một đoạn trích xuất từ LLM không khớp nguyên văn với câu nguồn nên đã được bỏ qua.",
   local_verification:
@@ -113,6 +120,7 @@ const SERVER_WARNING_TEXT_TO_CODE: Record<string, string> = {
   "The URL is blocked by the fetch policy.": "fetch_blocked",
   "The site does not permit fetching this resource.": "robots_disallowed",
   "The resource could not be fetched.": "fetch_failed",
+  "The feed could not be parsed safely.": "feed_rejected",
   "The model extraction contained too little verifiable source text.": "llm_crawl_unverifiable",
   "Vietnamese translation needs an LLM API key. English text was retained.":
     "translation_requires_byok",
@@ -290,4 +298,38 @@ export function formatRoundLabel(node: NodeName, round: number | null): string |
   }
   const displayRound = node === "verifier" ? round + 1 : Math.max(1, round);
   return `vòng ${displayRound}`;
+}
+
+const PROBE_REASON_MESSAGES: Record<string, string> = {
+  auth_failed: "Xác thực thất bại — khóa API không đúng hoặc không có quyền truy cập.",
+  not_found: "Không tìm thấy đường dẫn /models trên Base URL đã cấu hình.",
+  unreachable: "Không thể kết nối tới máy chủ cung cấp LLM.",
+  timeout: "Hết thời gian chờ khi kiểm tra kết nối tới máy chủ LLM.",
+  bad_response: "Máy chủ LLM trả về phản hồi không hợp lệ hoặc vượt giới hạn kích thước.",
+};
+
+export function formatProbeResult(result: ByokProbeResult): {
+  ok: boolean;
+  message: string;
+} {
+  const latency = formatDurationMs(result.latency_ms);
+  if (result.ok) {
+    const modelNote =
+      result.model_listed === true
+        ? "mô hình có trong danh sách"
+        : result.model_listed === false
+          ? "lưu ý: mô hình không có trong danh sách /models"
+          : "kết nối sẵn sàng";
+    return {
+      ok: true,
+      message: `Kết nối thành công tới ${result.provider_host} · ${result.model} (${modelNote}) · ${latency}`,
+    };
+  }
+  const reasonText =
+    PROBE_REASON_MESSAGES[result.reason] ??
+    `Kiểm tra kết nối thất bại (${result.reason}).`;
+  return {
+    ok: false,
+    message: latency ? `${reasonText} (${latency})` : reasonText,
+  };
 }
