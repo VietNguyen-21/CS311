@@ -434,6 +434,7 @@ for (const theme of ["light", "dark"] as const) {
       }
 
       await openByok(page);
+      await expect(page.getByTestId("byok-modal").locator(".modal-card")).toHaveCSS("opacity", "1");
       for (const selector of ["#byok-api-key", "#byok-base-url", "#byok-model"]) {
         await expectContrast(page.locator(selector), "::placeholder");
       }
