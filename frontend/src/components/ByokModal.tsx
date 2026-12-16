@@ -135,8 +135,10 @@ export function ByokModal({
       const opener = returnFocusRef.current;
       const canFocusOpener =
         opener !== null && opener.isConnected && !opener.closest("[inert]");
-      const target = canFocusOpener ? opener : (fallbackFocusRef?.current ?? null);
-      target?.focus();
+      if (canFocusOpener) opener.focus();
+      if (!canFocusOpener || document.activeElement !== opener) {
+        fallbackFocusRef?.current?.focus();
+      }
     }
     wasOpenRef.current = open;
     return () => {

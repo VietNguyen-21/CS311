@@ -78,6 +78,7 @@ export function App() {
   const byokTriggerRef = useRef<HTMLButtonElement>(null);
   const byokOpenerRef = useRef<HTMLElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const byokFallbackRef = useRef<HTMLElement | null>(null);
   const restoreMobileFocusRef = useRef(false);
   const themeAnimTimerRef = useRef<number | null>(null);
 
@@ -176,6 +177,10 @@ export function App() {
     restoreMobileFocusRef.current = restoreFocus;
     setMobileRailOpen(false);
   }, []);
+
+  useLayoutEffect(() => {
+    byokFallbackRef.current = isMobileViewport ? mobileMenuBtnRef.current : byokTriggerRef.current;
+  }, [isMobileViewport]);
 
   useEffect(() => {
     if (!mobileRailOpen && restoreMobileFocusRef.current) {
@@ -627,7 +632,7 @@ export function App() {
         }}
         onClose={() => setByokModalOpen(false)}
         returnFocusRef={byokOpenerRef}
-        fallbackFocusRef={isMobileViewport ? mobileMenuBtnRef : byokTriggerRef}
+        fallbackFocusRef={byokFallbackRef}
       />
 
       <div className="toast-host" aria-live="polite" data-testid="toast-host">
