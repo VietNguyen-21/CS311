@@ -1,9 +1,9 @@
 import { AlertTriangle, CheckCircle2, Circle, Loader2, XCircle } from "lucide-react";
 import {
   NODE_LABELS,
+  collectDisplayWarnings,
   formatDurationMs,
   formatRoundLabel,
-  formatWarningMessage,
 } from "../lib/messages.ts";
 import type { PipelineRunState, StepState } from "../lib/pipelineState.ts";
 
@@ -47,13 +47,7 @@ export function PipelineStepper({ state }: PipelineStepperProps) {
   const completedCount = state.steps.filter((step) => step.status === "ok").length;
   const totalCount = state.steps.length;
 
-  // Combine SSE warnings with any extra string warnings returned on result.warnings
-  const existingKeys = new Set(
-    state.warnings.map((w) => `${w.code}:${w.message}`).concat(state.warnings.map((w) => w.code)),
-  );
-  const resultExtraWarnings = (state.result?.warnings ?? []).filter(
-    (entry) => !existingKeys.has(entry),
-  );
+  const displayWarnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
 
   const announcement = buildLiveAnnouncement(state);
 
@@ -167,32 +161,25 @@ export function PipelineStepper({ state }: PipelineStepperProps) {
         })}
       </ol>
 
-      {(state.warnings.length > 0 || resultExtraWarnings.length > 0) && (
+      {displayWarnings.length > 0 && (
         <div
           aria-label="Cảnh báo trong quá trình chạy"
           className="mt-4 rounded-md border border-warning-border bg-warning-bg px-3.5 py-3"
         >
           <div className="flex items-center gap-1.5 text-xs font-semibold text-warning">
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>
-              Cảnh báo ({state.warnings.length + resultExtraWarnings.length})
-            </span>
+            <span>Cảnh báo ({displayWarnings.length})</span>
           </div>
           <ul className="mt-2 space-y-1.5 text-xs text-warning">
-            {state.warnings.map((warning) => (
-              <li key={warning.id} className="leading-relaxed">
+            {displayWarnings.map((warning) => (
+              <li key={warning.key} className="leading-relaxed">
                 <span
                   className="mr-1.5 rounded bg-surface/80 px-1.5 py-0.5 font-mono text-[11px]"
                   translate="no"
                 >
                   {warning.code}
                 </span>
-                <span>{formatWarningMessage(warning.code, warning.message)}</span>
-              </li>
-            ))}
-            {resultExtraWarnings.map((entry, idx) => (
-              <li key={`res-warn-${idx}`} className="leading-relaxed">
-                <span>{formatWarningMessage(entry, entry)}</span>
+                <span className="[overflow-wrap:anywhere]">{warning.message}</span>
               </li>
             ))}
           </ul>

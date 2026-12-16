@@ -91,7 +91,86 @@ const WARNING_MESSAGES: Record<string, string> = {
     "Không thể tải nội dung từ một URL (lỗi kết nối, hết thời gian chờ hoặc nội dung không hợp lệ).",
   llm_crawl_unverifiable:
     "Một đoạn trích xuất từ LLM không khớp nguyên văn với câu nguồn nên đã được bỏ qua.",
+  local_verification:
+    "Kiểm chứng Local chỉ đối chiếu khớp chính xác với câu nguồn và bỏ qua diễn đạt lại; không thay thế bộ kiểm tra sự thật độc lập.",
+  synthetic_data:
+    "Dữ liệu mô phỏng (demo): bộ mẫu phục vụ thử nghiệm, không phản ánh chất lượng thực tế.",
+  verification_disabled:
+    "Thử nghiệm tắt kiểm chứng: kết quả đầu ra ở trạng thái chưa được kiểm chứng.",
+  no_eligible_articles:
+    "Không có bài viết phù hợp trong khoảng thời gian đã chọn. Hãy bổ sung nguồn hoặc mở rộng cửa sổ ngày.",
+  dedup_budget_reached:
+    "Đã chạm giới hạn số cặp so sánh khử trùng lặp; các bài viết còn lại được giữ tách riêng để đảm bảo an toàn.",
+  supplementary_translation:
+    "Bản dịch tiếng Việt chỉ mang tính bổ trợ và chưa qua bước kiểm chứng song ngữ độc lập.",
 };
+
+const SERVER_WARNING_TEXT_TO_CODE: Record<string, string> = {
+  "Skipped article text shorter than 30 characters.": "content_too_short",
+  "Skipped an article dated after the run time.": "future_dated",
+  "The URL is blocked by the fetch policy.": "fetch_blocked",
+  "The site does not permit fetching this resource.": "robots_disallowed",
+  "The resource could not be fetched.": "fetch_failed",
+  "The model extraction contained too little verifiable source text.": "llm_crawl_unverifiable",
+  "Vietnamese translation needs an LLM API key. English text was retained.":
+    "translation_requires_byok",
+  "Vietnamese translation requires an LLM API key; English source-checked text retained.":
+    "translation_requires_byok",
+  "SYNTHETIC DATA: fictional classroom fixtures; never report these scores as real-world quality.":
+    "synthetic_data",
+  "Local verification checks exact source consistency and abstains on paraphrases; it is not an independent truth detector.":
+    "local_verification",
+  "ABLATION: verification is disabled; output is explicitly unverified.": "verification_disabled",
+  "No eligible articles in this time window. Collect sources or widen the date range.":
+    "no_eligible_articles",
+  "Dedup pair budget reached; remaining articles kept separate conservatively.":
+    "dedup_budget_reached",
+  "Vietnamese translation is supplementary and has not received an independent bilingual verification.":
+    "supplementary_translation",
+};
+
+const CROSS_ENCODER_WARNING_RE =
+  /^Cross-encoder ranks\/deduplicates only\. Claims are verified separately by (.+)\.$/;
+const UNSAFE_URLS_WARNING_RE = /^Skipped (\d+) articles with unsafe source URLs\.$/;
+
+export interface DisplayWarning {
+  key: string;
+  code: string;
+  message: string;
+}
+
+function resolveKnownWarning(code: string, message: string): DisplayWarning | null {
+  if (code && WARNING_MESSAGES[code]) {
+    return { key: `known:${code}`, code, message: WARNING_MESSAGES[code] };
+  }
+  if (message && WARNING_MESSAGES[message]) {
+    return { key: `known:${message}`, code: message, message: WARNING_MESSAGES[message] };
+  }
+  const candidate = message || code;
+  const mappedCode = SERVER_WARNING_TEXT_TO_CODE[candidate];
+  if (mappedCode && WARNING_MESSAGES[mappedCode]) {
+    return { key: `known:${mappedCode}`, code: mappedCode, message: WARNING_MESSAGES[mappedCode] };
+  }
+  const crossEncoderMatch = CROSS_ENCODER_WARNING_RE.exec(candidate);
+  if (crossEncoderMatch) {
+    const verifier = crossEncoderMatch[1];
+    return {
+      key: `known:cross_encoder_scope:${verifier}`,
+      code: "cross_encoder_scope",
+      message: `Mô hình cross-encoder chỉ dùng để xếp hạng và khử trùng lặp; các nhận định được kiểm chứng riêng bởi ${verifier}.`,
+    };
+  }
+  const unsafeUrlsMatch = UNSAFE_URLS_WARNING_RE.exec(candidate);
+  if (unsafeUrlsMatch) {
+    const count = unsafeUrlsMatch[1];
+    return {
+      key: `known:unsafe_source_urls:${count}`,
+      code: "unsafe_source_urls",
+      message: `Đã bỏ qua ${count} bài viết có đường dẫn nguồn không an toàn.`,
+    };
+  }
+  return null;
+}
 
 export function formatErrorMessage(code: string, serverMessage?: string): string {
   const mapped = ERROR_MESSAGES[code];
@@ -104,14 +183,69 @@ export function formatErrorMessage(code: string, serverMessage?: string): string
 }
 
 export function formatWarningMessage(code: string, serverMessage?: string): string {
-  const mapped = WARNING_MESSAGES[code];
-  if (mapped) {
-    return mapped;
+  const known = resolveKnownWarning(code.trim(), (serverMessage ?? "").trim());
+  if (known) {
+    return known.message;
   }
   if (serverMessage && serverMessage.trim().length > 0) {
-    return `${code}: ${serverMessage}`;
+    return serverMessage.trim();
   }
-  return code;
+  return code.trim();
+}
+
+export function collectDisplayWarnings(
+  streamWarnings: ReadonlyArray<{ code: string; message: string }>,
+  resultWarnings?: readonly string[],
+): DisplayWarning[] {
+  const output: DisplayWarning[] = [];
+  const seenKeys = new Set<string>();
+  const seenRawMessages = new Set<string>();
+
+  const pushUnique = (item: DisplayWarning, rawMessage?: string) => {
+    if (seenKeys.has(item.key)) {
+      return;
+    }
+    seenKeys.add(item.key);
+    if (rawMessage) {
+      seenRawMessages.add(rawMessage);
+    }
+    output.push(item);
+  };
+
+  for (const warning of streamWarnings) {
+    const rawCode = warning.code.trim();
+    const rawMessage = warning.message.trim();
+    const known = resolveKnownWarning(rawCode, rawMessage);
+    if (known) {
+      pushUnique(known, rawMessage || undefined);
+      continue;
+    }
+    const text = rawMessage || rawCode;
+    if (!text) {
+      continue;
+    }
+    const badgeCode = rawCode && rawCode !== text ? rawCode : "warning";
+    const key = badgeCode === "warning" ? `msg:${text}` : `pair:${badgeCode}:${text}`;
+    pushUnique({ key, code: badgeCode, message: text }, text);
+  }
+
+  for (const entry of resultWarnings ?? []) {
+    const text = entry.trim();
+    if (!text) {
+      continue;
+    }
+    const known = resolveKnownWarning(text, text);
+    if (known) {
+      pushUnique(known, text);
+      continue;
+    }
+    if (seenRawMessages.has(text)) {
+      continue;
+    }
+    pushUnique({ key: `msg:${text}`, code: "warning", message: text }, text);
+  }
+
+  return output;
 }
 
 const dateFormatter = new Intl.DateTimeFormat("vi-VN", {
