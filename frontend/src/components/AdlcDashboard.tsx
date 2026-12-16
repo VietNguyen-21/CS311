@@ -10,7 +10,7 @@ export function AdlcDashboard({
   selectedAdlcIdx: number;
   setSelectedAdlcIdx: (index: number) => void;
 }) {
-  const adlcData = computeAdlcSeries(sessionRuns.filter((run) => run.source === "dev"));
+  const adlcData = computeAdlcSeries(sessionRuns);
   const safeAdlcIdx = Math.min(selectedAdlcIdx, Math.max(0, adlcData.series.length - 1));
   const selectedSeries = adlcData.series[safeAdlcIdx] ?? null;
 

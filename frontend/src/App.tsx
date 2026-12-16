@@ -14,7 +14,6 @@ import { ProfileHistoryView } from "./components/ProfileHistoryView.tsx";
 import { SourcesView } from "./components/SourcesView.tsx";
 import { SplitWorkbench } from "./components/SplitWorkbench.tsx";
 import { formatErrorMessage } from "./lib/messages.ts";
-import { createInitialRunState } from "./lib/pipelineState.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
 import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
 import { useRunSession } from "./lib/useRunSession.ts";
@@ -95,8 +94,9 @@ export function App() {
     }, 3400);
   }, []);
 
-  const { runState, setRunState, activeResult, setActiveResult, sessionHistory, executeStream, handleCancelRun } =
-    useRunSession(byok, notify);
+  const userSession = useRunSession("user", byok, notify);
+  const devSession = useRunSession("dev", byok, notify);
+  const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
   const isRunning = runState.phase === "running";
 
   // Sync html[data-theme] and html[data-mode] cleanly
@@ -196,6 +196,7 @@ export function App() {
   };
 
   const handleSynthesizeUserBrief = (includeDevOverrides = false) => {
+    const session = includeDevOverrides ? devSession : userSession;
     const built = buildBriefRequest({
       source: {
         tab: "sources",
@@ -219,10 +220,7 @@ export function App() {
 
     if ("error" in built) {
       notify(built.error);
-      setRunState((prev) => ({
-        ...prev,
-        error: { code: "invalid_request", message: built.error, stage: null },
-      }));
+      session.reportInvalidRequest(built.error);
       return;
     }
 
@@ -237,8 +235,7 @@ export function App() {
           ? `byok/${byok.model?.trim() || "default"}`
           : "local/bm25-lsa";
 
-    void executeStream(built, {
-      source: includeDevOverrides ? "dev" : "user",
+    void session.executeStream(built, {
       profileId: activeProfile.id,
       profileName: activeProfile.name,
       days,
@@ -254,8 +251,7 @@ export function App() {
         ? `byok/${byok.model?.trim() || "default"}`
         : "local/dev-input";
 
-    void executeStream(payload, {
-      source: "dev",
+    void devSession.executeStream(payload, {
       profileId: activeProfile.id,
       profileName: "Dev Input Run",
       days: payload.request.options?.days ?? 7,
@@ -265,25 +261,10 @@ export function App() {
   };
 
   const handleRestoreHistoryRun = (record: SessionRunRecord) => {
-    setActiveResult(record.result);
-    setRunState({
-      ...createInitialRunState(),
-      phase: "completed",
-      runId: record.runId,
-      runMode: record.runMode,
-      backend: record.result.backend,
-      verificationBackend: record.result.verification_backend,
-      result: record.result,
-      totalDurationMs: record.durationMs,
-      steps: createInitialRunState().steps.map((s) => ({ ...s, status: "ok" })),
-    });
+    userSession.restoreRun(record);
     setIsDevOpen(false);
     setActiveNav("brief");
-    notify(`Đã mở lại bản tin “${record.profileName}” (${record.runId}).`);
   };
-
-  const displayedResult =
-    runState.phase === "completed" && runState.result ? runState.result : activeResult;
 
   const headerCopy =
     isDevOpen && devMode
@@ -418,13 +399,13 @@ export function App() {
                   onDevOptionsChange={setDevOptions}
                   hasByok={hasByok}
                   byokModel={byok.model}
-                  runState={runState}
-                  latestResult={displayedResult}
-                  sessionRuns={sessionHistory}
+                  runState={devSession.runState}
+                  activeResult={devSession.result}
+                  sessionRuns={devSession.sessionHistory}
                   onOpenByok={handleOpenByok}
                   onRunWithDevInputs={handleRunDevInputs}
                   onQuickRunFollowedSources={() => handleSynthesizeUserBrief(true)}
-                  onCancelRun={handleCancelRun}
+                  onCancelRun={devSession.handleCancelRun}
                   onNotify={notify}
                 />
               ) : (
@@ -524,7 +505,7 @@ export function App() {
                         (displayedResult.items.length === 0 ? (
                           <ZeroItemsState onAdjustFilters={() => setActiveNav("sources")} />
                         ) : (
-                          <SplitWorkbench result={displayedResult} onNotify={notify} />
+                          <SplitWorkbench key={displayedResult.run_id} result={displayedResult} onNotify={notify} />
                         ))}
                     </section>
                   )}

@@ -262,6 +262,8 @@ for (const theme of ["light", "dark"] as const) {
           await railClick(page, "dev-studio-btn");
           await expect(page.getByTestId("dev-overrides-panel")).toBeVisible();
           await page.getByTestId("dev-tab-annotations").click();
+          await expect(page.getByTestId("dev-ann-claim-select")).toHaveCount(0);
+          await page.getByTestId("dev-quick-run-btn").click();
           await expect(page.getByTestId("dev-ann-claim-select")).toBeVisible();
         } else {
           await expect(page.getByTestId("dev-studio-btn")).toHaveCount(0);

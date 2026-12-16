@@ -1,9 +1,9 @@
 import { File as NodeFile } from "node:buffer";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.tsx";
 import type { BriefRequest } from "../src/api/types.ts";
-import { encodeFrames, health, makeResult, pasteText, runningSse, successfulSse } from "./fixtures.ts";
+import { encodeFrames, failedSse, health, makeResult, pasteText, runningSse, sseForResult, successfulSse } from "./fixtures.ts";
 
 function mockApi(devMode = false, stream = () => new Response(successfulSse())) {
   const runs = vi.fn<(init: RequestInit) => void>();
@@ -170,10 +170,10 @@ it("keeps export and annotations unavailable until a successful done arrives", a
   });
   const { fetchMock } = mockApi(true, () => new Response(body));
   render(<App />);
-  click("synthesize-btn");
+  await openDev();
+  click("dev-quick-run-btn");
   await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
-  await openDev();
   click("dev-tab-annotations");
   expect(screen.queryByTestId("dev-ann-claim-select")).toBeNull();
   expect(fetchMock.mock.calls.some(([url]) => url.startsWith("/api/dev/"))).toBe(false);
@@ -303,6 +303,7 @@ it.each([false, true])("gates both dev panels when dev_mode is %s", async (devMo
   if (devMode) {
     await openDev();
     expect(screen.getByTestId("dev-overrides-panel")).toBeTruthy();
+    await submit("dev-quick-run-btn");
     click("dev-tab-annotations");
     expect(screen.getByTestId("dev-annotations-panel")).toBeTruthy();
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
@@ -346,4 +347,126 @@ it.each([
   click("synthesize-btn");
   expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
   expectNoExports();
+});
+
+function pendingRun(prefix: string) {
+  const encoder = new TextEncoder();
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      stream = controller;
+      stream.enqueue(encoder.encode(prefix));
+    },
+  });
+  return {
+    response: () => new Response(body),
+    finish(tail: string) {
+      stream.enqueue(encoder.encode(tail));
+      stream.close();
+    },
+  };
+}
+
+function openDevInputs() {
+  click("dev-tab-inputs");
+  fireEvent.change(screen.getByLabelText("Nội dung văn bản nguồn"), { target: { value: pasteText } });
+  click("dev-submit-inputs-btn");
+}
+
+it.each(["error", "abort", "invalid stream"] as const)(
+  "clears the successful selection during a new run and after %s (FE-22)",
+  async (terminal) => {
+    const runId = "run_replacement";
+    const replacement = pendingRun(runningSse().replaceAll(makeResult().run_id, runId));
+    const first = vi.fn()
+      .mockImplementationOnce(() => new Response(successfulSse()))
+      .mockImplementationOnce(replacement.response);
+    mockApi(false, first);
+    render(<App />);
+    await submit();
+    click("synthesize-btn");
+    await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
+    expectNoExports();
+    if (terminal === "abort") {
+      click("cancel-run-btn");
+      await screen.findByTestId("cancelled-banner");
+    } else {
+      const tail = terminal === "error"
+        ? failedSse().replaceAll(makeResult().run_id, runId)
+        : encodeFrames([["result", makeResult()]], runId);
+      replacement.finish(tail);
+      await screen.findByTestId("error-banner");
+    }
+    expectNoExports();
+    click("rail-nav-profile");
+    click("profile-tab-history");
+    click(`history-restore-${makeResult().run_id}`);
+    expect(screen.getByTestId("export-download-json")).toBeTruthy();
+  },
+);
+
+it.each(["verified", "verify-off", "in flight"] as const)(
+  "restores the user's independent run after a raw Dev run that is %s (FE-23)",
+  async (mode) => {
+    const user = makeResult();
+    const dev = makeResult();
+    dev.run_id = "run_dev_experiment";
+    dev.verified = mode !== "verify-off";
+    dev.items[0].claims[0].id = "cl_raw_dev";
+    dev.items[0].claims[0].published = dev.verified;
+    const body = sseForResult(dev);
+    const split = body.indexOf("id: 1");
+    const pending = pendingRun(body.slice(0, split));
+    const { runs } = mockApi(true, vi.fn()
+      .mockImplementationOnce(() => new Response(successfulSse()))
+      .mockImplementationOnce(mode === "in flight" ? pending.response : () => new Response(body)));
+    render(<App />);
+    await submit();
+    const userStatus = screen.getByTestId("stepper-status-text").textContent;
+    await openDev();
+    expectNoExports();
+    if (mode === "verify-off") click("dev-toggle-verify");
+    openDevInputs();
+    if (mode === "verify-off") {
+      expect(JSON.parse(String(runs.mock.calls[1][0].body)).options.verify).toBe(false);
+    }
+    if (mode === "in flight") {
+      await waitFor(() => expect(screen.getByTestId("stepper-status-text").textContent).toContain("Đang"));
+    } else {
+      await screen.findByTestId("claim-cl_raw_dev");
+    }
+    click("dev-exit-btn");
+    expect(screen.getByTestId("claim-cl_supported")).toBeTruthy();
+    expect(screen.getByTestId("stepper-status-text").textContent).toBe(userStatus);
+    expect(screen.getByTestId("export-download-json")).toBeTruthy();
+    if (mode === "in flight") {
+      await act(async () => pending.finish(body.slice(split)));
+    }
+    expect(screen.queryByTestId("claim-cl_raw_dev")).toBeNull();
+    click("rail-nav-profile");
+    click("profile-tab-history");
+    expect(screen.getByTestId(`history-restore-${user.run_id}`)).toBeTruthy();
+    expect(screen.queryByTestId(`history-restore-${dev.run_id}`)).toBeNull();
+    await openDev();
+    await screen.findByTestId("claim-cl_raw_dev");
+  },
+);
+
+it("gates a previous Dev trace and annotations when starting another run (FE-22)", async () => {
+  const next = pendingRun(runningSse());
+  const { fetchMock } = mockApi(true, vi.fn()
+    .mockImplementationOnce(() => new Response(successfulSse()))
+    .mockImplementationOnce(next.response));
+  render(<App />);
+  await openDev();
+  await submit("dev-quick-run-btn");
+  click("dev-tab-annotations");
+  await screen.findByTestId("dev-ann-claim-select");
+  click("dev-tab-trace");
+  expect(screen.getByTestId("dev-trace-pre").textContent).toContain(makeResult().run_id);
+  click("dev-quick-run-btn");
+  expect(screen.queryByTestId("dev-trace-pre")).toBeNull();
+  click("dev-tab-annotations");
+  expect(screen.queryByTestId("dev-ann-claim-select")).toBeNull();
+  expect(fetchMock.mock.calls.filter(([url]) => url.startsWith("/api/dev/annotations?"))).toHaveLength(1);
 });

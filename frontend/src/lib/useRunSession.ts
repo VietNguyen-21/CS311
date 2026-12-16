@@ -1,36 +1,66 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, streamBrief } from "../api/client.ts";
 import { isAbortError } from "../api/sse.ts";
-import type { BriefResult, ByokConfig, OutputLanguage } from "../api/types.ts";
+import type { ByokConfig, OutputLanguage } from "../api/types.ts";
 import { applyStreamFrame, createInitialRunState, createRunningState, finishRun } from "./pipelineState.ts";
 import type { PipelineRunState } from "./pipelineState.ts";
 import { computeTotalLatencyMs, countResultClaims } from "./presets.ts";
 import type { SessionRunRecord } from "./presets.ts";
 import type { SubmitBriefPayload } from "./requestBuilder.ts";
 
-export function useRunSession(byok: ByokConfig, notify: (message: string) => void) {
+export function useRunSession(
+  source: SessionRunRecord["source"],
+  byok: ByokConfig,
+  notify: (message: string) => void,
+) {
   const [runState, setRunState] = useState<PipelineRunState>(createInitialRunState);
-  const [activeResult, setActiveResult] = useState<BriefResult | null>(null);
   const [sessionHistory, setSessionHistory] = useState<SessionRunRecord[]>([]);
   const runAbortRef = useRef<AbortController | null>(null);
   const hasByok = byok.apiKey.trim().length > 0;
 
   useEffect(() => () => runAbortRef.current?.abort(), []);
 
-  const handleCancelRun = () => {
+  const detachRun = () => {
     const controller = runAbortRef.current;
-    if (controller) {
-      controller.abort();
-      runAbortRef.current = null;
-    }
+    runAbortRef.current = null;
+    controller?.abort();
+  };
+
+  const handleCancelRun = () => {
+    if (!runAbortRef.current) return;
+    detachRun();
     setRunState((prev) => finishRun(prev, "cancelled"));
     notify("Đã hủy tiến trình kiểm chứng.");
+  };
+
+  const reportInvalidRequest = (message: string) => {
+    setRunState((prev) => ({
+      ...prev,
+      error: { code: "invalid_request", message, stage: null },
+    }));
+  };
+
+  const restoreRun = (record: SessionRunRecord) => {
+    if (record.source !== source || !sessionHistory.includes(record)) return;
+    detachRun();
+    const initialState = createInitialRunState();
+    setRunState({
+      ...initialState,
+      phase: "completed",
+      runId: record.runId,
+      runMode: record.runMode,
+      backend: record.result.backend,
+      verificationBackend: record.result.verification_backend,
+      result: record.result,
+      totalDurationMs: record.durationMs,
+      steps: initialState.steps.map((step) => ({ ...step, status: "ok" })),
+    });
+    notify(`Đã mở lại bản tin “${record.profileName}” (${record.runId}).`);
   };
 
   const executeStream = async (
     payload: SubmitBriefPayload,
     meta: {
-      source: "user" | "dev";
       profileId: string;
       profileName: string;
       days: number;
@@ -52,21 +82,21 @@ export function useRunSession(byok: ByokConfig, notify: (message: string) => voi
         byok: hasByok ? byok : undefined,
         signal: controller.signal,
         onFrame: (frame) => {
-          if (controller.signal.aborted) return;
+          if (runAbortRef.current !== controller || controller.signal.aborted) return;
           latestState = applyStreamFrame(latestState, frame);
-          setRunState(latestState);
+          if (latestState.phase !== "completed") setRunState(latestState);
         },
       });
 
-      if (outcome.status === "aborted" && runAbortRef.current === controller) {
+      if (runAbortRef.current !== controller) return;
+      if (outcome.status === "aborted" || controller.signal.aborted) {
         latestState = finishRun(latestState, "cancelled");
         setRunState(latestState);
         return;
       }
 
-      if (latestState.phase === "completed" && latestState.result) {
-        const result = latestState.result;
-        setActiveResult(result);
+      const result = getCompletedResult(latestState);
+      if (result) {
         const { supported, contradicted } = countResultClaims(result);
         const durationMs = computeTotalLatencyMs(result, latestState.totalDurationMs);
         const record: SessionRunRecord = {
@@ -78,7 +108,7 @@ export function useRunSession(byok: ByokConfig, notify: (message: string) => voi
           days: meta.days,
           language: meta.language,
           runMode: result.run_mode,
-          source: meta.source,
+          source,
           pipelineLabel: meta.pipelineLabel,
           itemCount: result.items.length,
           supportedCount: supported,
@@ -87,6 +117,7 @@ export function useRunSession(byok: ByokConfig, notify: (message: string) => voi
           result,
         };
         setSessionHistory((prev) => [record, ...prev]);
+        setRunState(latestState);
         notify(
           `Hoàn tất tổng hợp (${result.items.length} bài · ${supported} nhận định xác minh).`,
         );
@@ -115,5 +146,20 @@ export function useRunSession(byok: ByokConfig, notify: (message: string) => voi
     }
   };
 
-  return { runState, setRunState, activeResult, setActiveResult, sessionHistory, executeStream, handleCancelRun };
+  return {
+    runState,
+    result: getCompletedResult(runState),
+    sessionHistory,
+    executeStream,
+    handleCancelRun,
+    reportInvalidRequest,
+    restoreRun,
+  };
+}
+
+function getCompletedResult(state: PipelineRunState) {
+  const result = state.result;
+  return state.phase === "completed" && result?.status === "completed" && result.run_id === state.runId
+    ? result
+    : null;
 }

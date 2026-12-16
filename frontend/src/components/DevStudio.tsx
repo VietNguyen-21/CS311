@@ -21,7 +21,7 @@ interface DevStudioProps {
   hasByok: boolean;
   byokModel?: string;
   runState: PipelineRunState;
-  latestResult: BriefResult | null;
+  activeResult: BriefResult | null;
   sessionRuns: readonly SessionRunRecord[];
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onRunWithDevInputs: (payload: SubmitBriefPayload) => void;
@@ -47,7 +47,7 @@ export function DevStudio({
   hasByok,
   byokModel,
   runState,
-  latestResult,
+  activeResult,
   sessionRuns,
   onOpenByok,
   onRunWithDevInputs,
@@ -60,8 +60,6 @@ export function DevStudio({
   const [selectedAdlcIdx, setSelectedAdlcIdx] = useState(0);
 
   const isRunning = runState.phase === "running";
-  const activeResult =
-    runState.phase === "completed" && runState.result ? runState.result : latestResult;
 
   const patch = (partial: Partial<DevOptionsDraft>) => {
     onDevOptionsChange({ ...devOptions, enabled: true, ...partial });
@@ -375,7 +373,7 @@ export function DevStudio({
       )}
 
       {activeResult && activeResult.items.length > 0 && (
-        <SplitWorkbench result={activeResult} onNotify={onNotify} />
+        <SplitWorkbench key={activeResult.run_id} result={activeResult} onNotify={onNotify} />
       )}
     </section>
   );
