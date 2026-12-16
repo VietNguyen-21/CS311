@@ -44,6 +44,7 @@ export function AdlcDashboard({
                       key={point.version}
                       type="button"
                       className={`btn btn-sm${idx === safeAdlcIdx ? " btn-primary" : ""}`}
+                      aria-pressed={idx === safeAdlcIdx}
                       onClick={() => setSelectedAdlcIdx(idx)}
                     >
                       {point.version}
@@ -63,6 +64,20 @@ export function AdlcDashboard({
                   Avg Latency: {selectedSeries.avg_latency_ms} ms
                 </span>
               </div>
+            </div>
+          )}
+
+          {selectedSeries && (
+            <div className="glass-surface dev-panel">
+              <h3 className="dev-section-title" id="adlc-runs-heading">Độ trễ từng lượt chạy</h3>
+              <ul className="history-list" aria-labelledby="adlc-runs-heading">
+                {sessionRuns.filter((run) => run.pipelineLabel === selectedSeries.version).map((run) => (
+                  <li key={run.id} className="article-meta-row" data-testid={`adlc-run-${run.runId}`}>
+                    <span className="wrap-anywhere font-mono" translate="no">{run.runId}</span>
+                    <span className="feed-domain">{run.durationMs} ms</span>
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 
@@ -122,11 +137,7 @@ export function AdlcDashboard({
                     const conH = conPct * 1.45;
                     const isSel = idx === safeAdlcIdx;
                     return (
-                      <g
-                        key={point.version}
-                        style={{ cursor: "pointer" }}
-                        onClick={() => setSelectedAdlcIdx(idx)}
-                      >
+                      <g key={point.version}>
                         {isSel && (
                           <rect
                             x={bx - 8}
@@ -239,11 +250,7 @@ export function AdlcDashboard({
                       {pts.map(({ x, y, point, idx }) => {
                         const isSel = idx === safeAdlcIdx;
                         return (
-                          <g
-                            key={point.version}
-                            style={{ cursor: "pointer" }}
-                            onClick={() => setSelectedAdlcIdx(idx)}
-                          >
+                          <g key={point.version}>
                             <circle
                               cx={x}
                               cy={y}

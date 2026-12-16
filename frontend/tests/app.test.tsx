@@ -493,3 +493,31 @@ it.each([false, true])("restores the terminal steps and warnings (editor ran: %s
   expect(screen.getByTestId("step-editor").textContent).toBe(editor.textContent);
   expect(screen.getByTestId("step-editor").dataset.status).toBe(editor.dataset.status);
 });
+
+it("keeps ADLC aggregates and individual durations, with version buttons as the only selectors (FE-30)", async () => {
+  const versions = [120, 350, 80];
+  const streams = versions.map((duration, index) => sseForResult({
+    ...makeResult(), run_id: `run_adlc_${index}`,
+  }).replace('"duration_ms":250', `"duration_ms":${duration}`));
+  mockApi(true, () => new Response(streams.shift()));
+  render(<App />);
+  await openDev();
+  await submit("dev-quick-run-btn");
+  await submit("dev-quick-run-btn");
+  click("dev-toggle-verify");
+  await submit("dev-quick-run-btn");
+  click("dev-tab-adlc");
+  expect(screen.getByText("Avg Latency: 235 ms")).toBeTruthy();
+  expect(screen.getByTestId("adlc-run-run_adlc_0").textContent).toContain("120 ms");
+  expect(screen.getByTestId("adlc-run-run_adlc_1").textContent).toContain("350 ms");
+  expect(screen.queryByTestId("adlc-run-run_adlc_2")).toBeNull();
+  const alternate = screen.getByRole("button", { name: /-noverify$/ });
+  for (const group of screen.getAllByRole("img").flatMap((chart) => [...chart.querySelectorAll("g")])) {
+    fireEvent.click(group);
+  }
+  expect(alternate.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(alternate);
+  expect(alternate.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByText("Avg Latency: 80 ms")).toBeTruthy();
+  expect(screen.getByTestId("adlc-run-run_adlc_2").textContent).toContain("80 ms");
+});
