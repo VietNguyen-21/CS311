@@ -199,9 +199,90 @@ class CorpusIndex:
         return mean / max(float(np.linalg.norm(mean)), 1e-12)
 
 
-def allowed_for_profile(article: Article, profile: Profile) -> bool:
+# Small deterministic alias map widening profile interests for retrieval recall.
+INTEREST_EXPANSIONS: dict[str, tuple[str, ...]] = {
+    "llm": ("large language model",),
+    "large language model": ("llm",),
+    "ai": ("artificial intelligence", "trí tuệ nhân tạo"),
+    "artificial intelligence": ("ai", "trí tuệ nhân tạo"),
+    "trí tuệ nhân tạo": ("ai", "artificial intelligence"),
+    "rag": ("retrieval augmented generation",),
+    "retrieval augmented generation": ("rag",),
+    "machine learning": ("ml",),
+    "ml": ("machine learning",),
+    "nlp": ("natural language processing",),
+    "natural language processing": ("nlp",),
+}
+
+
+def expand_interest(interest: str) -> list[str]:
+    """The interest plus aliases whose key tokens occur inside the interest."""
+    interest_tokens = set(tokens(interest))
+    candidates = [interest.strip()] if interest.strip() else []
+    for key, synonyms in INTEREST_EXPANSIONS.items():
+        if set(tokens(key)) <= interest_tokens:
+            candidates.extend(synonyms)
+    seen: set[str] = set()
+    result: list[str] = []
+    for candidate in candidates:
+        folded = candidate.lower()
+        if folded not in seen:
+            seen.add(folded)
+            result.append(candidate)
+    return result
+
+
+def expanded_interests(profile: Profile) -> list[str]:
+    """All profile interests and aliases, deduplicated in stable profile order."""
+    seen: set[str] = set()
+    result: list[str] = []
+    for interest in profile.interests:
+        for candidate in expand_interest(interest):
+            folded = candidate.lower()
+            if folded not in seen:
+                seen.add(folded)
+                result.append(candidate)
+    return result
+
+
+def expanded_query(profile: Profile) -> str:
+    """Retrieval query widened with deterministic interest aliases."""
+    parts = expanded_interests(profile)
+    if profile.description:
+        parts.append(profile.description)
+    return " ".join(parts)
+
+
+def matched_keywords(article: Article, profile: Profile) -> list[str]:
+    """Interests/aliases sharing a token with the article title or content.
+
+    Plain strings only (no markup); the caller renders highlighting from them.
+    """
+    article_tokens = set(tokens(article.title + " " + article.content))
+    return [
+        keyword
+        for keyword in expanded_interests(profile)
+        if set(tokens(keyword)) & article_tokens
+    ]
+
+
+def allowed_for_profile(article: Article, profile: Profile, *, supplied: bool = False) -> bool:
     text = (article.title + " " + article.content).lower()
-    return not any(term.lower().strip() in text for term in profile.excluded_topics if term.strip())
+    if any(term.lower().strip() in text for term in profile.excluded_topics if term.strip()):
+        return False
+    filters = profile.filters
+    if filters.content_kinds and article.content_kind not in filters.content_kinds:
+        return False
+    if filters.languages and article.language is not None:
+        if article.language.lower() not in {language.lower() for language in filters.languages}:
+            return False
+    # source_ids allow-lists stored-corpus articles by typed source_id. Articles
+    # supplied in the request always pass; paste/upload pass as the fallback
+    # when the pipeline cannot tell supplied articles apart.
+    if filters.source_ids and not supplied and article.origin_type not in ("paste", "upload"):
+        if article.source_id not in filters.source_ids:
+            return False
+    return True
 
 
 def extractive_sentences(article: Article, query: str, limit: int = 3) -> list[tuple[int, str]]:

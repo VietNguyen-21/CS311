@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import queue
+import threading
 import time
 import uuid
 from asyncio import CancelledError
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import timedelta
 from importlib.metadata import version
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
@@ -29,10 +31,29 @@ from veribrief.core.models import (
 from veribrief.core.text import sentences, suspicious, tokens
 from veribrief.rag.decisions import DecisionEngine, validate_evidence
 from veribrief.rag.providers import ProviderError, ProviderSession
-from veribrief.rag.retrieval import CorpusIndex, allowed_for_profile, extractive_sentences
+from veribrief.rag.retrieval import (
+    CorpusIndex,
+    allowed_for_profile,
+    expanded_query,
+    extractive_sentences,
+    matched_keywords,
+)
 from veribrief.storage.base import Repository
 
 PROMPT_VERSION = "p1"
+
+NODE_NAMES = (
+    "load",
+    "retrieve",
+    "deduplicate",
+    "rank",
+    "history",
+    "writer",
+    "claim_extractor",
+    "verifier",
+    "editor",
+    "finalize",
+)
 
 
 class _NodeCancelled(Exception):
@@ -139,7 +160,10 @@ class Pipeline:
         self.candidates: list[dict] = []
         self.index: CorpusIndex | None = None
         self.rounds = 0
-        self._contradicted_claim_ids: set[tuple[str, str]] = set()
+        self._event_queue: queue.Queue[dict[str, Any]] | None = None
+        self._emitted_warnings: set[str] = set()
+        self._stream_error: BaseException | None = None
+        self._error_code: str | None = None
         self.started = time.perf_counter()
         if options.dataset == "demo":
             self.run.warnings.append(
@@ -156,30 +180,74 @@ class Pipeline:
         if not options.verify:
             self.run.warnings.append("ABLATION: verification is disabled; output is explicitly unverified.")
 
+    def _emit(self, event: str, **fields: Any) -> None:
+        if self._event_queue is not None:
+            self._event_queue.put({"event": event, "type": event, **fields})
+
+    def _emit_new_warnings(self, stage: str | None) -> None:
+        for warning in list(self.run.warnings):
+            if warning not in self._emitted_warnings:
+                self._emitted_warnings.add(warning)
+                self._emit("warning", code="warning", message=warning, stage=stage)
+
+    def _node_round(self, name: str) -> int | None:
+        if name == "verifier":
+            return self.rounds
+        if name == "editor":
+            return self.rounds + 1
+        return None
+
+    def _redact(self, text: str) -> str:
+        redacted = text
+        for secret in [
+            self.credentials.llm_api_key.get_secret_value(),
+            self.credentials.jev_api_key.get_secret_value(),
+            self.credentials.llm_base_url,
+        ]:
+            if secret:
+                redacted = redacted.replace(secret, "[REDACTED]")
+        return redacted
+
     def _node(self, name: str, fn):
         def wrapped(state: State):
             started = time.perf_counter()
+            round_no = self._node_round(name)
+            self._emit("node_started", node=name, stage=name, round=round_no)
             try:
                 result = fn(state) or {}
+                duration_ms = (time.perf_counter() - started) * 1000
+                message = result.pop("message", name + " complete")
                 self.run.trace.append(
-                    Trace(
-                        stage=name,
-                        status="ok",
-                        message=result.pop("message", name + " complete"),
-                        duration_ms=(time.perf_counter() - started) * 1000,
-                    )
+                    Trace(stage=name, status="ok", message=message, duration_ms=duration_ms)
                 )
                 self.run.usage = list(self.session.usage)
                 self.run.decisions = self.engine.records + self.session.responses
+                self._emit_new_warnings(name)
+                self._emit(
+                    "node_finished",
+                    node=name,
+                    stage=name,
+                    round=round_no,
+                    status="ok",
+                    duration_ms=duration_ms,
+                    message=message,
+                )
                 return result
             except (Exception, CancelledError) as exc:
+                duration_ms = (time.perf_counter() - started) * 1000
+                message = "Stage failed; no verified brief was published"
                 self.run.trace.append(
-                    Trace(
-                        stage=name,
-                        status="failed",
-                        message="Stage failed; no verified brief was published",
-                        duration_ms=(time.perf_counter() - started) * 1000,
-                    )
+                    Trace(stage=name, status="failed", message=message, duration_ms=duration_ms)
+                )
+                self._emit_new_warnings(name)
+                self._emit(
+                    "node_finished",
+                    node=name,
+                    stage=name,
+                    round=round_no,
+                    status="failed",
+                    duration_ms=duration_ms,
+                    message=message,
                 )
                 if isinstance(exc, CancelledError):
                     raise _NodeCancelled from exc
@@ -187,7 +255,96 @@ class Pipeline:
 
         return wrapped
 
+    def _result_run(self) -> dict[str, Any]:
+        # Evidence-gated projection only: no decisions, no pre-verification claims.
+        snapshot = self.run.model_copy(deep=True, update={"decisions": []})
+        for item in snapshot.items:
+            item.initial_claims = []
+            if snapshot.status != "completed" or not snapshot.options.verify:
+                item.summary = ""
+            if snapshot.status != "completed":
+                item.claims = []
+        payload = snapshot.model_dump(mode="json")
+        payload.pop("decisions", None)
+        for item in payload["items"]:
+            item.pop("initial_claims", None)
+        return payload
+
+    def _error_fields(self, message: str, code: str) -> dict[str, Any]:
+        stage = next(
+            (trace.stage for trace in reversed(self.run.trace) if trace.status == "failed"), None
+        )
+        return {
+            "code": code,
+            "message": message,
+            "stage": stage,
+            "error": {"code": code, "message": message, "stage": stage},
+        }
+
     def execute(self) -> DigestRun:
+        for _ in self.stream():
+            pass
+        if self.run.status == "cancelled":
+            raise CancelledError
+        if self._stream_error is not None and not isinstance(self._stream_error, CancelledError):
+            raise self._stream_error
+        return self.run
+
+    def stream(self) -> Iterator[dict[str, Any]]:
+        events: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self._event_queue = events
+        self._stream_error = None
+
+        def _target() -> None:
+            try:
+                self._run_graph()
+            except BaseException as exc:  # surfaced to execute()/fallback events below
+                self._stream_error = exc
+            finally:
+                events.put(None)
+
+        # Worker thread + queue bridge: synchronous nodes emit progress while
+        # the caller drains events (mirrors the documented SSE bridge).
+        threading.Thread(target=_target, daemon=True).start()
+        seq = 0
+        done_emitted = False
+        try:
+            while True:
+                event = events.get()
+                if event is None:
+                    break
+                stamped = {"run_id": self.run.run_id, **event, "seq": seq}
+                seq += 1
+                done_emitted = done_emitted or event.get("event") == "done"
+                yield stamped
+            if self._stream_error is not None and not done_emitted:
+                exc = self._stream_error
+                if isinstance(exc, CancelledError):
+                    code, message, status = "cancelled", "Run cancelled", "cancelled"
+                else:
+                    code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
+                    message = (
+                        self._redact(str(exc))
+                        if isinstance(exc, (ProviderError, ValueError, RuntimeError))
+                        else "Unexpected pipeline error; inspect local test diagnostics"
+                    )
+                    status = "failed"
+                for name, fields in (
+                    ("error", self._error_fields(message, code)),
+                    ("done", {"status": status, "duration_ms": (time.perf_counter() - self.started) * 1000}),
+                ):
+                    yield {
+                        "run_id": self.run.run_id,
+                        "event": name,
+                        "type": name,
+                        **fields,
+                        "seq": seq,
+                    }
+                    seq += 1
+        finally:
+            self._event_queue = None
+
+    def _run_graph(self) -> None:
         graph = StateGraph(State)
         for name, fn in [
             ("load", self.load),
@@ -203,16 +360,7 @@ class Pipeline:
         ]:
             graph.add_node(name, self._node(name, fn))
         graph.add_edge(START, "load")
-        sequence = [
-            "load",
-            "retrieve",
-            "deduplicate",
-            "rank",
-            "history",
-            "writer",
-            "claim_extractor",
-            "verifier",
-        ]
+        sequence = list(NODE_NAMES[:8])
         for a, b in zip(sequence, sequence[1:], strict=False):
             graph.add_edge(a, b)
         graph.add_conditional_edges(
@@ -222,42 +370,70 @@ class Pipeline:
         )
         graph.add_edge("editor", "verifier")
         graph.add_edge("finalize", END)
+        cancelled = False
         try:
             self.store.save_run(self.run)
+            self._emit(
+                "run_started",
+                run_mode="byok" if self.credentials.has_llm else "local",
+                backend=self.run.backend,
+                verification_backend=self.run.verification_backend,
+                input_articles=len(self._input_articles) if self._input_articles is not None else None,
+                nodes=list(NODE_NAMES),
+            )
+            self._emit_new_warnings(None)
             try:
                 graph.compile().invoke(
                     {"run_id": self.run.run_id, "needs_revision": False}, {"recursion_limit": 25}
                 )
-            except (CancelledError, _NodeCancelled) as exc:
+            except (CancelledError, _NodeCancelled):
                 self._finish_interrupted("cancelled")
-                raise CancelledError from exc
+                cancelled = True
             except Exception as exc:
+                self._error_code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
                 self._finish_interrupted("failed", exc)
-            finally:
-                if self.run.status in {"completed", "failed", "cancelled"}:
-                    self.store.save_run(self.run)
+            if self.run.status in {"completed", "failed", "cancelled"}:
+                self.store.save_run(self.run)
         finally:
             if self.owns_session:
                 self.session.close()
-        return self.run
+        if self.run.status == "completed":
+            payload = self._result_run()
+            self._emit("result", status="completed", run=payload, result=payload)
+        elif self.run.status in {"failed", "cancelled"}:
+            if self.run.status == "cancelled":
+                code, message = "cancelled", "Run cancelled"
+            else:
+                code = self._error_code or "pipeline_error"
+                message = self.run.error or "Unexpected pipeline error; inspect local test diagnostics"
+            self._emit("error", **self._error_fields(self._redact(message), code))
+        self._emit(
+            "done",
+            status=self.run.status,
+            duration_ms=float(
+                self.run.metrics.get("duration_ms")
+                or (time.perf_counter() - self.started) * 1000
+            ),
+        )
+        if cancelled:
+            raise CancelledError
 
     def _finish_interrupted(self, status: str, exc: Exception | None = None) -> None:
         self.run.status = status
         if exc is not None:
-            self.run.error = (
+            message = (
                 str(exc)
                 if isinstance(exc, (ProviderError, ValueError, RuntimeError))
                 else "Unexpected pipeline error; inspect local test diagnostics"
             )
-            for secret in [
-                self.credentials.llm_api_key.get_secret_value(),
-                self.credentials.jev_api_key.get_secret_value(),
-            ]:
-                if secret:
-                    self.run.error = self.run.error.replace(secret, "[REDACTED]")
+            self.run.error = self._redact(message)
         self.run.usage = list(self.session.usage)
         self.run.metrics.update(
-            {"duration_ms": (time.perf_counter() - self.started) * 1000, "api_calls": self.session.calls}
+            {
+                "duration_ms": (time.perf_counter() - self.started) * 1000,
+                "api_calls": self.session.calls,
+                "contradicted_claims": sum(len(item.contradicted_claims) for item in self.run.items),
+            }
         )
 
     def load(self, state):
@@ -270,11 +446,20 @@ class Pipeline:
         _require_unique_article_ids(raw)
         corpus = [a for a in raw if a.published_at <= now]
         self.by_id = {a.id: a for a in corpus}
+        supplied_ids = (
+            {article.id for article in self._input_articles} if self._input_articles is not None else set()
+        )
         self.current = [
-            a for a in corpus if cutoff <= a.published_at and allowed_for_profile(a, self.run.profile)
+            a
+            for a in corpus
+            if cutoff <= a.published_at
+            and allowed_for_profile(a, self.run.profile, supplied=a.id in supplied_ids)
         ]
         self.archive = [
-            a for a in corpus if a.published_at < cutoff and allowed_for_profile(a, self.run.profile)
+            a
+            for a in corpus
+            if a.published_at < cutoff
+            and allowed_for_profile(a, self.run.profile, supplied=a.id in supplied_ids)
         ]
         self.run.metrics.update(
             {
@@ -293,7 +478,7 @@ class Pipeline:
 
     def retrieve(self, state):
         self.index = CorpusIndex(self.current, self.options.embedding, self.credentials.embedding_model)
-        self.candidates = self.index.search(self.run.profile.query, self.options.candidate_k)
+        self.candidates = self.index.search(expanded_query(self.run.profile), self.options.candidate_k)
         self.run.metrics.update(
             {
                 "candidates": len(self.candidates),
@@ -348,21 +533,77 @@ class Pipeline:
         ranked = self.engine.rank(
             self.run.profile, articles, {r["article_id"]: r["score"] for r in self.candidates}
         )
-        for row in ranked[: self.options.top_k]:
-            a = self.by_id[row["article_id"]]
+        ranked_by_id = {row["article_id"]: row for row in ranked}
+        group_by_member = {
+            member_id: group for group in self.groups.values() for member_id in group
+        }
+        used: set[str] = set()
+
+        def append_item(
+            article: Article,
+            *,
+            tier: str,
+            keywords: list[str],
+            score: float,
+            reason: str,
+        ) -> None:
+            group = group_by_member.get(article.id, [article.id])
             self.run.items.append(
                 DigestItem(
-                    id=stable_id(self.run.run_id + a.id, "item_"),
-                    title=a.title,
-                    article_ids=self.groups[a.id],
-                    url=a.url,
-                    source=a.source,
-                    published_at=a.published_at,
-                    content_kind=a.content_kind,
-                    rank_score=row["score"],
-                    ranking_reason=row["reason"],
+                    id=stable_id(self.run.run_id + article.id, "item_"),
+                    title=article.title,
+                    article_ids=group,
+                    url=article.url,
+                    source=article.source,
+                    published_at=article.published_at,
+                    content_kind=article.content_kind,
+                    rank_score=score,
+                    ranking_reason=reason,
+                    match_tier=tier,  # type: ignore[arg-type]
+                    matched_keywords=keywords,
                 )
             )
+            used.update(group)
+
+        for row in ranked:
+            if len(self.run.items) >= self.options.top_k:
+                break
+            article = self.by_id[row["article_id"]]
+            keywords = matched_keywords(article, self.run.profile)
+            if not keywords:
+                continue
+            append_item(
+                article,
+                tier="in_profile",
+                keywords=keywords,
+                score=row["score"],
+                reason=row["reason"],
+            )
+        if len(self.run.items) < self.options.top_k:
+            # Remaining allowed articles: inside `days`, published <= as_of and
+            # passing profile filters is exactly the `load` current set.
+            fill_pool = [
+                article
+                for article in self.current
+                if article.id not in used and not matched_keywords(article, self.run.profile)
+            ]
+            fill_pool.sort(key=lambda article: article.id)
+            fill_pool.sort(key=lambda article: article.published_at, reverse=True)
+            for article in fill_pool:
+                if len(self.run.items) >= self.options.top_k:
+                    break
+                if article.id in used:
+                    continue
+                row = ranked_by_id.get(article.id)
+                append_item(
+                    article,
+                    tier="filter_fill",
+                    keywords=[],
+                    score=row["score"] if row else 0.0,
+                    reason=row["reason"]
+                    if row
+                    else "Filter fill: allowed article with no profile keyword match",
+                )
         return {"message": f"Selected {len(self.run.items)} stories for {self.run.profile.name}"}
 
     def history(self, state):
@@ -417,7 +658,7 @@ class Pipeline:
                 article = self.by_id[item.article_ids[0]]
                 if self.run.mode == "demo":
                     item.summary = " ".join(
-                        text for _, text in extractive_sentences(article, self.run.profile.query)
+                        text for _, text in extractive_sentences(article, expanded_query(self.run.profile))
                     )
                 else:
                     output = self.session.structured(
@@ -474,11 +715,15 @@ class Pipeline:
                     if item.claims
                     else []
                 )
-                self._contradicted_claim_ids.update(
-                    (item.id, claim.id)
-                    for claim in item.claims
-                    if claim.verdict == "contradicted" and self._has_safe_evidence(claim)
-                )
+                known = {claim.id for claim in item.contradicted_claims}
+                for claim in item.claims:
+                    if (
+                        claim.id not in known
+                        and claim.verdict == "contradicted"
+                        and self._has_safe_evidence(claim)
+                    ):
+                        item.contradicted_claims.append(claim.model_copy(deep=True))
+                        known.add(claim.id)
                 if any(c.verdict != "supported" or not validate_evidence(c, self.by_id) for c in item.claims):
                     needs = True
             if self.rounds == 0:
@@ -530,7 +775,8 @@ class Pipeline:
             else:
                 item.status = "unverified"
             # Render only checked atomic claims; writer text cannot sneak unverified content into publication.
-            item.summary = " ".join(c.text for c in item.claims)
+            # verify=False (dev only): summary stays empty, claims kept unpublished.
+            item.summary = " ".join(c.text for c in item.claims) if self.options.verify else ""
             if self.options.translate and item.claims:
                 if self.run.mode != "live":
                     self.run.warnings.append(
@@ -561,7 +807,7 @@ class Pipeline:
                 "published_claim_count": len(final),
                 "supported_claim_count": sum(c.verdict == "supported" for c in final),
                 "supported_claims": len(final) if self.options.verify else 0,
-                "contradicted_claims": len(self._contradicted_claim_ids),
+                "contradicted_claims": sum(len(i.contradicted_claims) for i in self.run.items),
                 "rejected_claim_count": initial_bad + dropped,
                 "correction_rounds": self.rounds,
                 "unsupported_rate_before": initial_bad / len(initial)
