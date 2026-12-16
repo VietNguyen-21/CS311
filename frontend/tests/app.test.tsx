@@ -568,3 +568,40 @@ it("keeps the Studio draft across tabs and clears it on reset and exit (FE-32)",
   click("dev-tab-inputs");
   expect(input("Nội dung văn bản nguồn").value).toBe("");
 });
+
+it.each(["model", "api-key", "base-url", "mode"] as const)(
+  "aborts the old BYOK probe when changing %s and applies only the latest reply (FE-33)",
+  async (field) => {
+    const probes: { signal: AbortSignal; reply: (model: string) => void }[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
+      if (url === "/api/health") return Promise.resolve(Response.json(health(false)));
+      if (url !== "/api/byok/probe" || !init?.signal) throw new Error(`Unexpected fetch: ${url}`);
+      const signal = init.signal;
+      return new Promise<Response>((resolve) => probes.push({
+        signal,
+        reply: (model) => resolve(Response.json({
+          ok: true, provider_host: "example.com", model, model_listed: true, latency_ms: 10,
+        })),
+      }));
+    }));
+    render(<App />);
+    openByok();
+    fireEvent.change(screen.getByTestId("byok-api-key-input"), { target: { value: "fixture-key-for-test-only" } });
+    click("byok-probe-btn");
+    if (field === "mode") {
+      click("engine-option-local");
+      click("engine-option-byok");
+    } else {
+      const value = { model: "new-model", "api-key": "replacement-test-fixture", "base-url": "https://example.com" }[field];
+      fireEvent.change(screen.getByTestId(`byok-${field}-input`), { target: { value } });
+    }
+    expect(probes[0].signal.aborted).toBe(true);
+    click("byok-probe-btn");
+    expect(probes).toHaveLength(2);
+    await act(async () => probes[0].reply("stale-probe"));
+    expect(screen.queryByTestId("byok-probe-status")).toBeNull();
+    expect(screen.getByTestId<HTMLButtonElement>("byok-probe-btn").disabled).toBe(true);
+    await act(async () => probes[1].reply("current-probe"));
+    expect(screen.getByTestId("byok-probe-status").textContent).toContain("current-probe");
+  },
+);

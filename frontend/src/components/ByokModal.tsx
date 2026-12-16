@@ -104,6 +104,7 @@ export function ByokModal({
   useEffect(() => {
     const keyInput = keyInputRef.current;
     if (open) {
+      setProbing(false);
       const hasExistingKey = value.apiKey.trim().length > 0;
       setMode(hasExistingKey ? "byok" : "local");
       setApiKey(value.apiKey);
@@ -127,8 +128,6 @@ export function ByokModal({
         }
       }
     } else if (wasOpenRef.current) {
-      probeAbortRef.current?.abort();
-      probeAbortRef.current = null;
       setProbing(false);
       setApiKey("");
       setProbeFeedback(null);
@@ -141,6 +140,7 @@ export function ByokModal({
     wasOpenRef.current = open;
     return () => {
       probeAbortRef.current?.abort();
+      probeAbortRef.current = null;
       if (keyInput) {
         keyInput.value = "";
       }
@@ -180,6 +180,13 @@ export function ByokModal({
     model: model.trim() || undefined,
   });
 
+  const invalidateProbe = () => {
+    probeAbortRef.current?.abort();
+    probeAbortRef.current = null;
+    setProbing(false);
+    setProbeFeedback(null);
+  };
+
   const handleProbe = async () => {
     const draft = readDraft();
     const validationError = validateByokDraft(draft, true);
@@ -199,10 +206,10 @@ export function ByokModal({
 
     try {
       const response = await probeByok(draft, controller.signal);
-      if (controller.signal.aborted) return;
+      if (probeAbortRef.current !== controller || controller.signal.aborted) return;
       setProbeFeedback(formatProbeResult(response));
     } catch (err: unknown) {
-      if (controller.signal.aborted || isAbortError(err)) return;
+      if (probeAbortRef.current !== controller || controller.signal.aborted || isAbortError(err)) return;
       const msg =
         err instanceof ApiError
           ? formatErrorMessage(err.code, err.message)
@@ -239,14 +246,12 @@ export function ByokModal({
   };
 
   const handleClear = () => {
-    probeAbortRef.current?.abort();
-    setProbing(false);
+    invalidateProbe();
     setApiKey("");
     if (keyInputRef.current) keyInputRef.current.value = "";
     setBaseUrl("");
     setModel("");
     setError(null);
-    setProbeFeedback(null);
     setClearedNotice(true);
     setMode("local");
     onClear();
@@ -331,6 +336,7 @@ export function ByokModal({
           data-testid="engine-option-local"
           aria-pressed={mode === "local"}
           onClick={() => {
+            if (mode !== "local") invalidateProbe();
             setMode("local");
             setError(null);
           }}
@@ -353,6 +359,7 @@ export function ByokModal({
           data-testid="engine-option-byok"
           aria-pressed={mode === "byok"}
           onClick={() => {
+            if (mode !== "byok") invalidateProbe();
             setMode("byok");
             setError(null);
             setClearedNotice(false);
@@ -388,7 +395,7 @@ export function ByokModal({
                 onChange={(event) => {
                   setBaseUrl(event.target.value);
                   setError(null);
-                  setProbeFeedback(null);
+                  invalidateProbe();
                 }}
                 autoComplete="off"
                 spellCheck={false}
@@ -408,7 +415,7 @@ export function ByokModal({
                 onChange={(event) => {
                   setModel(event.target.value);
                   setError(null);
-                  setProbeFeedback(null);
+                  invalidateProbe();
                 }}
                 autoComplete="off"
                 spellCheck={false}
@@ -430,7 +437,7 @@ export function ByokModal({
                   onChange={(event) => {
                     setApiKey(event.target.value);
                     setError(null);
-                    setProbeFeedback(null);
+                    invalidateProbe();
                     setClearedNotice(false);
                   }}
                   autoComplete="off"
