@@ -9,10 +9,12 @@ from datetime import UTC, datetime
 from queue import Empty, Queue
 from threading import Event, Thread
 
+from veribrief.core.models import DigestRun
+
 from .errors import WorkbenchError
 
 SSEEvent = tuple[str, dict]
-_JOIN_TIMEOUT_S = 1.0
+_CLEANUP_GRACE_S = 1.0
 
 
 def elapsed_ms(started: float) -> float:
@@ -32,17 +34,18 @@ class SSEBridge:
     def __init__(self, deadline: float) -> None:
         self.deadline = deadline
         self.queue: Queue[tuple[SSEEvent, ...]] = Queue()
-        self._stop = Event()
+        self.snapshot: DigestRun | None = None
+        self.cancel_event = Event()
         self.advance = Event()
 
     def cancel(self) -> None:
-        self._stop.set()
+        self.cancel_event.set()
         self.advance.set()
 
     def stopped(self) -> bool:
         if time.monotonic() >= self.deadline:
             self.cancel()
-        return self._stop.is_set()
+        return self.cancel_event.is_set()
 
     def emit(self, event: str, **payload) -> None:
         if not self.stopped():
@@ -58,12 +61,14 @@ def stream_sse(
     run_timeout_s: float,
     keepalive_s: float,
     work: Callable[[SSEBridge, float], None],
+    save: Callable[[DigestRun | None, bool, float], None],
 ) -> Iterator[str]:
     started = time.monotonic()
     deadline = started + run_timeout_s
     bridge = SSEBridge(deadline)
     worker = Thread(target=work, args=(bridge, started), name=f"veribrief-{run_id}", daemon=True)
     seq = 0
+    terminal = False
 
     def frame(kind: str, payload: dict) -> str:
         timestamp = clock().astimezone(UTC).isoformat().replace("+00:00", "Z")
@@ -79,18 +84,29 @@ def stream_sse(
                 if time.monotonic() < deadline:
                     yield ": ping\n\n"
                 continue
-            if len(frames) == 1 and bridge.stopped():
+            if bridge.stopped():
                 break
+            terminal = len(frames) == 2
+            if terminal:
+                try:
+                    save(bridge.snapshot, False, started)
+                except Exception:
+                    frames = error_events(WorkbenchError("internal_error"), started)
             for kind, payload in frames:
                 yield frame(kind, payload)
                 seq += 1
-            if len(frames) == 2:
+            if terminal:
                 return
             bridge.advance.set()
     finally:
         bridge.cancel()
-        # Interrupted synchronous operations relinquish resources at the next event.
-        worker.join(_JOIN_TIMEOUT_S)
+        # The worker releases network resources before the reader closes storage.
+        worker.join(run_timeout_s + _CLEANUP_GRACE_S)
+        if not terminal:
+            try:
+                save(bridge.snapshot, True, started)
+            except Exception:
+                raise WorkbenchError("internal_error") from None
     for kind, payload in error_events(WorkbenchError("timeout"), started):
         yield frame(kind, payload)
         seq += 1

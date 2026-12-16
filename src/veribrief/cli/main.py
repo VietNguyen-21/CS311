@@ -12,8 +12,10 @@ import json
 import os
 import sys
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -22,7 +24,6 @@ from pydantic import ValidationError
 
 from veribrief.core.config import data_directory
 from veribrief.core.models import utcnow
-from veribrief.ingestion.fetcher import SafeFetcher
 from veribrief.services import (
     BriefRequest,
     BriefResult,
@@ -31,13 +32,13 @@ from veribrief.services import (
     WorkbenchError,
     export_json,
     export_markdown,
-    refresh_corpus,
 )
+from veribrief.services.annotations import add_annotation, list_annotations
+from veribrief.services.refresh import build_fetcher, refresh_with_fetcher
 from veribrief.storage.sqlite import SQLiteRepository
 
 from .evaluate import (
     CliUsageError,
-    OptionUnavailableError,
     cmd_ablate,
     cmd_eval,
     cmd_experiment,
@@ -73,12 +74,6 @@ def _workbench(repo: Any, ctx: _Context) -> Workbench:
     if ctx.clock is not None:
         kwargs["clock"] = ctx.clock
     return Workbench(repo, dev_mode=True, deployed=False, **kwargs)
-
-
-def _make_fetcher(ctx: _Context) -> Any:
-    if ctx.fetcher_factory is not None:
-        return ctx.fetcher_factory()
-    return SafeFetcher()
 
 
 def _now(ctx: _Context) -> datetime:
@@ -165,23 +160,24 @@ def _cmd_brief(args: Any, ctx: _Context) -> int:
     error_payload: dict[str, Any] | None = None
     with SQLiteRepository(_repo_path(args)) as repo:
         workbench = _workbench(repo, ctx)
-        for frame in workbench.stream_brief(request, headers, uploads):
-            if frame == ": ping\n\n":
-                continue
-            event, payload = _parse_frame(frame)
-            if payload is None:
-                continue
-            if event == "node_started":
-                print(str(payload.get("node", "")), file=sys.stderr)
-            elif event == "warning":
-                code_text = str(payload.get("code", ""))
-                message = str(payload.get("message", ""))
-                suffix = f"{code_text}: {message}" if code_text not in {"", "warning"} else message
-                print(f"warning: {suffix}", file=sys.stderr)
-            elif event == "result":
-                result_payload = payload
-            elif event == "error" and isinstance(payload.get("error"), dict):
-                error_payload = payload["error"]
+        with closing(workbench.stream_brief(request, headers, uploads)) as stream:
+            for frame in stream:
+                if frame == ": ping\n\n":
+                    continue
+                event, payload = _parse_frame(frame)
+                if payload is None:
+                    continue
+                if event == "node_started":
+                    print(str(payload.get("node", "")), file=sys.stderr)
+                elif event == "warning":
+                    code_text = str(payload.get("code", ""))
+                    message = str(payload.get("message", ""))
+                    suffix = f"{code_text}: {message}" if code_text not in {"", "warning"} else message
+                    print(f"warning: {suffix}", file=sys.stderr)
+                elif event == "result":
+                    result_payload = payload
+                elif event == "error" and isinstance(payload.get("error"), dict):
+                    error_payload = payload["error"]
     if error_payload is not None:
         print(f"error: {error_payload.get('code', 'internal_error')}: "
               f"{error_payload.get('message', 'Unexpected error.')}", file=sys.stderr)
@@ -199,7 +195,7 @@ def _cmd_brief(args: Any, ctx: _Context) -> int:
     if args.json:
         print(json.dumps(result.model_dump(mode="json"), ensure_ascii=False, indent=2))
     else:
-        markdown = export_markdown(result)
+        markdown = result.export_markdown
         sys.stdout.write(markdown if markdown.endswith("\n") else markdown + "\n")
     return 0
 
@@ -220,34 +216,22 @@ def _cmd_export(args: Any, ctx: _Context) -> int:
 
 def _cmd_refresh(args: Any, ctx: _Context) -> int:
     with SQLiteRepository(_repo_path(args)) as repo:
-        fetcher = _make_fetcher(ctx)
-        try:
-            summary = refresh_corpus(repo, fetcher=fetcher, now=_now(ctx), purge_only=args.purge_only)
-        finally:
-            close = getattr(fetcher, "close", None)
-            if callable(close):
-                close()
+        summary = refresh_with_fetcher(
+            repo, now=_now(ctx), purge_only=args.purge_only,
+            fetcher_factory=ctx.fetcher_factory or build_fetcher,
+        )
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
 
 
 def _cmd_annotate(args: Any, ctx: _Context) -> int:
     with SQLiteRepository(_repo_path(args)) as repo:
-        if repo.get_run(args.run_id) is None:
-            raise CliUsageError("run not found")
         if args.list:
-            feedback = repo.list_feedback(args.run_id)
+            feedback = list_annotations(repo, args.run_id)
             print(json.dumps([item.model_dump(mode="json") for item in feedback],
                              ensure_ascii=False, indent=2))
             return 0
-        if not args.claim or not args.label:
-            raise CliUsageError("--claim and --label are required unless --list is used")
-        if args.note is not None and len(args.note) > 2000:
-            raise CliUsageError("invalid annotation")
-        try:
-            feedback_id = repo.add_feedback(args.run_id, args.claim, args.label, args.note)
-        except ValueError:
-            raise CliUsageError("invalid annotation") from None
+        feedback_id = add_annotation(repo, args.run_id, args.claim, args.label, args.note)
     print(json.dumps({"id": feedback_id}, ensure_ascii=False))
     return 0
 
@@ -338,7 +322,7 @@ def main(
     effective_provider = provider_transport if provider_transport is not None else transport
     effective_factory = fetcher_factory
     if effective_factory is None and transport is not None:
-        effective_factory = lambda transport=transport: SafeFetcher(transport=transport)  # noqa: E731
+        effective_factory = partial(build_fetcher, transport=transport)
     ctx = _Context(effective_provider, effective_factory, clock)
     try:
         if args.command == "brief":
@@ -350,32 +334,19 @@ def main(
         if args.command == "annotate":
             return _cmd_annotate(args, ctx)
         if args.command == "eval":
-            return cmd_eval(args, ctx.provider_transport)
+            return cmd_eval(args, ctx.provider_transport, ctx.clock or utcnow)
         if args.command == "ablate":
-            return cmd_ablate(args, ctx.provider_transport)
+            return cmd_ablate(args, ctx.provider_transport, ctx.clock or utcnow)
         if args.command == "experiment":
-            return cmd_experiment(args, ctx.provider_transport)
+            return cmd_experiment(args, ctx.provider_transport, ctx.clock or utcnow)
         print(_INTERNAL, file=sys.stderr)
         return 1
     except CliUsageError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except OptionUnavailableError as exc:
-        print(f"error: option_unavailable: {exc}", file=sys.stderr)
-        return 3
     except WorkbenchError as exc:
         print(f"error: {exc.code}: {exc.message}", file=sys.stderr)
         return 3
-    except RuntimeError as exc:
-        if "Sentence Transformers is not installed" in str(exc):
-            print(
-                "error: option_unavailable: Sentence Transformers is not installed; "
-                "needs the 'models' extra (uv sync --extra models)",
-                file=sys.stderr,
-            )
-            return 3
-        print(_INTERNAL, file=sys.stderr)
-        return 1
     except BrokenPipeError:
         return 1
     except Exception:

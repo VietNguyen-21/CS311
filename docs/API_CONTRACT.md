@@ -171,6 +171,7 @@ data: {"run_id":"run_3f9c0a1b2c3d4e5f","seq":9,"ts":"2026-12-15T08:00:02Z","node
 | Field | Type | Notes |
 | :--- | :--- | :--- |
 | `run_id`, `created_at`, `status` | from `DigestRun` | `status == "completed"` |
+| `verified` | bool | From `DigestRun.options.verify`, including when `items` is empty |
 | `run_mode` | `"local" \| "byok"` | Derived from key presence |
 | `backend`, `verification_backend` | str | From `DigestRun` |
 | `profile` | `Profile` | Normalised profile actually used |

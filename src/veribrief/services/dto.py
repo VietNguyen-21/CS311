@@ -175,6 +175,7 @@ class BriefResult(Record):
     run_id: str
     created_at: AwareDatetime
     status: Literal["completed"]
+    verified: bool
     run_mode: RunMode
     backend: str
     verification_backend: str

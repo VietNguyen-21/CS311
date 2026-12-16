@@ -251,7 +251,8 @@ def test_contradicted_claims_draft_removal_and_expired_history(monkeypatch):
                 content_kind=article.content_kind,
                 rank_score=1,
                 ranking_reason="Profile match",
-                summary=draft.text,
+            summary=draft.text,
+            translation="Unverified draft translation",
                 initial_claims=[draft],
                 claims=[supported, draft],
                 contradicted_claims=[contradicted],
@@ -275,7 +276,13 @@ def test_contradicted_claims_draft_removal_and_expired_history(monkeypatch):
     assert quote == supported["evidence"][0]["quote"] == contradicted["evidence"][0]["quote"]
     assert "Writer draft" not in "".join(frames)
     assert "Private diagnostics" not in "".join(frames)
-    history = wb.brief_result(wb.repository.get_run(result["run_id"]))
+    saved = wb.repository.get_run(result["run_id"])
+    assert saved.items[0].summary == item["summary"]
+    assert saved.items[0].translation == item["translation"] == ""
+    assert [c.model_dump(mode="json") for c in saved.items[0].claims] == [
+        {k: v for k, v in supported.items() if k != "published"}
+    ]
+    history = wb.brief_result(saved)
     assert history.sources[0].source_expired
     assert history.sources[0].source_sentences == []
     assert history.items[0].claims[0].evidence[0].quote == quote

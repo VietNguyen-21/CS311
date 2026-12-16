@@ -1,5 +1,15 @@
 """Public Workbench failures use fixed, input-independent messages."""
 
+MODELS_EXTRA_MESSAGE = (
+    "Sentence Transformers is not installed; sentence_transformer/cross_encoder needs "
+    "the 'models' extra (uv sync --extra models)"
+)
+
+
+class InvalidServiceInput(ValueError):
+    """An invalid offline evaluation or annotation input."""
+
+
 _ERRORS = {
     "invalid_request": (422, "The brief request is invalid."),
     "no_articles": (422, "No valid articles survived ingestion."),
@@ -29,3 +39,10 @@ class WorkbenchError(Exception):
         if stage is not None:
             error["stage"] = stage
         return {"error": error}
+
+
+class ModelsUnavailable(WorkbenchError):
+    def __init__(self):
+        super().__init__("option_unavailable")
+        self.message = MODELS_EXTRA_MESSAGE
+        self.args = (self.message,)

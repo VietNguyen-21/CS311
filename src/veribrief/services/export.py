@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
+
+from veribrief.core.text import is_safe_article_url
 
 from .dto import BriefResult, ClaimView, DigestItemView
 from .errors import WorkbenchError
@@ -17,16 +19,13 @@ def _escape(text: str) -> str:
 
 
 def _is_web_url(url: str) -> bool:
-    parts = urlsplit(url)
-    return parts.scheme in {"http", "https"} and bool(parts.hostname)
+    return is_safe_article_url(url) and not url.startswith("veribrief://")
 
 
 def _link_destination(url: str) -> str:
-    return url.replace("\\", "%5C").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
-
-
-def _is_unverified(result: BriefResult) -> bool:
-    return any(item.status == "unverified" for item in result.items)
+    parts = urlsplit(url)
+    suffix = url[len(f"{parts.scheme}://{parts.netloc}") :]
+    return f"{parts.scheme}://{parts.netloc}" + quote(suffix, safe="/:?&=;%@+$,!~-_'#")
 
 
 def _plain_label(item: DigestItemView, result: BriefResult, article_id: str) -> str:
@@ -40,7 +39,7 @@ def _citation_lines(item: DigestItemView, result: BriefResult, claim: ClaimView)
     lines = []
     for number, evidence in enumerate(claim.evidence, start=1):
         if _is_web_url(evidence.url):
-            url_text = evidence.url
+            url_text = _escape(evidence.url)
         else:
             url_text = _plain_label(item, result, evidence.article_id)
         lines.append(
@@ -89,21 +88,21 @@ def _render_markdown(result: BriefResult) -> str:
 
 def export_markdown(result: BriefResult) -> str:
     """Render published claims only; unverified runs cannot be exported."""
-    if _is_unverified(result):
+    if not result.verified:
         raise WorkbenchError("export_unverified")
     return _render_markdown(result)
 
 
 def markdown_for_result(result: BriefResult) -> str:
     """``BriefResult.export_markdown`` value: empty for unverified runs."""
-    if _is_unverified(result):
+    if not result.verified:
         return ""
     return _render_markdown(result)
 
 
 def export_json(result: BriefResult) -> dict:
     """``BriefResult`` dict with only published claims and no trace."""
-    if _is_unverified(result):
+    if not result.verified:
         raise WorkbenchError("export_unverified")
     data = result.model_dump(mode="json", exclude={"trace"})
     for item in data["items"]:

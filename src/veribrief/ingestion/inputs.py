@@ -8,7 +8,7 @@ from pathlib import PurePath
 from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
-from veribrief.core.models import Article, stable_id
+from veribrief.core.models import Article, local_article_identity, stable_id
 from veribrief.core.text import normalize, sentences
 
 from .extract import extract_document, normalize_lines
@@ -106,7 +106,7 @@ def _local_article(
     content = normalize_lines(content)
     normalized = normalize(content)
     try:
-        article_id = stable_id(f"{origin}\n{normalized}", "a_")
+        article_id, url = local_article_identity(origin, content)
         if title is not None:
             title.encode("utf-8")
     except UnicodeEncodeError:
@@ -114,7 +114,7 @@ def _local_article(
     published_at = _check_article(normalized, published_at, now)
     return Article(
         id=article_id,
-        url=f"veribrief://{origin}/{article_id}",
+        url=url,
         title=title if title and title.strip() else sentences(content)[0][:120],
         source=filename or "Pasted text",
         published_at=published_at,

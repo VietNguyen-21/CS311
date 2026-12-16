@@ -7,6 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Mapping
+from threading import Event
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from pydantic import BaseModel
 
 from veribrief.core.config import Credentials
 from veribrief.core.models import Usage
+from veribrief.core.net import RequestBudget, Resolver, pin_request
 
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
 _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
@@ -74,13 +76,28 @@ def _usage_counts(data: dict, input_key: str, output_key: str) -> tuple[int | No
 
 
 class ProviderSession:
-    def __init__(self, credentials: Credentials, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self,
+        credentials: Credentials,
+        transport: httpx.BaseTransport | None = None,
+        *,
+        resolver: Resolver | None = None,
+        deadline: float | None = None,
+        cancel: Event | None = None,
+    ):
         self.credentials = credentials
+        self._resolver = resolver
+        self._budget = RequestBudget(deadline, cancel)
         self.usage: list[Usage] = []
         self.responses: list[dict] = []
         self.calls = 0
         self.client = httpx.Client(
-            timeout=credentials.request_timeout, transport=transport, follow_redirects=False
+            timeout=credentials.request_timeout,
+            transport=transport,
+            follow_redirects=False,
+            trust_env=resolver is None,
+            # Pool keys use the connect IP. Each original hostname needs its own TLS handshake.
+            limits=httpx.Limits(max_keepalive_connections=0 if resolver else 20),
         )
 
     def close(self):
@@ -108,18 +125,18 @@ class ProviderSession:
         if self.calls >= self.credentials.max_calls:
             raise ProviderError("API call limit reached; reduce top-k or raise the configured budget")
         for attempt in range(3):
+            self._budget.timeout(self.credentials.request_timeout)
             if self.calls >= self.credentials.max_calls:
                 raise ProviderError("API call limit reached during retry")
-            self.calls += 1
             try:
-                response = self.client.post(url, headers={"Authorization": f"Bearer {key}"}, json=payload)
+                response = self._request(url, key, payload)
             except httpx.HTTPError:
                 if attempt == 2:
                     raise ProviderError("API connection failed or timed out; check the endpoint") from None
-                time.sleep(0.3 * 2**attempt)
+                self._budget.pause(0.3 * 2**attempt)
                 continue
             if response.status_code in {429, 500, 502, 503, 504, 529} and attempt < 2:
-                time.sleep(0.3 * 2**attempt)
+                self._budget.pause(0.3 * 2**attempt)
                 continue
             if not response.is_success:
                 raise ProviderError(
@@ -135,6 +152,32 @@ class ProviderSession:
                 raise ProviderError("API returned invalid JSON") from None
             return data
         raise ProviderError("API retry limit reached")
+
+    def _request(self, url: str, key: str, payload: dict) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {key}"}
+        extensions = {}
+        if self._resolver is not None:
+            try:
+                url, headers["Host"], extensions["sni_hostname"] = pin_request(url, self._resolver)
+            except Exception:
+                raise ProviderError("API endpoint does not resolve to an allowed address") from None
+        timeout = self._budget.timeout(self.credentials.request_timeout)
+        self.calls += 1
+        with self.client.stream(
+            "POST", url, headers=headers, extensions=extensions, timeout=timeout, json=payload,
+        ) as response:
+            self._budget.timeout(self.credentials.request_timeout)
+            if response.is_success:
+                chunks = []
+                for chunk in response.iter_bytes():
+                    self._budget.timeout(self.credentials.request_timeout)
+                    chunks.append(chunk)
+                # Build a buffered response after reading with cancellation checkpoints.
+                return httpx.Response(
+                    response.status_code, headers={"Content-Type": response.headers.get("Content-Type", "")},
+                    content=b"".join(chunks),
+                )
+            return response
 
     def structured(
         self, stage: str, instructions: str, data: Any, schema: type[StructuredOutput], large: bool = False

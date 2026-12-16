@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import re
 import time
+from asyncio import CancelledError
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 from importlib.metadata import version
-from importlib.util import find_spec
 from typing import Any
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from veribrief.core import net
 from veribrief.core.config import Credentials
 from veribrief.core.models import Article, DigestRun, Trace, public_run, utcnow
-from veribrief.core.text import normalize
+from veribrief.core.text import is_safe_article_url, normalize
 from veribrief.ingestion.fetcher import SafeFetcher
 from veribrief.rag.pipeline import NODE_NAMES, PROMPT_VERSION, Pipeline, resolve_backend
 from veribrief.rag.providers import ProviderError, ProviderSession
@@ -27,18 +27,17 @@ from veribrief.storage.base import Repository
 from veribrief.storage.memory import MemoryRepository
 
 from ._ingest import WARNING_MESSAGES, UploadPart, ingest_url, prepare_local_inputs
-from ._result import brief_result
+from ._result import brief_result, publish, result_from_published
 from ._sse import SSEBridge, SSEEvent, elapsed_ms, error_events, stream_sse
-from .dto import DEV_OPTIONS, BriefRequest, BriefResult, RunMode, WebInput
+from .dto import DEV_OPTIONS, BriefRequest, BriefResult, RunMode, SourceView, WebInput
 from .errors import WorkbenchError
+from .evaluate import require_models
 
 _KEY = re.compile(r"[ -~]{1,512}")
 _MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
 _ENDPOINT = re.compile(r"https?://[^\x00-\x20\x7f\\?#]+", re.IGNORECASE)
 _TRANSLATION_WARNING = "translation_requires_byok"
 _STRUCTURAL_FIELDS = {
-    "article_id",
-    "article_ids",
     "backend",
     "content_kind",
     "dataset",
@@ -80,10 +79,14 @@ def _redact_values(value: Any, redact: Callable[[str], str]) -> Any:
     if isinstance(value, list):
         return [_redact_values(item, redact) for item in value]
     if isinstance(value, dict):
-        return {
+        fields = {
             key: item if key in _STRUCTURAL_FIELDS else _redact_values(item, redact)
             for key, item in value.items()
         }
+        url = value.get("url")
+        if isinstance(url, str) and fields["url"] != url and not is_safe_article_url(fields["url"]):
+            fields["url"] = "https://redacted.invalid/"
+        return fields
     return value
 
 
@@ -153,12 +156,8 @@ class Workbench:
             raise WorkbenchError("byok_required")
         if not self.dev_mode and request.options.model_fields_set & DEV_OPTIONS:
             raise WorkbenchError("option_not_allowed")
-        requires_models = (
-            request.options.embedding == "sentence_transformer" or request.options.backend == "cross_encoder"
-        )
-        if requires_models and (self.deployed or find_spec("sentence_transformers") is None):
-            raise WorkbenchError("option_unavailable")
         options = request.options.to_run_options(now)
+        require_models(options, deployed=self.deployed)
         try:
             mode, backend, verifier = resolve_backend(options, credentials)
         except ValueError:
@@ -182,7 +181,19 @@ class Workbench:
         def work(bridge: SSEBridge, started: float) -> None:
             self._work(bridge, run, credentials, web_inputs, articles, warnings, started)
 
-        return stream_sse(run.run_id, self.clock, self.run_timeout_s, self.keepalive_s, work)
+        fallback = run.model_copy(deep=True)
+
+        def save(snapshot: DigestRun | None, cancelled: bool, started: float) -> None:
+            if cancelled:
+                if snapshot is None:
+                    snapshot = self._snapshot(fallback, _redactor(credentials))
+                snapshot = snapshot.model_copy(update={"status": "cancelled", "error": "Run cancelled"})
+                snapshot.metrics = snapshot.metrics | {"duration_ms": elapsed_ms(started)}
+            if snapshot is None:
+                raise WorkbenchError("internal_error")
+            self.repository.save_run(snapshot)
+
+        return stream_sse(run.run_id, self.clock, self.run_timeout_s, self.keepalive_s, work, save)
 
     def brief_result(self, run: DigestRun, articles: Sequence[Article] | None = None) -> BriefResult:
         """Build the same projection for a completed run loaded from storage."""
@@ -208,7 +219,11 @@ class Workbench:
         terminal = ()
         redact = _redactor(credentials)
         try:
-            with closing(ProviderSession(credentials, transport=self.provider_transport)) as session:
+            with closing(ProviderSession(
+                credentials, transport=self.provider_transport,
+                resolver=net.resolve_public_host if self.deployed else None,
+                deadline=bridge.deadline, cancel=bridge.cancel_event,
+            )) as session:
                 articles = self._ingest(bridge, run, web_inputs, articles, warnings, session)
                 if bridge.stopped():
                     return
@@ -221,6 +236,9 @@ class Workbench:
                 pipeline.run.trace = run.trace
                 run = pipeline.run
                 terminal = self._drive(bridge, pipeline, articles, warnings, credentials.has_llm, redact)
+                run = pipeline.run
+        except CancelledError:
+            bridge.cancel()
         except WorkbenchError as error:
             terminal = error_events(error, started, stage)
         except ProviderError:
@@ -236,11 +254,7 @@ class Workbench:
                 run.error = terminal[0][1]["error"]["message"]
             run.metrics.setdefault("duration_ms", elapsed_ms(started))
             try:
-                self.repository.save_run(self._snapshot(run, redact))
-                if bridge.stopped() and run.status != "cancelled":
-                    run.status = "cancelled"
-                    run.error = "Run cancelled"
-                    self.repository.save_run(self._snapshot(run, redact))
+                bridge.snapshot = run if terminal and terminal[0][0] == "result" else self._snapshot(run, redact)
             except Exception:
                 terminal = error_events(WorkbenchError("internal_error"), started)
             if terminal and not bridge.stopped():
@@ -263,7 +277,10 @@ class Workbench:
                     for url in item.urls:
                         if bridge.stopped():
                             return []
-                        batch, notes = ingest_url(fetcher, url, item.crawl, session, run.created_at)
+                        batch, notes = ingest_url(
+                            fetcher, url, item.crawl, session, run.created_at,
+                            deadline=bridge.deadline, cancel=bridge.cancel_event,
+                        )
                         articles.extend(batch)
                         warnings.extend(notes)
         by_id: dict[str, Article] = {}
@@ -366,8 +383,18 @@ class Workbench:
         )
         done = ("done", {"status": run.status, "duration_ms": run.metrics.get("duration_ms", 0.0)})
         if run.status == "completed":
-            result = brief_result(run, articles, run_mode=run_mode).model_dump(mode="json")
-            return ("result", _redact_values(result, redact)), done
+            snapshot = self._snapshot(publish(run, articles), redact)
+            sources = [article.model_copy(update={"id": redact(article.id)}) for article in articles]
+
+            def redact_source(source: SourceView) -> SourceView:
+                data = _redact_values(source.model_dump(exclude={"article_id"}), redact)
+                return SourceView(article_id=source.article_id, **data)
+
+            result = result_from_published(
+                snapshot, sources, run_mode=run_mode, redact_source=redact_source,
+            )
+            pipeline.run = snapshot
+            return ("result", result.model_dump(mode="json")), done
         error = error or WorkbenchError("internal_error").envelope()["error"]
         error = {"code": error["code"], "message": redact(error["message"]), "stage": error.get("stage")}
         return ("error", {"error": error}), done

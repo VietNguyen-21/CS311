@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
 
-from veribrief.core.models import Article, DigestRun, Feedback, public_run, stable_id
+from veribrief.core.models import Article, DigestRun, Feedback, local_article_identity, public_run
 from veribrief.core.text import canonical_url, is_safe_article_url, normalize
 
 Owner = str | None
@@ -32,8 +32,7 @@ def _article_key(article: Article, origin: str) -> OriginKey:
         return origin, canonical_url(article.url)
     if origin not in ("paste", "upload"):
         raise ValueError("Article origin_type must be web, paste or upload")
-    article.id = stable_id(origin + "\n" + normalize(article.content), "a_")
-    article.url = f"veribrief://{origin}/{article.id}"
+    article.id, article.url = local_article_identity(origin, article.content)
     return origin, _content_hash(article.content)
 
 

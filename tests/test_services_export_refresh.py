@@ -76,6 +76,7 @@ def _result(items, *, traces=()):
         run_id="run_export123",
         created_at=NOW,
         status="completed",
+        verified=all(item.status != "unverified" for item in items),
         run_mode="local",
         backend="local",
         verification_backend="local",

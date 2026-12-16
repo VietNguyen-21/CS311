@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import zlib
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from http.cookiejar import CookieJar, DefaultCookiePolicy
-from ipaddress import IPv4Address, IPv6Address, ip_address
+from threading import Event
 from typing import Literal, Self
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
 
-from veribrief.core.net import resolve_public_host
+from veribrief.core.net import RequestBudget, Resolver, pin_request, resolve_public_host
 from veribrief.core.text import canonical_url, is_safe_article_url
 
 FetchCode = Literal["fetch_blocked", "robots_disallowed", "fetch_failed"]
@@ -38,7 +38,6 @@ _VALIDATORS = {"If-None-Match", "If-Modified-Since"}
 _GZIP_WBITS = 16 + zlib.MAX_WBITS
 # Small input slices also bound short-lived output from a single zlib call.
 _GZIP_INPUT_SLICE = 16
-_Resolver = Callable[[str], Iterable[IPv4Address | IPv6Address | str]]
 
 
 class FetchError(Exception):
@@ -61,7 +60,7 @@ class FetchResult:
 @dataclass(frozen=True)
 class _Target:
     url: str
-    pinned_url: httpx.URL
+    pinned_url: str
     host: str
     authority: str
     origin: str
@@ -72,13 +71,14 @@ class SafeFetcher:
         self,
         *,
         transport: httpx.BaseTransport | None = None,
-        resolver: _Resolver = resolve_public_host,
+        resolver: Resolver = resolve_public_host,
         timeout: float = 10.0,
         max_bytes: int = 2_000_000,
         max_redirects: int = 5,
         user_agent: str = "VeriBrief/0.1",
     ) -> None:
         self._resolver = resolver
+        self._timeout = timeout
         self._max_bytes = max_bytes
         self._max_redirects = max_redirects
         self._user_agent = user_agent
@@ -109,13 +109,15 @@ class SafeFetcher:
         etag: str | None = None,
         last_modified: str | None = None,
         accept: str = _DEFAULT_ACCEPT,
+        deadline: float | None = None,
+        cancel: Event | None = None,
     ) -> FetchResult:
         headers = {"Accept": accept}
         if etag is not None:
             headers["If-None-Match"] = etag
         if last_modified is not None:
             headers["If-Modified-Since"] = last_modified
-        return self._fetch(url, headers)
+        return self._fetch(url, headers, RequestBudget(deadline, cancel))
 
     def _pin(self, url: str) -> _Target:
         try:
@@ -123,25 +125,22 @@ class SafeFetcher:
             parts = urlsplit(canonical)
             if parts.username is not None or not is_safe_article_url(canonical):
                 raise ValueError
-            port = parts.port
             original = httpx.URL(canonical)
-            host = original.raw_host.decode("ascii")
-            ip = ip_address(next(iter(self._resolver(host))))
-            authority = f"[{host}]" if ":" in host else host
-            if port is not None:
-                authority = f"{authority}:{port}"
+            # Preserve explicit ports while using HTTPX's canonical ASCII request path.
+            effective = f"{original.scheme}://{parts.netloc}{original.raw_path.decode('ascii')}"
+            pinned, authority, host = pin_request(effective, self._resolver)
             effective_url = f"{original.scheme}://{authority}{original.raw_path.decode('ascii')}"
             origin = f"{original.scheme}://{original.netloc.decode('ascii')}"
-            return _Target(effective_url, original.copy_with(host=str(ip)), host, authority, origin)
+            return _Target(effective_url, pinned, host, authority, origin)
         except Exception:
             raise FetchError("fetch_blocked") from None
 
-    def _robots_policy(self, origin: str) -> RobotFileParser:
+    def _robots_policy(self, origin: str, budget: RequestBudget) -> RobotFileParser:
         if origin in self._robots:
             return self._robots[origin]
         parser = RobotFileParser()
         try:
-            result = self._fetch(f"{origin}/robots.txt", {"Accept": "text/plain"}, robots=True)
+            result = self._fetch(f"{origin}/robots.txt", {"Accept": "text/plain"}, budget, robots=True)
             if 400 <= result.status_code < 500:
                 parser.allow_all = True
             else:
@@ -151,15 +150,18 @@ class SafeFetcher:
         self._robots[origin] = parser
         return parser
 
-    def _fetch(self, url: str, headers: dict[str, str], *, robots: bool = False) -> FetchResult:
+    def _fetch(
+        self, url: str, headers: dict[str, str], budget: RequestBudget, *, robots: bool = False
+    ) -> FetchResult:
         previous_origin = None
         try:
             for _ in range(self._max_redirects + 1):
+                budget.timeout(self._timeout)
                 target = self._pin(url)
                 if previous_origin is not None and previous_origin != target.origin:
                     headers = {name: value for name, value in headers.items() if name not in _VALIDATORS}
                 previous_origin = target.origin
-                if not robots and not self._robots_policy(target.origin).can_fetch(
+                if not robots and not self._robots_policy(target.origin, budget).can_fetch(
                     self._user_agent, target.url
                 ):
                     raise FetchError("robots_disallowed")
@@ -173,26 +175,28 @@ class SafeFetcher:
                         "Accept-Encoding": "gzip, identity",
                     },
                     extensions={"sni_hostname": target.host},
+                    timeout=budget.timeout(self._timeout),
                 ) as response:
+                    budget.timeout(self._timeout)
                     if response.has_redirect_location:
                         try:
                             url = urljoin(target.url, response.headers["Location"])
                         except ValueError:
                             raise FetchError("fetch_blocked") from None
                         continue
-                    return self._result(target.url, response, robots=robots)
+                    return self._result(target.url, response, budget, robots=robots)
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, zlib.error):
             raise FetchError("fetch_failed") from None
         raise FetchError("fetch_failed")
 
-    def _result(self, url: str, response: httpx.Response, *, robots: bool) -> FetchResult:
+    def _result(self, url: str, response: httpx.Response, budget: RequestBudget, *, robots: bool) -> FetchResult:
         status = response.status_code
         media_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() or None
         content = b""
         if 200 <= status < 300:
             if not robots and media_type not in _CONTENT_TYPES:
                 raise FetchError("fetch_failed")
-            content = self._read(response)
+            content = self._read(response, budget)
         elif not (400 <= status < 500 if robots else status == 304):
             raise FetchError("fetch_failed")
         return FetchResult(
@@ -205,7 +209,7 @@ class SafeFetcher:
             not_modified=status == 304,
         )
 
-    def _read(self, response: httpx.Response) -> bytes:
+    def _read(self, response: httpx.Response, budget: RequestBudget) -> bytes:
         length = response.headers.get("Content-Length")
         if length is not None and (
             not length.isascii() or not length.isdecimal() or int(length) > self._max_bytes
@@ -219,7 +223,7 @@ class SafeFetcher:
             if encoding != "identity" or len(response.content) > self._max_bytes:
                 raise FetchError("fetch_failed")
             return response.content
-        chunks = self._wire_chunks(response)
+        chunks = self._wire_chunks(response, budget)
         if encoding == "gzip":
             chunks = self._gunzip(chunks)
         content = bytearray()
@@ -227,9 +231,10 @@ class SafeFetcher:
             content.extend(chunk)
         return bytes(content)
 
-    def _wire_chunks(self, response: httpx.Response) -> Iterator[bytes]:
+    def _wire_chunks(self, response: httpx.Response, budget: RequestBudget) -> Iterator[bytes]:
         total = 0
         for chunk in response.iter_raw():
+            budget.timeout(self._timeout)
             total += len(chunk)
             if total > self._max_bytes:
                 raise FetchError("fetch_failed")

@@ -4,8 +4,52 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import time
+from asyncio import CancelledError
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from threading import Event
+from urllib.parse import urlsplit, urlunsplit
 
 _ERROR = "Host does not resolve to public addresses"
+Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+Resolver = Callable[[str], Iterable[Address | str]]
+
+
+def pin_request(url: str, resolver: Resolver) -> tuple[str, str, str]:
+    """Return the connect URL, HTTP authority and TLS hostname for a resolved URL."""
+    parts = urlsplit(url)
+    host = parts.hostname
+    if not host:
+        raise ValueError(_ERROR)
+    host = host.encode("idna").decode("ascii")
+    ip = ipaddress.ip_address(next(iter(resolver(host))))
+    authority = f"[{host}]" if ":" in host else host
+    address = f"[{ip}]" if ip.version == 6 else str(ip)
+    if parts.port is not None:
+        authority = f"{authority}:{parts.port}"
+        address = f"{address}:{parts.port}"
+    return urlunsplit(parts._replace(netloc=address)), authority, host
+
+
+@dataclass(frozen=True)
+class RequestBudget:
+    deadline: float | None = None
+    cancel: Event | None = None
+
+    def timeout(self, configured: float) -> float:
+        remaining = self.deadline - time.monotonic() if self.deadline is not None else configured
+        if remaining <= 0 or (self.cancel is not None and self.cancel.is_set()):
+            raise CancelledError
+        return min(configured, remaining)
+
+    def pause(self, seconds: float) -> None:
+        wait = self.timeout(seconds)
+        if self.cancel is None:
+            time.sleep(wait)
+        else:
+            self.cancel.wait(wait)
+        self.timeout(seconds)
 
 
 def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:

@@ -1,6 +1,6 @@
 """Project gated runs and their citations into the service result contract."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from veribrief.core.models import Article, Claim, DigestRun, public_run
 from veribrief.core.text import sentences, suspicious
@@ -51,44 +51,58 @@ def _source(article_id: str, article: Article | None, fallback: dict) -> SourceV
     )
 
 
-def brief_result(
-    run: DigestRun, articles: Sequence[Article], *, run_mode: RunMode, allow_expired: bool = False
-) -> BriefResult:
+def publish(run: DigestRun, articles: Sequence[Article], *, allow_expired: bool = False) -> DigestRun:
+    """Return the gated snapshot used for both persistence and rendering."""
     snapshot = public_run(run)
     if snapshot.status != "completed":
         raise WorkbenchError("invalid_request")
     by_id = {article.id: article for article in articles}
-    references: dict[str, dict] = {}
-    items: list[DigestItemView] = []
+    verified = snapshot.options.verify
     for item in snapshot.items:
-        item_data = item.model_dump(exclude={"initial_claims", "claims", "contradicted_claims"})
         claims = [
-            ClaimView(**claim.model_dump(), published=snapshot.options.verify)
+            claim
             for claim in item.claims
             if (
-                snapshot.options.verify
+                verified
                 and claim.verdict == "supported"
                 and not suspicious(claim.text)
                 and _evidence_valid(claim, by_id, allow_expired)
             )
-            or (
-                not snapshot.options.verify
-                and (not claim.evidence or _evidence_valid(claim, by_id, allow_expired))
-            )
+            or (not verified and (not claim.evidence or _evidence_valid(claim, by_id, allow_expired)))
         ]
-        contradicted = [
-            ClaimView(**claim.model_dump(), published=False)
+        item.contradicted_claims = [
+            claim
             for claim in item.contradicted_claims
             if claim.verdict == "contradicted"
             and not suspicious(claim.text)
             and _evidence_valid(claim, by_id, allow_expired)
         ]
-        item_data["summary"] = " ".join(claim.text for claim in claims if claim.published)
-        if not snapshot.options.verify or len(claims) != len(item.claims):
-            item_data["translation"] = ""
-            item_data["status"] = (
-                ("source_checked" if claims else "withheld") if snapshot.options.verify else "unverified"
-            )
+        summary = " ".join(claim.text for claim in claims) if verified else ""
+        if not verified or item.claims != claims or item.summary != summary:
+            item.translation = ""
+        item.summary = summary
+        item.claims = claims
+        item.status = ("source_checked" if claims else "withheld") if verified else "unverified"
+    return snapshot
+
+
+def result_from_published(
+    snapshot: DigestRun,
+    articles: Sequence[Article],
+    *,
+    run_mode: RunMode,
+    redact_source: Callable[[SourceView], SourceView] | None = None,
+) -> BriefResult:
+    """Format the published snapshot and its source text into the wire DTO."""
+    by_id = {article.id: article for article in articles}
+    references: dict[str, dict] = {}
+    items: list[DigestItemView] = []
+    for item in snapshot.items:
+        item_data = item.model_dump(exclude={"initial_claims", "claims", "contradicted_claims"})
+        claims = [ClaimView(**claim.model_dump(), published=snapshot.options.verify) for claim in item.claims]
+        contradicted = [
+            ClaimView(**claim.model_dump(), published=False) for claim in item.contradicted_claims
+        ]
         items.append(DigestItemView(**item_data, claims=claims, contradicted_claims=contradicted))
         for article_id in item.article_ids:
             references.setdefault(article_id, {})
@@ -109,18 +123,32 @@ def brief_result(
         for claim in claims + contradicted:
             for evidence in claim.evidence:
                 references.setdefault(evidence.article_id, {}).setdefault("url", evidence.url)
+    sources = []
+    for aid, fallback in references.items():
+        article = by_id.get(aid)
+        source = _source(aid, article, fallback)
+        sources.append(redact_source(source) if redact_source is not None and article is not None else source)
     result = BriefResult(
         run_id=snapshot.run_id,
         created_at=snapshot.created_at,
         status="completed",
+        verified=snapshot.options.verify,
         run_mode=run_mode,
         backend=snapshot.backend,
         verification_backend=snapshot.verification_backend,
         profile=snapshot.profile,
         items=items,
-        sources=[_source(aid, by_id.get(aid), fallback) for aid, fallback in references.items()],
+        sources=sources,
         warnings=snapshot.warnings,
         metrics=snapshot.metrics,
         trace=snapshot.trace,
     )
     return result.model_copy(update={"export_markdown": markdown_for_result(result)})
+
+
+def brief_result(
+    run: DigestRun, articles: Sequence[Article], *, run_mode: RunMode, allow_expired: bool = False
+) -> BriefResult:
+    return result_from_published(
+        publish(run, articles, allow_expired=allow_expired), articles, run_mode=run_mode
+    )

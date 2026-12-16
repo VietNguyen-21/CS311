@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from threading import Event
 
 from pydantic import AwareDatetime, Field
 from pydantic_core import PydanticSerializationError
@@ -18,7 +19,6 @@ from veribrief.ingestion.inputs import (
     from_paste_text,
     from_pasted_articles,
     from_upload,
-    from_web,
 )
 from veribrief.rag.providers import ProviderSession
 
@@ -94,16 +94,16 @@ class _CrawlOutput(Record):
 
 
 def ingest_url(
-    fetcher: SafeFetcher, url: str, crawl: str, session: ProviderSession, now: datetime
+    fetcher: SafeFetcher, url: str, crawl: str, session: ProviderSession, now: datetime,
+    *, deadline: float, cancel: Event,
 ) -> tuple[list[Article], list[str]]:
-    if crawl == "fetch":
-        articles, warnings = from_web(fetcher, [url], now=now)
-        return articles, [warning["code"] for warning in warnings]
     try:
-        page = article_from_fetch(fetcher.fetch(url), now=now)
+        page = article_from_fetch(fetcher.fetch(url, deadline=deadline, cancel=cancel), now=now)
     except (FetchError, IngestionError) as error:
-        code = "llm_crawl_unverifiable" if error.code == "content_too_short" else error.code
+        code = "llm_crawl_unverifiable" if crawl == "llm" and error.code == "content_too_short" else error.code
         return [], [code]
+    if crawl == "fetch":
+        return [page], []
     extracted = session.structured(
         "llm_crawl",
         "Extract the article's title, text and optional publication time. Copy complete sentences "
