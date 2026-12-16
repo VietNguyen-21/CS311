@@ -2,9 +2,10 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from veribrief import Article, Credentials, Profile, RunOptions, run_rag
-from veribrief.core.models import ProfileFilters
+from veribrief.core.models import ProfileFilters, public_run
 from veribrief.rag.pipeline import NODE_NAMES, Pipeline
 from veribrief.rag.retrieval import allowed_for_profile, expanded_interests
+from veribrief.storage._common import public_snapshot
 
 AS_OF = datetime(2026, 10, 14, tzinfo=UTC)
 LEAD = "The Orion team deployed 120 solar panels at the new microgrid."
@@ -76,6 +77,38 @@ def test_stream_event_sequence_result_sanitized_and_save_counts():
     executed_saves = counting_saves(executed)
     assert executed.execute().status == "completed"
     assert executed_saves == ["running", "completed"]
+
+
+def test_closing_stream_after_first_node_finished_cancels_without_further_nodes():
+    corpus = [make_article("orion", "Orion solar microgrid", f"{LEAD} {FOLLOW_UP}")]
+    pipeline = Pipeline(
+        corpus,
+        PROFILE,
+        RunOptions(dataset="live", mode="demo", backend="local", as_of=AS_OF),
+        Credentials(),
+    )
+    saves = counting_saves(pipeline)
+    events = pipeline.stream()
+    for event in events:
+        if event["event"] == "node_finished":
+            break
+    events.close()
+
+    assert pipeline.run.status == "cancelled"
+    assert saves == ["running", "cancelled"]
+    assert [trace.stage for trace in pipeline.run.trace] == ["load"]
+
+
+def test_public_snapshot_equals_public_run_for_valid_run():
+    corpus = [make_article("orion", "Orion solar microgrid", f"{LEAD} {FOLLOW_UP}")]
+    result = run_rag(
+        corpus,
+        PROFILE,
+        RunOptions(dataset="live", mode="demo", backend="local", as_of=AS_OF),
+    )
+
+    assert result.status == "completed"
+    assert public_snapshot(result) == public_run(result)
 
 
 def test_contradicted_claims_copied_before_editor_drops_them(monkeypatch):

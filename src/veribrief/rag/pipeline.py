@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import queue
-import threading
 import time
 import uuid
 from asyncio import CancelledError
 from collections.abc import Iterator, Sequence
+from contextlib import suppress
 from datetime import timedelta
 from importlib.metadata import version
 from typing import Any, TypedDict
 
+from langgraph.config import get_stream_writer
 from langgraph.graph import END, START, StateGraph
 from pydantic import Field
 
@@ -25,6 +25,7 @@ from veribrief.core.models import (
     Record,
     RunOptions,
     Trace,
+    public_run,
     stable_id,
     utcnow,
 )
@@ -160,7 +161,6 @@ class Pipeline:
         self.candidates: list[dict] = []
         self.index: CorpusIndex | None = None
         self.rounds = 0
-        self._event_queue: queue.Queue[dict[str, Any]] | None = None
         self._emitted_warnings: set[str] = set()
         self._stream_error: BaseException | None = None
         self._error_code: str | None = None
@@ -181,14 +181,20 @@ class Pipeline:
             self.run.warnings.append("ABLATION: verification is disabled; output is explicitly unverified.")
 
     def _emit(self, event: str, **fields: Any) -> None:
-        if self._event_queue is not None:
-            self._event_queue.put({"event": event, "type": event, **fields})
+        try:
+            writer = get_stream_writer()
+        except Exception:  # node invoked outside graph.stream(): nothing to emit to
+            return
+        writer({"event": event, "type": event, **fields})
+
+    def _collect_new_warnings(self) -> list[str]:
+        fresh = [w for w in self.run.warnings if w not in self._emitted_warnings]
+        self._emitted_warnings.update(fresh)
+        return fresh
 
     def _emit_new_warnings(self, stage: str | None) -> None:
-        for warning in list(self.run.warnings):
-            if warning not in self._emitted_warnings:
-                self._emitted_warnings.add(warning)
-                self._emit("warning", code="warning", message=warning, stage=stage)
+        for warning in self._collect_new_warnings():
+            self._emit("warning", code="warning", message=warning, stage=stage)
 
     def _node_round(self, name: str) -> int | None:
         if name == "verifier":
@@ -257,14 +263,7 @@ class Pipeline:
 
     def _result_run(self) -> dict[str, Any]:
         # Evidence-gated projection only: no decisions, no pre-verification claims.
-        snapshot = self.run.model_copy(deep=True, update={"decisions": []})
-        for item in snapshot.items:
-            item.initial_claims = []
-            if snapshot.status != "completed" or not snapshot.options.verify:
-                item.summary = ""
-            if snapshot.status != "completed":
-                item.claims = []
-        payload = snapshot.model_dump(mode="json")
+        payload = public_run(self.run).model_dump(mode="json")
         payload.pop("decisions", None)
         for item in payload["items"]:
             item.pop("initial_claims", None)
@@ -290,61 +289,7 @@ class Pipeline:
             raise self._stream_error
         return self.run
 
-    def stream(self) -> Iterator[dict[str, Any]]:
-        events: queue.Queue[dict[str, Any] | None] = queue.Queue()
-        self._event_queue = events
-        self._stream_error = None
-
-        def _target() -> None:
-            try:
-                self._run_graph()
-            except BaseException as exc:  # surfaced to execute()/fallback events below
-                self._stream_error = exc
-            finally:
-                events.put(None)
-
-        # Worker thread + queue bridge: synchronous nodes emit progress while
-        # the caller drains events (mirrors the documented SSE bridge).
-        threading.Thread(target=_target, daemon=True).start()
-        seq = 0
-        done_emitted = False
-        try:
-            while True:
-                event = events.get()
-                if event is None:
-                    break
-                stamped = {"run_id": self.run.run_id, **event, "seq": seq}
-                seq += 1
-                done_emitted = done_emitted or event.get("event") == "done"
-                yield stamped
-            if self._stream_error is not None and not done_emitted:
-                exc = self._stream_error
-                if isinstance(exc, CancelledError):
-                    code, message, status = "cancelled", "Run cancelled", "cancelled"
-                else:
-                    code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
-                    message = (
-                        self._redact(str(exc))
-                        if isinstance(exc, (ProviderError, ValueError, RuntimeError))
-                        else "Unexpected pipeline error; inspect local test diagnostics"
-                    )
-                    status = "failed"
-                for name, fields in (
-                    ("error", self._error_fields(message, code)),
-                    ("done", {"status": status, "duration_ms": (time.perf_counter() - self.started) * 1000}),
-                ):
-                    yield {
-                        "run_id": self.run.run_id,
-                        "event": name,
-                        "type": name,
-                        **fields,
-                        "seq": seq,
-                    }
-                    seq += 1
-        finally:
-            self._event_queue = None
-
-    def _run_graph(self) -> None:
+    def _build_graph(self) -> StateGraph:
         graph = StateGraph(State)
         for name, fn in [
             ("load", self.load),
@@ -370,53 +315,145 @@ class Pipeline:
         )
         graph.add_edge("editor", "verifier")
         graph.add_edge("finalize", END)
-        cancelled = False
-        try:
-            self.store.save_run(self.run)
-            self._emit(
-                "run_started",
-                run_mode="byok" if self.credentials.has_llm else "local",
-                backend=self.run.backend,
-                verification_backend=self.run.verification_backend,
-                input_articles=len(self._input_articles) if self._input_articles is not None else None,
-                nodes=list(NODE_NAMES),
-            )
-            self._emit_new_warnings(None)
-            try:
-                graph.compile().invoke(
-                    {"run_id": self.run.run_id, "needs_revision": False}, {"recursion_limit": 25}
-                )
-            except (CancelledError, _NodeCancelled):
-                self._finish_interrupted("cancelled")
-                cancelled = True
-            except Exception as exc:
-                self._error_code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
-                self._finish_interrupted("failed", exc)
-            if self.run.status in {"completed", "failed", "cancelled"}:
+        return graph
+
+    def _close_session(self) -> None:
+        if self.owns_session:
+            self.session.close()
+
+    def stream(self) -> Iterator[dict[str, Any]]:
+        self._stream_error = None
+        seq = 0
+        graph_events: Any = None
+        started = False
+        terminal_saved = False
+
+        def stamp(event: dict[str, Any]) -> dict[str, Any]:
+            nonlocal seq
+            stamped = {"run_id": self.run.run_id, **event, "seq": seq}
+            seq += 1
+            return stamped
+
+        def save_terminal() -> None:
+            nonlocal terminal_saved
+            if not terminal_saved and self.run.status in {"completed", "failed", "cancelled"}:
                 self.store.save_run(self.run)
-        finally:
-            if self.owns_session:
-                self.session.close()
+                terminal_saved = True
+
+        def fallback(exc: BaseException) -> Iterator[dict[str, Any]]:
+            if isinstance(exc, CancelledError):
+                code, message, status = "cancelled", "Run cancelled", "cancelled"
+            else:
+                code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
+                message = (
+                    self._redact(str(exc))
+                    if isinstance(exc, (ProviderError, ValueError, RuntimeError))
+                    else "Unexpected pipeline error; inspect local test diagnostics"
+                )
+                status = "failed"
+            yield stamp({"event": "error", "type": "error", **self._error_fields(message, code)})
+            yield stamp(
+                {
+                    "event": "done",
+                    "type": "done",
+                    "status": status,
+                    "duration_ms": (time.perf_counter() - self.started) * 1000,
+                }
+            )
+
+        try:
+            graph = self._build_graph()
+            self.store.save_run(self.run)
+            started = True
+            yield stamp(
+                {
+                    "event": "run_started",
+                    "type": "run_started",
+                    "run_mode": "byok" if self.credentials.has_llm else "local",
+                    "backend": self.run.backend,
+                    "verification_backend": self.run.verification_backend,
+                    "input_articles": len(self._input_articles)
+                    if self._input_articles is not None
+                    else None,
+                    "nodes": list(NODE_NAMES),
+                }
+            )
+            for warning in self._collect_new_warnings():
+                yield stamp(
+                    {
+                        "event": "warning",
+                        "type": "warning",
+                        "code": "warning",
+                        "message": warning,
+                        "stage": None,
+                    }
+                )
+            graph_events = graph.compile().stream(
+                {"run_id": self.run.run_id, "needs_revision": False},
+                {"recursion_limit": 25},
+                stream_mode="custom",
+            )
+            for chunk in graph_events:
+                yield stamp(chunk)
+        except GeneratorExit:
+            # Consumer closed the stream: stop the graph at the next node boundary.
+            if graph_events is not None:
+                with suppress(Exception):
+                    graph_events.close()
+            if started and not terminal_saved:
+                self._finish_interrupted("cancelled")
+                save_terminal()
+            self._close_session()
+            raise
+        except (CancelledError, _NodeCancelled) as exc:
+            if not started:
+                self._stream_error = exc
+                self._close_session()
+                yield from fallback(exc)
+                return
+            self._finish_interrupted("cancelled")
+        except Exception as exc:
+            if not started:
+                self._stream_error = exc
+                self._close_session()
+                yield from fallback(exc)
+                return
+            self._error_code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
+            self._finish_interrupted("failed", exc)
+        except BaseException:
+            self._close_session()
+            raise
+        save_terminal()
+        self._close_session()
         if self.run.status == "completed":
             payload = self._result_run()
-            self._emit("result", status="completed", run=payload, result=payload)
+            yield stamp(
+                {
+                    "event": "result",
+                    "type": "result",
+                    "status": "completed",
+                    "run": payload,
+                    "result": payload,
+                }
+            )
         elif self.run.status in {"failed", "cancelled"}:
             if self.run.status == "cancelled":
                 code, message = "cancelled", "Run cancelled"
             else:
                 code = self._error_code or "pipeline_error"
                 message = self.run.error or "Unexpected pipeline error; inspect local test diagnostics"
-            self._emit("error", **self._error_fields(self._redact(message), code))
-        self._emit(
-            "done",
-            status=self.run.status,
-            duration_ms=float(
-                self.run.metrics.get("duration_ms")
-                or (time.perf_counter() - self.started) * 1000
-            ),
+            yield stamp({"event": "error", "type": "error", **self._error_fields(self._redact(message), code)})
+        yield stamp(
+            {
+                "event": "done",
+                "type": "done",
+                "status": self.run.status,
+                "duration_ms": float(
+                    self.run.metrics.get("duration_ms")
+                    or (time.perf_counter() - self.started) * 1000
+                ),
+            }
         )
-        if cancelled:
-            raise CancelledError
 
     def _finish_interrupted(self, status: str, exc: Exception | None = None) -> None:
         self.run.status = status

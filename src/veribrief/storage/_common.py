@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
 
-from veribrief.core.models import Article, DigestRun, Feedback, stable_id
+from veribrief.core.models import Article, DigestRun, Feedback, public_run, stable_id
 from veribrief.core.text import canonical_url, normalize
 
 Owner = str | None
@@ -113,15 +113,9 @@ def _check_snapshot_urls(run: DigestRun) -> None:
             raise ValueError(error)
 
 
-# shortcut: Phase 3 moves this to services.public_run(); then adapters store the already-public run and this
-# function, plus its three call sites, are deleted (F-11).
+# Phase 3 services calls public_run() before saving; adapters then keep only
+# the URL check below (F-11).
 def public_snapshot(run: DigestRun) -> DigestRun:
-    snapshot = run.model_copy(deep=True, update={"decisions": []})
-    for item in snapshot.items:
-        if snapshot.status != "completed" or not snapshot.options.verify:
-            item.summary = ""
-        if snapshot.status != "completed":
-            item.claims = []
-        item.initial_claims = []
+    snapshot = public_run(run)
     _check_snapshot_urls(snapshot)
     return snapshot
