@@ -124,7 +124,7 @@ def test_cancel_waits_for_held_provider_and_persists_once(tmp_path, disconnect):
             assert closed.is_set()
             assert not pending_worker.is_alive()
             assert len(requests) == 1
-            assert 0 < requests[0].extensions["timeout"]["read"] <= (3 if disconnect else 0.65)
+            assert 0 < requests[0].extensions["timeout"]["read"] <= (3 if disconnect else 0.65) + 1e-6  # float rounding of deadline - now
             assert repo.get_run(run_id).status == "cancelled"
             assert saves == ["cancelled"]
         finally:
