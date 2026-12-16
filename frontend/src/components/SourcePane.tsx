@@ -157,7 +157,7 @@ export function SourcePane({
             )}
           </div>
 
-          <h4 className="font-serif text-base leading-snug font-semibold text-pretty text-ink">
+          <h4 className="font-serif text-base leading-snug font-semibold text-pretty text-ink [overflow-wrap:anywhere]">
             {activeSource.title || activeSource.source || "Tài liệu nguồn"}
           </h4>
 
@@ -173,7 +173,7 @@ export function SourcePane({
                 <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               </a>
             ) : (
-              <span>{activeSource.source || "Văn bản không có URL web"}</span>
+              <span className="[overflow-wrap:anywhere]">{activeSource.source || "Văn bản không có URL web"}</span>
             )}
           </div>
         </div>
@@ -192,7 +192,7 @@ export function SourcePane({
                 {expiredQuotes.map((quote, idx) => (
                   <blockquote
                     key={`expired-quote-${idx}`}
-                    className="rounded-md border border-border bg-bg px-3.5 py-2.5 text-sm leading-relaxed text-ink"
+                    className="rounded-md border border-border bg-bg px-3.5 py-2.5 text-sm leading-relaxed text-ink [overflow-wrap:anywhere]"
                   >
                     “{quote}”
                   </blockquote>
@@ -247,7 +247,7 @@ export function SourcePane({
                     >
                       #{sentence.sentence_id}
                     </span>
-                    <span className="min-w-0 break-words">{sentence.text}</span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{sentence.text}</span>
                   </li>
                 );
               })}

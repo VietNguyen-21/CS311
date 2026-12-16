@@ -73,7 +73,7 @@ function CitationChip({
       data-citation-sentence={evidence.sentence_id}
       aria-pressed={active}
       onClick={onClick}
-      className={`inline-flex min-h-[36px] items-center rounded border px-2 py-1 font-mono text-xs transition-colors duration-150 ${
+      className={`inline-flex min-h-[36px] max-w-full items-center rounded border px-2 py-1 text-left font-mono text-xs [overflow-wrap:anywhere] transition-colors duration-150 ${
         active ? activeStyle : idleStyle
       }`}
       translate="no"
@@ -121,7 +121,7 @@ export function DigestItemCard({
       </div>
 
       {/* Title */}
-      <h3 className="mt-2.5 font-serif text-lg leading-snug font-semibold text-pretty text-ink sm:text-xl">
+      <h3 className="mt-2.5 font-serif text-lg leading-snug font-semibold text-pretty text-ink [overflow-wrap:anywhere] sm:text-xl">
         <SafeHighlight text={item.title} keywords={item.matched_keywords} />
       </h3>
 
@@ -138,7 +138,7 @@ export function DigestItemCard({
             <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           </a>
         ) : (
-          <span className="font-medium text-ink-muted">
+          <span className="min-w-0 font-medium text-ink-muted [overflow-wrap:anywhere]">
             Nguồn: {item.source || ORIGIN_LABELS[originType]}
           </span>
         )}
@@ -151,7 +151,7 @@ export function DigestItemCard({
           {item.matched_keywords.map((keyword) => (
             <span
               key={keyword}
-              className="rounded bg-highlight-bg px-1.5 py-0.5 text-[11px] font-medium text-ink"
+              className="max-w-full rounded bg-highlight-bg px-1.5 py-0.5 text-[11px] font-medium text-ink [overflow-wrap:anywhere]"
             >
               {keyword}
             </span>
@@ -161,7 +161,7 @@ export function DigestItemCard({
 
       {/* Summary & optional translation */}
       {item.summary && (
-        <p className="mt-3.5 text-sm leading-relaxed text-ink">
+        <p className="mt-3.5 text-sm leading-relaxed text-ink [overflow-wrap:anywhere]">
           <SafeHighlight text={item.summary} keywords={item.matched_keywords} />
         </p>
       )}
@@ -171,7 +171,7 @@ export function DigestItemCard({
           <p className="text-[11px] font-medium uppercase tracking-wide text-ink-muted">
             Bản dịch tiếng Việt
           </p>
-          <p className="mt-1 text-sm leading-relaxed text-ink">
+          <p className="mt-1 text-sm leading-relaxed text-ink [overflow-wrap:anywhere]">
             <SafeHighlight text={item.translation} keywords={item.matched_keywords} />
           </p>
         </div>
@@ -217,7 +217,7 @@ export function DigestItemCard({
                     </span>
                   </div>
 
-                  <p className="mt-2 text-sm leading-relaxed text-ink">
+                  <p className="mt-2 text-sm leading-relaxed text-ink [overflow-wrap:anywhere]">
                     <SafeHighlight text={claim.text} keywords={item.matched_keywords} />
                   </p>
 
@@ -288,9 +288,9 @@ export function DigestItemCard({
                   data-testid={`claim-${claim.id}`}
                   className="rounded-md border border-contradicted-border bg-surface p-3"
                 >
-                  <p className="text-sm font-medium text-ink">{claim.text}</p>
+                  <p className="text-sm font-medium text-ink [overflow-wrap:anywhere]">{claim.text}</p>
                   {claim.reason && (
-                    <p className="mt-1 text-xs text-contradicted">{claim.reason}</p>
+                    <p className="mt-1 text-xs text-contradicted [overflow-wrap:anywhere]">{claim.reason}</p>
                   )}
 
                   {claim.evidence.map((ev) => {
@@ -304,7 +304,7 @@ export function DigestItemCard({
                         key={`${claim.id}-${ev.article_id}-${ev.sentence_id}`}
                         className="mt-2 space-y-2"
                       >
-                        <blockquote className="border-l-2 border-contradicted bg-contradicted-bg/50 px-3 py-1.5 text-xs leading-relaxed text-ink">
+                        <blockquote className="border-l-2 border-contradicted bg-contradicted-bg/50 px-3 py-1.5 text-xs leading-relaxed text-ink [overflow-wrap:anywhere]">
                           “{ev.quote}”
                         </blockquote>
                         <CitationChip
