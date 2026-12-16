@@ -72,7 +72,7 @@ export function PastePanel({
             aria-checked={pasteMode === "text"}
             data-testid="paste-mode-text"
             onClick={() => onPasteModeChange("text")}
-            className={`min-h-[38px] rounded-xs px-3 py-1.5 text-xs font-medium transition-colors duration-150 ${
+            className={`min-h-[44px] rounded-xs px-3 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[38px] ${
               pasteMode === "text"
                 ? "bg-surface text-ink shadow-xs"
                 : "text-ink-muted hover:text-ink"
@@ -86,7 +86,7 @@ export function PastePanel({
             aria-checked={pasteMode === "articles"}
             data-testid="paste-mode-articles"
             onClick={() => onPasteModeChange("articles")}
-            className={`min-h-[38px] rounded-xs px-3 py-1.5 text-xs font-medium transition-colors duration-150 ${
+            className={`min-h-[44px] rounded-xs px-3 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[38px] ${
               pasteMode === "articles"
                 ? "bg-surface text-ink shadow-xs"
                 : "text-ink-muted hover:text-ink"
@@ -143,7 +143,7 @@ export function PastePanel({
                     type="button"
                     onClick={() => removeArticle(index)}
                     aria-label={`Xóa bài viết số ${index + 1}`}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded px-2 py-1 text-xs text-contradicted transition-colors duration-150 hover:bg-contradicted-bg"
+                    className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded px-2 py-1 text-xs text-contradicted transition-colors duration-150 hover:bg-contradicted-bg sm:min-h-[36px]"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Xóa</span>
@@ -215,7 +215,7 @@ export function PastePanel({
               type="button"
               data-testid="add-article-btn"
               onClick={addArticle}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-dashed border-border bg-surface px-3.5 py-2 text-xs font-medium text-ink transition-colors duration-150 hover:border-accent hover:text-accent"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-dashed border-border bg-surface px-3.5 py-2 text-xs font-medium text-ink transition-colors duration-150 hover:border-accent hover:text-accent sm:min-h-[40px]"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span>Thêm bài viết</span>
@@ -387,7 +387,7 @@ export function UploadPanel({
                   type="button"
                   onClick={() => removeFile(index)}
                   aria-label={`Xóa tệp ${file.name}`}
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded text-ink-muted transition-colors duration-150 hover:bg-contradicted-bg hover:text-contradicted"
+                  className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded text-ink-muted transition-colors duration-150 hover:bg-contradicted-bg hover:text-contradicted sm:h-9 sm:w-9"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>

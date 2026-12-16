@@ -116,7 +116,7 @@ export function SourcePane({
                   role="tab"
                   aria-selected={selected}
                   onClick={() => onSelectArticle(src.article_id)}
-                  className={`inline-flex min-h-[36px] max-w-full items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
+                  className={`inline-flex min-h-[44px] min-w-[44px] max-w-full items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[36px] sm:py-1 ${
                     selected
                       ? "border-accent bg-accent-soft text-accent"
                       : "border-border bg-bg text-ink-muted hover:text-ink"

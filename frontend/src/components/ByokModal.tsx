@@ -163,7 +163,7 @@ export function ByokModal({
             type="button"
             onClick={onClose}
             aria-label="Đóng hộp thoại cấu hình BYOK"
-            className="inline-flex h-10 w-10 items-center justify-center rounded-md text-ink-muted transition-colors duration-150 hover:bg-bg hover:text-ink"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-md text-ink-muted transition-colors duration-150 hover:bg-bg hover:text-ink sm:h-10 sm:w-10"
           >
             <X className="h-5 w-5" aria-hidden="true" />
           </button>
@@ -200,13 +200,13 @@ export function ByokModal({
                   autoComplete="off"
                   spellCheck={false}
                   placeholder="sk-…"
-                  className="w-full rounded-md border border-border bg-surface py-2.5 pr-11 pl-3 font-mono text-sm text-ink placeholder:text-ink-placeholder"
+                  className="min-h-[44px] w-full rounded-md border border-border bg-surface py-2.5 pr-12 pl-3 font-mono text-sm text-ink placeholder:text-ink-placeholder sm:min-h-[42px] sm:pr-11"
                 />
                 <button
                   type="button"
                   onClick={() => setShowKey((prev) => !prev)}
                   aria-label={showKey ? "Ẩn API Key" : "Hiện API Key"}
-                  className="absolute inset-y-0 right-0 inline-flex w-10 items-center justify-center text-ink-muted hover:text-ink"
+                  className="absolute inset-y-0 right-0 inline-flex min-h-[44px] w-11 items-center justify-center text-ink-muted hover:text-ink sm:min-h-0 sm:w-10"
                 >
                   {showKey ? (
                     <EyeOff className="h-4 w-4" aria-hidden="true" />
@@ -293,7 +293,7 @@ export function ByokModal({
               type="button"
               data-testid="byok-clear-btn"
               onClick={handleClear}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-contradicted-border bg-contradicted-bg px-3 py-2 text-xs font-medium text-contradicted transition-colors duration-150 hover:bg-contradicted-border/40 sm:min-h-[38px]"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-md border border-contradicted-border bg-contradicted-bg px-3 py-2 text-xs font-medium text-contradicted transition-colors duration-150 hover:bg-contradicted-border/40 sm:min-h-[38px]"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Xóa khóa</span>
@@ -303,14 +303,14 @@ export function ByokModal({
               <button
                 type="button"
                 onClick={onClose}
-                className="inline-flex min-h-[44px] items-center rounded-md border border-border bg-surface px-3.5 py-2 text-sm font-medium text-ink transition-colors duration-150 hover:bg-bg sm:min-h-[38px]"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md border border-border bg-surface px-3.5 py-2 text-sm font-medium text-ink transition-colors duration-150 hover:bg-bg sm:min-h-[38px]"
               >
                 Đóng
               </button>
               <button
                 type="submit"
                 data-testid="byok-save-btn"
-                className="inline-flex min-h-[44px] items-center rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-hover sm:min-h-[38px]"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md bg-accent px-4 py-2 text-sm font-medium text-white transition-colors duration-150 hover:bg-accent-hover sm:min-h-[38px]"
               >
                 Áp dụng
               </button>

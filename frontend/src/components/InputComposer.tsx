@@ -351,7 +351,7 @@ export function InputComposer({
           <button
             type="button"
             onClick={() => setCollapsed((prev) => !prev)}
-            className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-border bg-bg px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors duration-150 hover:text-ink"
+            className="inline-flex min-h-[44px] min-w-[44px] items-center gap-1 rounded-md border border-border bg-bg px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors duration-150 hover:text-ink sm:min-h-[38px]"
           >
             {collapsed ? (
               <>
@@ -568,7 +568,7 @@ export function InputComposer({
                 type="button"
                 aria-expanded={showFilters}
                 onClick={() => setShowFilters((prev) => !prev)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-medium text-ink-muted transition-colors duration-150 hover:text-ink"
+                className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-ink-muted transition-colors duration-150 hover:text-ink sm:min-h-[38px]"
               >
                 <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>

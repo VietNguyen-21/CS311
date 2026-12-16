@@ -73,7 +73,7 @@ function CitationChip({
       data-citation-sentence={evidence.sentence_id}
       aria-pressed={active}
       onClick={onClick}
-      className={`inline-flex min-h-[36px] max-w-full items-center rounded border px-2 py-1 text-left font-mono text-xs [overflow-wrap:anywhere] transition-colors duration-150 ${
+      className={`inline-flex min-h-[44px] min-w-[44px] max-w-full items-center justify-center rounded border px-2.5 py-2 text-left font-mono text-xs [overflow-wrap:anywhere] transition-colors duration-150 sm:min-h-[36px] sm:px-2 sm:py-1 ${
         active ? activeStyle : idleStyle
       }`}
       translate="no"
