@@ -4,7 +4,19 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { BriefRequest, BriefResult } from "../../src/api/types.ts";
-import { byokError, failedSse, health, makeResult, pasteText, runningSse, successfulSse } from "../fixtures.ts";
+import {
+  byokError,
+  failedSse,
+  health,
+  LONG_UNBROKEN_TOKEN,
+  makeLongTokenResult,
+  makeManySourcesResult,
+  makeResult,
+  pasteText,
+  runningSse,
+  sseForResult,
+  successfulSse,
+} from "../fixtures.ts";
 import { citation, expectActiveSentence, fillPaste, insideSourceViewport, sourceSentence } from "./workbench.ts";
 
 async function mockHealth(page: Page, devMode = false) {
@@ -251,3 +263,212 @@ for (const devMode of [false, true]) {
     }
   });
 }
+
+test("20-source result keeps source selector bounded and active cited sentence readable (FE-02)", async ({ page }) => {
+  const many = makeManySourcesResult(20);
+  await mockHealth(page);
+  await mockResult(page, sseForResult(many));
+  await page.goto("/");
+  await fillPaste(page);
+  await page.getByTestId("run-brief-btn").click();
+
+  const targetItem = many.items[17];
+  const targetClaim = targetItem.claims[0];
+  const targetEvidence = targetClaim.evidence[0];
+  await expect(citation(page, targetClaim.id, targetEvidence)).toBeVisible();
+  await citation(page, targetClaim.id, targetEvidence).click();
+
+  await expectActiveSentence(page, targetEvidence);
+
+  const sourceTablist = page.locator('aside [role="tablist"]');
+  const selectorBox = await sourceTablist.boundingBox();
+  expect(selectorBox).not.toBeNull();
+  expect(selectorBox!.height).toBeLessThanOrEqual(200);
+
+  const evidencePane = page.getByTestId(`source-${targetEvidence.article_id}`);
+  const paneHeight = await evidencePane.evaluate((el) => el.clientHeight);
+  const mobile = page.viewportSize()!.width < 1024;
+  expect(paneHeight).toBeGreaterThanOrEqual(mobile ? 180 : 300);
+
+  await expectNoHorizontalOverflow(page);
+  await capture(page, "20-sources");
+});
+
+test("BYOK modal traps focus as a native modal dialog and restores focus to the actual opener (FE-09)", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+
+  // Open from Header button
+  const headerBtn = page.getByTestId("byok-open-btn");
+  await headerBtn.click();
+  const modal = page.getByTestId("byok-modal");
+  await expect(modal).toBeVisible();
+  expect(await modal.evaluate((el) => el.tagName)).toBe("DIALOG");
+  await expect(page.locator("#byok-api-key")).toBeFocused();
+
+  // Two Shift+Tabs must keep focus strictly inside the dialog (not behind it)
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  const focusInsideAfterShiftTab = await modal.evaluate((el) => el.contains(document.activeElement));
+  expect(focusInsideAfterShiftTab).toBe(true);
+
+  // Escape restores focus to header button
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(headerBtn).toBeFocused();
+
+  // Open from Web tab button -> Escape restores focus to Web tab button
+  await page.getByTestId("tab-web").click();
+  const webByokBtn = page.getByRole("button", { name: "Mở cấu hình BYOK" });
+  await webByokBtn.click();
+  await expect(modal).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(webByokBtn).toBeFocused();
+});
+
+test("120-character unbroken tokens wrap inside their own containers without clipping (FE-11)", async ({ page }) => {
+  const longResult = makeLongTokenResult();
+  await mockHealth(page);
+  await mockResult(page, sseForResult(longResult));
+  await page.goto("/");
+  await fillPaste(page);
+  await page.getByTestId("run-brief-btn").click();
+
+  const itemCard = page.getByTestId(`digest-item-${longResult.items[0].id}`);
+  await expect(itemCard).toBeVisible();
+  await page.getByTestId(`contradicted-toggle-${longResult.items[0].id}`).click();
+
+  const digestOverflow = await itemCard.evaluate((card, token) => {
+    const targets = [
+      card.querySelector("h3"),
+      ...Array.from(card.querySelectorAll("p, blockquote, span")).filter((el) =>
+        el.textContent?.includes(token),
+      ),
+    ].filter((el): el is HTMLElement => el !== null);
+    return targets.map((el) => ({
+      tag: el.tagName,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+  }, LONG_UNBROKEN_TOKEN);
+
+  expect(digestOverflow.length).toBeGreaterThanOrEqual(4);
+  for (const box of digestOverflow) {
+    expect(box.scrollWidth, `${box.tag} overflowed its container`).toBeLessThanOrEqual(box.clientWidth + 1);
+  }
+
+  // Also check source pane heading and sentence
+  const supported = longResult.items[0].claims[0];
+  await citation(page, supported.id, supported.evidence[0]).click();
+  const sourcePane = page.getByTestId(`source-${longResult.sources[0].article_id}`);
+  await expect(sourcePane).toBeVisible();
+  const sourceOverflow = await sourcePane.evaluate((pane, token) => {
+    const targets = [
+      pane.querySelector("h4"),
+      ...Array.from(pane.querySelectorAll("li span")).filter((el) => el.textContent?.includes(token)),
+    ].filter((el): el is HTMLElement => el !== null);
+    return targets.map((el) => ({
+      tag: el.tagName,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    }));
+  }, LONG_UNBROKEN_TOKEN);
+
+  expect(sourceOverflow.length).toBeGreaterThanOrEqual(2);
+  for (const box of sourceOverflow) {
+    expect(box.scrollWidth, `Source ${box.tag} overflowed`).toBeLessThanOrEqual(box.clientWidth + 1);
+  }
+  await expectNoHorizontalOverflow(page);
+});
+
+test("mobile interactive targets meet 44x44 CSS px minimum (FE-12)", async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 1440) >= 640, "Mobile hit-target check applies to mobile viewport");
+
+  await mockHealth(page);
+  await mockResult(page);
+  await page.goto("/");
+  await fillPaste(page);
+  await page.getByTestId("run-brief-btn").click();
+  await expect(page.getByTestId("claim-cl_supported")).toBeVisible();
+
+  // Citations >= 44x44
+  const citations = page.locator('button[data-testid^="citation-"]');
+  const citCount = await citations.count();
+  expect(citCount).toBeGreaterThan(0);
+  for (let i = 0; i < citCount; i += 1) {
+    const box = await citations.nth(i).boundingBox();
+    expect(box, `citation ${i} boundingBox`).not.toBeNull();
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+
+  // Source tabs >= 44x44
+  await page.getByTestId("mobile-tab-sources").click();
+  const sourceTabs = page.locator('aside [role="tablist"] [role="tab"]');
+  const tabCount = await sourceTabs.count();
+  expect(tabCount).toBeGreaterThanOrEqual(2);
+  for (let i = 0; i < tabCount; i += 1) {
+    const box = await sourceTabs.nth(i).boundingBox();
+    expect(box, `source tab ${i} boundingBox`).not.toBeNull();
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+
+  // BYOK drawer controls >= 44x44
+  await page.getByTestId("byok-open-btn").click();
+  const drawerControls = [
+    page.getByRole("button", { name: "Đóng hộp thoại cấu hình BYOK" }),
+    page.getByRole("button", { name: "Hiện API Key" }),
+    page.getByTestId("byok-clear-btn"),
+    page.getByRole("button", { name: "Đóng", exact: true }),
+    page.getByTestId("byok-save-btn"),
+  ];
+  for (const control of drawerControls) {
+    const box = await control.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+});
+
+test("placeholder text meets WCAG AA 4.5:1 composited contrast on white (FE-13)", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+
+  async function measurePlaceholderContrast(selector: string): Promise<number> {
+    return page.locator(selector).evaluate((el) => {
+      const style = getComputedStyle(el, "::placeholder");
+      const rawColor = style.color;
+      const opacity = Number.parseFloat(style.opacity || "1");
+      const canvas = document.createElement("canvas");
+      canvas.width = 1;
+      canvas.height = 1;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas 2D context unavailable");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, 1, 1);
+      ctx.globalAlpha = Number.isNaN(opacity) ? 1 : opacity;
+      ctx.fillStyle = rawColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r8, g8, b8] = ctx.getImageData(0, 0, 1, 1).data;
+      const lin = (ch: number) => {
+        const c = ch / 255;
+        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+      };
+      const lum = 0.2126 * lin(r8) + 0.7152 * lin(g8) + 0.0722 * lin(b8);
+      return (1.0 + 0.05) / (lum + 0.05);
+    });
+  }
+
+  for (const selector of ["#paste-single-text", "#profile-interests", "#profile-excluded"]) {
+    const contrast = await measurePlaceholderContrast(selector);
+    expect(contrast, `Placeholder contrast for ${selector}`).toBeGreaterThanOrEqual(4.5);
+  }
+
+  await page.getByTestId("byok-open-btn").click();
+  for (const selector of ["#byok-api-key", "#byok-base-url", "#byok-model"]) {
+    const contrast = await measurePlaceholderContrast(selector);
+    expect(contrast, `Placeholder contrast for ${selector}`).toBeGreaterThanOrEqual(4.5);
+  }
+});

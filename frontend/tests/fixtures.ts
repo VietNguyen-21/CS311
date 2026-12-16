@@ -120,6 +120,87 @@ export function makeResult(): BriefResult {
   };
 }
 
+export function makeManySourcesResult(count = 20): BriefResult {
+  const base = makeResult();
+  const sources: SourceView[] = [];
+  const items: DigestItemView[] = [];
+  for (let idx = 1; idx <= count; idx += 1) {
+    const id = `a_${String(idx).padStart(16, "0")}`;
+    const title = `Báo cáo kỹ thuật chuyên sâu số ${idx} về kiểm chứng bằng chứng câu nguồn và đánh giá độ trung thực RAG quy mô lớn`;
+    const sentences = idx === 18
+      ? Array.from({ length: 48 }, (_, sIdx) =>
+          `Câu đối chiếu số ${sIdx + 1} của bài nguồn ${idx} mô tả kết quả đo lường RAG chi tiết.`,
+        )
+      : [
+          `Câu mở đầu của bài nguồn số ${idx} về RAG và kiểm chứng nguồn.`,
+          `Câu chi tiết thứ hai của bài nguồn số ${idx} ghi nhận độ chính xác ổn định.`,
+        ];
+    const source = makeSource(id, `veribrief://paste/${id}`, title, sentences);
+    const targetSentence = idx === 18 ? 43 : 0;
+    const claim = makeClaim(`cl_many_${idx}`, source, targetSentence);
+    sources.push(source);
+    items.push(makeItem(source, claim, "in_profile"));
+  }
+  const featuredIdx = Math.min(17, items.length - 1);
+  return {
+    ...base,
+    run_id: `run_p5_${count}_sources`,
+    items,
+    sources,
+    warnings: [],
+    export_markdown: `# Bản tin ${count} nguồn\n\n- ${items[featuredIdx].summary} [${sources[featuredIdx].article_id} · ${featuredIdx === 17 ? 43 : 0}]\n`,
+  };
+}
+
+export const LONG_UNBROKEN_TOKEN = "VeriBriefUnbrokenToken".repeat(6).slice(0, 120);
+
+export function makeLongTokenResult(): BriefResult {
+  const base = makeResult();
+  const token = LONG_UNBROKEN_TOKEN;
+  const source = makeSource(
+    "a_longtoken",
+    "veribrief://paste/a_longtoken",
+    token,
+    [
+      `Mở đầu với mã định danh dài ${token} để kiểm tra ngắt dòng.`,
+      `Bằng chứng mâu thuẫn chứa ${token} không có dấu cách.`,
+    ],
+  );
+  const supported = makeClaim("cl_long_ok", source, 0);
+  const contradicted = makeClaim("cl_long_contra", source, 1, `Nhận định mâu thuẫn ${token}`);
+  const item = makeItem(source, supported, "in_profile");
+  item.matched_keywords = [token];
+  item.contradicted_claims = [contradicted];
+  return {
+    ...base,
+    run_id: "run_p5_long_token",
+    items: [item],
+    sources: [source],
+    warnings: [],
+    export_markdown: `# ${token}\n\n- ${supported.text}\n`,
+  };
+}
+
+export function sseForResult(result: BriefResult, extraWarnings: FixtureFrame[] = []): string {
+  const progress: FixtureFrame[] = nodes.flatMap((node): FixtureFrame[] => [
+    ["node_started", { node, round: null }],
+    ["node_finished", { node, round: null, status: "ok", duration_ms: 15, message: "Done" }],
+  ]);
+  return encodeFrames([
+    ["run_started", {
+      run_mode: result.run_mode,
+      backend: result.backend,
+      verification_backend: result.verification_backend,
+      input_articles: result.sources.length,
+      nodes,
+    }],
+    ...extraWarnings,
+    ...progress,
+    ["result", result],
+    ["done", { status: "completed", duration_ms: 250 }],
+  ]);
+}
+
 export const byokError: ErrorEnvelope = {
   error: { code: "byok_required", message: "LLM Crawl needs an API key.", stage: "ingest" },
 };

@@ -1,9 +1,16 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DigestItemCard } from "../src/components/DigestItemCard.tsx";
 import { ExportToolbar } from "../src/components/ExportToolbar.tsx";
+import { InputComposer } from "../src/components/InputComposer.tsx";
+import { PipelineStepper } from "../src/components/PipelineStepper.tsx";
 import { SourcePane } from "../src/components/SourcePane.tsx";
-import { makeResult } from "./fixtures.ts";
+import { SplitWorkbench } from "../src/components/SplitWorkbench.tsx";
+import { createInitialRunState } from "../src/lib/pipelineState.ts";
+import type { PipelineRunState } from "../src/lib/pipelineState.ts";
+import type { OriginType } from "../src/api/types.ts";
+import { useState } from "react";
+import { makeManySourcesResult, makeResult } from "./fixtures.ts";
 
 afterEach(() => {
   cleanup();
@@ -80,4 +87,160 @@ it("passes the server Markdown verbatim to the clipboard API", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Sao chép Markdown" }));
   await screen.findByText("Đã sao chép Markdown vào bộ nhớ tạm.");
   expect(writeText).toHaveBeenCalledExactlyOnceWith(result.export_markdown);
+});
+
+it("deduplicates, consolidates, and localizes real Local API warnings without warningwarning (FE-06)", () => {
+  const state: PipelineRunState = {
+    ...createInitialRunState(),
+    phase: "completed",
+    runId: "run_real_warn",
+    runMode: "local",
+    warnings: [
+      {
+        id: "1-content_too_short",
+        code: "content_too_short",
+        message: "Skipped article text shorter than 30 characters.",
+        stage: "ingest",
+      },
+      {
+        id: "2-warning",
+        code: "warning",
+        message:
+          "Local verification checks exact source consistency and abstains on paraphrases; it is not an independent truth detector.",
+        stage: null,
+      },
+      {
+        id: "3-translation_requires_byok",
+        code: "translation_requires_byok",
+        message: "Vietnamese translation needs an LLM API key. English text was retained.",
+        stage: "finalize",
+      },
+      {
+        id: "4-warning",
+        code: "warning",
+        message: "Custom backend notice.",
+        stage: "load",
+      },
+    ],
+    result: {
+      ...makeResult(),
+      warnings: [
+        "Skipped article text shorter than 30 characters.",
+        "Vietnamese translation needs an LLM API key. English text was retained.",
+        "Local verification checks exact source consistency and abstains on paraphrases; it is not an independent truth detector.",
+        "Vietnamese translation requires an LLM API key; English source-checked text retained.",
+        "Custom backend notice.",
+        "Unrecognized result warning.",
+        "Skipped 3 articles with unsafe source URLs.",
+        "Cross-encoder ranks/deduplicates only. Claims are verified separately by local.",
+      ],
+    },
+  };
+
+  const { container } = render(<PipelineStepper state={state} />);
+  const warningSection = container.querySelector('[aria-label="Cảnh báo trong quá trình chạy"]');
+  expect(warningSection).not.toBeNull();
+  const rows = within(warningSection as HTMLElement).getAllByRole("listitem");
+  expect(rows).toHaveLength(7);
+  expect(warningSection?.textContent).toContain("Cảnh báo (7)");
+  expect(warningSection?.textContent).not.toContain("warningwarning");
+
+  // Real Local strings localized to Vietnamese and translation notices consolidated
+  const rowTexts = rows.map((row) => row.textContent ?? "");
+  expect(rowTexts.filter((t) => t.includes("translation_requires_byok"))).toHaveLength(1);
+  expect(rowTexts.some((t) => t.includes("Kiểm chứng Local"))).toBe(true);
+  expect(rowTexts.some((t) => t.includes("Đã bỏ qua 3 bài viết"))).toBe(true);
+  expect(rowTexts.some((t) => t.includes("cross-encoder"))).toBe(true);
+
+  // Unknown text rendered once with one code badge
+  const customRow = rows.find((row) => row.textContent?.includes("Custom backend notice."));
+  expect(customRow).toBeTruthy();
+  expect(customRow?.textContent?.match(/Custom backend notice\./g)).toHaveLength(1);
+  expect(customRow?.querySelectorAll(".font-mono")).toHaveLength(1);
+
+  const resultOnlyRow = rows.find((row) => row.textContent?.includes("Unrecognized result warning."));
+  expect(resultOnlyRow).toBeTruthy();
+  expect(resultOnlyRow?.textContent?.match(/Unrecognized result warning\./g)).toHaveLength(1);
+  expect(resultOnlyRow?.querySelectorAll(".font-mono")).toHaveLength(1);
+});
+
+it("implements roving tabIndex, focus movement, and wraparound across composer, mobile, and source tab lists (FE-10)", () => {
+  function ComposerHarness() {
+    const [tab, setTab] = useState<OriginType>("paste");
+    return (
+      <InputComposer
+        activeTab={tab}
+        onTabChange={setTab}
+        hasByok={false}
+        devMode={false}
+        isRunning={false}
+        hasResult={false}
+        onOpenByok={noop}
+        onSubmit={noop}
+        onCancel={noop}
+      />
+    );
+  }
+
+  render(<ComposerHarness />);
+  const composerList = screen.getByRole("tablist", { name: "Chọn nguồn dữ liệu đầu vào" });
+  const composerTabs = within(composerList).getAllByRole("tab");
+  expect(composerTabs.map((el) => el.tabIndex)).toEqual([0, -1, -1]);
+
+  composerTabs[0].focus();
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(composerTabs[1].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(composerTabs[1]);
+  expect(composerTabs.map((el) => el.tabIndex)).toEqual([-1, 0, -1]);
+
+  // Second ArrowRight moves from Upload to Web (not Upload twice)
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(composerTabs[2].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(composerTabs[2]);
+
+  // Wraparound right -> Paste, then left -> Web
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(composerTabs[0].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(composerTabs[0]);
+
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+  expect(composerTabs[2].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(composerTabs[2]);
+
+  cleanup();
+
+  // Mobile tab list & Source tab list in SplitWorkbench
+  const multiResult = makeManySourcesResult(3);
+  render(<SplitWorkbench result={multiResult} />);
+
+  const mobileList = screen.getByRole("tablist", {
+    name: "Chuyển đổi giữa bản tin và nguồn đối chiếu",
+  });
+  const mobileTabs = within(mobileList).getAllByRole("tab");
+  expect(mobileTabs.map((el) => el.tabIndex)).toEqual([0, -1]);
+  mobileTabs[0].focus();
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(mobileTabs[1].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(mobileTabs[1]);
+  expect(mobileTabs.map((el) => el.tabIndex)).toEqual([-1, 0]);
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(mobileTabs[0].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(mobileTabs[0]);
+
+  const sourceList = screen.getByRole("tablist", { name: "Chọn bài viết nguồn" });
+  const sourceTabs = within(sourceList).getAllByRole("tab");
+  expect(sourceTabs.map((el) => el.tabIndex)).toEqual([0, -1, -1]);
+  sourceTabs[0].focus();
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(sourceTabs[1].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(sourceTabs[1]);
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(sourceTabs[2].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(sourceTabs[2]);
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(sourceTabs[0].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(sourceTabs[0]);
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+  expect(sourceTabs[2].getAttribute("aria-selected")).toBe("true");
+  expect(document.activeElement).toBe(sourceTabs[2]);
 });
