@@ -2,7 +2,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import type { BriefRequest, BriefResult } from "../../src/api/types.ts";
 import {
   byokError,
@@ -40,6 +40,24 @@ async function capture(page: Page, state: string) {
 async function expectNoHorizontalOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() =>
     document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+}
+
+async function expectMobileTargets(scope: Locator) {
+  await expect(scope).toBeVisible();
+  const controls = scope.locator("button, a[href], input:not([type=file]), select, textarea");
+  const sizes = await controls.evaluateAll((elements) => elements.map((control) => {
+    const target = control.matches("input:is([type=checkbox], [type=radio])")
+      ? control.closest("label") ?? control
+      : control;
+    const { width, height } = target.getBoundingClientRect();
+    return {
+      control: control.id || control.getAttribute("aria-label") || target.textContent?.trim(),
+      width,
+      height,
+    };
+  }));
+  expect(sizes.length).toBeGreaterThan(0);
+  expect(sizes.filter(({ width, height }) => width < 44 || height < 44)).toEqual([]);
 }
 
 test("paste, follow supported and contradicted citations, and export the verified brief", async ({ page, context }) => {
@@ -233,6 +251,9 @@ async function cancelRun(page: Page) {
 
 test("Hủy closes an open SSE connection and shows a neutral state", async ({ page }) => {
   await withOpenStream(page, async (isDisconnected) => {
+    if ((page.viewportSize()?.width ?? 1440) < 640) {
+      await expectMobileTargets(page.getByRole("region", { name: "Bộ nhập nguồn và hồ sơ" }));
+    }
     await page.getByTestId("step-verifier").scrollIntoViewIfNeeded();
     await capture(page, "running");
     await cancelRun(page);
@@ -429,51 +450,93 @@ test("120-character unbroken tokens wrap inside their own containers without cli
 test("mobile interactive targets meet 44x44 CSS px minimum (FE-12)", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 1440) >= 640, "Mobile hit-target check applies to mobile viewport");
 
-  await mockHealth(page);
+  await mockHealth(page, true);
   await mockResult(page);
+  await page.route("**/api/dev/annotations?*", (route) => route.fulfill({ json: [] }));
   await page.goto("/");
+  const composer = page.getByRole("region", { name: "Bộ nhập nguồn và hồ sơ" });
+  await composer.getByRole("button", { name: /Hiện mô tả hồ sơ/ }).click();
+  await composer.getByRole("button", { name: /Tùy chọn nhà phát triển/ }).click();
+  await expectMobileTargets(composer);
+
+  await page.getByTestId("paste-mode-articles").click();
+  await expectMobileTargets(composer);
+
+  await page.getByTestId("tab-upload").click();
+  await page.getByTestId("upload-file-input").setInputFiles({
+    name: "brief.txt", mimeType: "text/plain", buffer: Buffer.from(pasteText),
+  });
+  await expectMobileTargets(composer);
+
+  await page.getByTestId("tab-web").click();
+  await expectMobileTargets(composer);
+  await page.getByRole("button", { name: "Mở cấu hình BYOK" }).click();
+  await expectMobileTargets(page.getByRole("dialog"));
+  await page.keyboard.press("Escape");
+
+  await page.getByTestId("tab-paste").click();
+  await page.getByTestId("paste-mode-text").click();
   await fillPaste(page);
   await page.getByTestId("run-brief-btn").click();
   await expect(page.getByTestId("claim-cl_supported")).toBeVisible();
+  await expectMobileTargets(composer);
 
-  // Citations >= 44x44
-  const citations = page.locator('button[data-testid^="citation-"]');
-  const citCount = await citations.count();
-  expect(citCount).toBeGreaterThan(0);
-  for (let i = 0; i < citCount; i += 1) {
-    const box = await citations.nth(i).boundingBox();
-    expect(box, `citation ${i} boundingBox`).not.toBeNull();
-    expect(box!.width).toBeGreaterThanOrEqual(44);
-    expect(box!.height).toBeGreaterThanOrEqual(44);
+  await page.getByTestId("contradicted-toggle-item_a_web").click();
+  const cards = page.locator('article[data-testid^="digest-item-"]');
+  await expect(cards).toHaveCount(makeResult().items.length);
+  await expect(cards.getByRole("link")).toHaveCount(1);
+  for (const card of await cards.all()) {
+    await expectMobileTargets(card);
   }
 
-  // Source tabs >= 44x44
   await page.getByTestId("mobile-tab-sources").click();
-  const sourceTabs = page.locator('aside [role="tablist"] [role="tab"]');
-  const tabCount = await sourceTabs.count();
-  expect(tabCount).toBeGreaterThanOrEqual(2);
-  for (let i = 0; i < tabCount; i += 1) {
-    const box = await sourceTabs.nth(i).boundingBox();
-    expect(box, `source tab ${i} boundingBox`).not.toBeNull();
-    expect(box!.width).toBeGreaterThanOrEqual(44);
-    expect(box!.height).toBeGreaterThanOrEqual(44);
-  }
+  const sourceTabs = page.locator('aside [role="tablist"]');
+  await expect(sourceTabs.getByRole("tab")).toHaveCount(makeResult().sources.length);
+  await expectMobileTargets(sourceTabs);
+});
 
-  // BYOK drawer controls >= 44x44
-  await page.getByTestId("byok-open-btn").click();
-  const drawerControls = [
-    page.getByRole("button", { name: "Đóng hộp thoại cấu hình BYOK" }),
-    page.getByRole("button", { name: "Hiện API Key" }),
-    page.getByTestId("byok-clear-btn"),
-    page.getByRole("button", { name: "Đóng", exact: true }),
-    page.getByTestId("byok-save-btn"),
-  ];
-  for (const control of drawerControls) {
-    const box = await control.boundingBox();
-    expect(box).not.toBeNull();
-    expect(box!.width).toBeGreaterThanOrEqual(44);
-    expect(box!.height).toBeGreaterThanOrEqual(44);
-  }
+test("enabled Web BYOK action meets 4.5:1 composited contrast (FE-18)", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+  await page.getByTestId("tab-web").click();
+  await expect(page.getByRole("radio", { name: /Trích xuất bằng LLM/ })).toBeDisabled();
+  const opener = page.getByRole("button", { name: "Mở cấu hình BYOK" });
+  await expect(opener).toBeEnabled();
+  const contrast = await opener.evaluate((button) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 2;
+    canvas.height = 1;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("Canvas 2D context unavailable");
+    // The first pixel represents the text, the second its background.
+    ctx.fillStyle = getComputedStyle(button).color;
+    ctx.fillRect(0, 0, 1, 1);
+    for (let node: Element | null = button; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      ctx.globalCompositeOperation = "destination-over";
+      ctx.fillStyle = style.backgroundColor;
+      ctx.fillRect(0, 0, 2, 1);
+      ctx.globalCompositeOperation = "destination-in";
+      ctx.fillStyle = `rgb(0 0 0 / ${style.opacity})`;
+      ctx.fillRect(0, 0, 2, 1);
+    }
+    ctx.globalCompositeOperation = "destination-over";
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, 2, 1);
+    const pixels = ctx.getImageData(0, 0, 2, 1).data;
+    const luminance = (offset: number) => {
+      const [r, g, b] = pixels.slice(offset, offset + 3);
+      const linear = (channel: number) => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    };
+    const text = luminance(0);
+    const background = luminance(4);
+    return (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(4.5);
 });
 
 test("placeholder text meets WCAG AA 4.5:1 composited contrast on white (FE-13)", async ({ page }) => {
