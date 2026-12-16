@@ -25,6 +25,7 @@ interface DevStudioProps {
   sessionRuns: readonly SessionRunRecord[];
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onRunWithDevInputs: (payload: SubmitBriefPayload) => void;
+  onInvalidDevInputs: (message: string) => void;
   onQuickRunFollowedSources: () => void;
   onCancelRun: () => void;
   onNotify: (message: string) => void;
@@ -51,6 +52,7 @@ export function DevStudio({
   sessionRuns,
   onOpenByok,
   onRunWithDevInputs,
+  onInvalidDevInputs,
   onQuickRunFollowedSources,
   onCancelRun,
   onNotify,
@@ -280,6 +282,7 @@ export function DevStudio({
           isRunning={isRunning}
           onOpenByok={onOpenByok}
           onSubmit={onRunWithDevInputs}
+          onInvalidRequest={onInvalidDevInputs}
           onCancel={onCancelRun}
           devOptions={devOptions}
         />

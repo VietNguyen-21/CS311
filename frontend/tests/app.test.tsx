@@ -683,6 +683,21 @@ it("drops clipboard feedback when the selected run changes during the copy", asy
   expect(screen.getByTestId("toast-host").textContent).not.toContain("Đã sao chép");
 });
 
+it("clears the Studio selection and keeps its record when raw input is invalid (FE-39)", async () => {
+  const { runs } = mockApi(true);
+  render(<App />);
+  await openDev();
+  await submit("dev-quick-run-btn");
+  click("dev-tab-inputs");
+  click("dev-submit-inputs-btn");
+  expect(runs).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId("dev-error-banner").textContent).toContain("invalid_request");
+  expect(screen.getByTestId("stepper-status-text").textContent).toContain("0/11 bước hoàn tất");
+  expectNoExports();
+  click("dev-tab-adlc");
+  expect(screen.getByTestId(`adlc-run-${makeResult().run_id}`)).toBeTruthy();
+});
+
 it.each([false, true])("restores the terminal steps and warnings (editor ran: %s) (FE-25)", async (editorRan) => {
   const body = editorRan ? successfulSse() : successfulSse().split("\n\n")
     .filter((frame) => !frame.includes('"node":"editor"') && !frame.includes('"node":"verifier","round":1'))

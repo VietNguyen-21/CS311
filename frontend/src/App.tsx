@@ -471,6 +471,7 @@ export function App() {
                   sessionRuns={devSession.sessionHistory}
                   onOpenByok={handleOpenByok}
                   onRunWithDevInputs={handleRunDevInputs}
+                  onInvalidDevInputs={devSession.reportInvalidRequest}
                   onQuickRunFollowedSources={() => handleSynthesizeUserBrief(true)}
                   onCancelRun={devSession.handleCancelRun}
                   onNotify={devSession.notifyResult}

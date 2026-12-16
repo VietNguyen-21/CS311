@@ -19,6 +19,7 @@ interface InputComposerProps {
   isRunning: boolean;
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onSubmit: (payload: SubmitBriefPayload) => void;
+  onInvalidRequest?: (message: string) => void;
   onCancel: () => void;
   devOptions?: DevOptionsDraft;
 }
@@ -58,6 +59,7 @@ export function InputComposer({
   isRunning,
   onOpenByok,
   onSubmit,
+  onInvalidRequest,
   onCancel,
   devOptions,
 }: InputComposerProps) {
@@ -102,6 +104,7 @@ export function InputComposer({
 
     if ("error" in built) {
       setValidationError(built.error);
+      onInvalidRequest?.(built.error);
       return;
     }
 
