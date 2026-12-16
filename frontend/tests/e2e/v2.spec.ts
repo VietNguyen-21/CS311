@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
 import { makeResult, pasteText, sseForResult } from "../fixtures.ts";
 import {
-  capture, expectMobileTargets, gotoWorkbench, mockHealth, mockResult,
+  capture, expectMobileTargets, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult,
   expectContrast, openByok, openMobileRail, railClick, usePageChecks,
 } from "./workbench.ts";
 
@@ -10,6 +10,71 @@ usePageChecks(test);
 
 for (const theme of ["light", "dark"] as const) {
   test.describe(theme, () => {
+    test("filter chips show exactly one row, count the overflow, and expand in place", async ({ page }) => {
+      await mockHealth(page);
+      await gotoWorkbench(page, theme);
+      await page.getByTestId("interest-filter-btn").click();
+      await page.getByTestId("interest-other-checkbox").click();
+      const draft = page.getByTestId("interest-other-input");
+      for (const label of ["đánh giá", "truy xuất", "nguồn gốc"]) {
+        await draft.fill((label + " trích dẫn kiểm chứng ").repeat(4).trim().slice(0, 100));
+        await page.getByTestId("interest-other-add-btn").click();
+      }
+      await page.getByTestId("interest-popover-close").click();
+
+      const chips = page.getByTestId("filter-chips-box");
+      const toggle = page.getByTestId("toggle-filter-chips-btn");
+      const boxes = () => chips.evaluate((element) => {
+        const bounds = element.getBoundingClientRect();
+        const items = [...element.querySelectorAll(".topic-chip")].map((chip) => {
+          const row = chip.getBoundingClientRect();
+          return {
+            top: row.top - bounds.top,
+            height: row.height,
+            inBounds: row.bottom <= bounds.bottom + 0.1 && row.right <= bounds.right + 0.1,
+          };
+        });
+        return { height: bounds.height, items };
+      });
+      await expect(toggle).toHaveAttribute("aria-expanded", "false");
+      const collapsed = await boxes();
+      const visible = collapsed.items.filter((item) => item.inBounds);
+      const hidden = collapsed.items.length - visible.length;
+      expect(hidden).toBeGreaterThan(0);
+      expect(visible.length).toBeGreaterThan(0);
+      expect(visible.every((item) => Math.abs(item.top) < 0.1)).toBe(true);
+      expect(collapsed.height).toBeCloseTo(Math.max(...visible.map((item) => item.height)), 1);
+      await expect(toggle).toHaveText("+" + hidden);
+      await expect(chips.locator(".topic-chip[inert]")).toHaveCount(hidden);
+      await expectNoHorizontalOverflow(page);
+      const motion = await chips.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          duration: Number.parseFloat(style.transitionDuration) * 1000,
+          easing: style.transitionTimingFunction,
+          property: style.transitionProperty,
+        };
+      });
+      expect(motion.property).toBe("height");
+      expect(motion.duration).toBeGreaterThanOrEqual(360);
+      expect(motion.duration).toBeLessThanOrEqual(480);
+      expect(motion.easing).toBe("cubic-bezier(0.22, 1, 0.36, 1)");
+
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-expanded", "true");
+      await expect.poll(async () => (await boxes()).items.every((item) => item.inBounds)).toBe(true);
+      expect((await boxes()).height).toBeGreaterThan(collapsed.height);
+      await expect(chips.locator(".topic-chip[inert]")).toHaveCount(0);
+      await expectNoHorizontalOverflow(page);
+
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await toggle.click();
+      await expect(toggle).toHaveText("+" + hidden);
+      expect((await boxes()).height).toBeCloseTo(collapsed.height, 1);
+      expect(await chips.evaluate((element) => element.getAnimations().length)).toBe(0);
+      await expectNoHorizontalOverflow(page);
+    });
+
     test("submits followed source descriptors, applies both filters and keeps history in this tab", async ({ page }) => {
       await mockHealth(page);
       const result = makeResult();
@@ -24,8 +89,7 @@ for (const theme of ["light", "dark"] as const) {
 
       const chips = page.getByTestId("filter-chips-box");
       const expand = page.getByTestId("toggle-filter-chips-btn");
-      await expect(expand).toHaveAttribute("aria-expanded", "false");
-      await expect(chips).toBeHidden();
+      await expect(chips).toBeVisible();
       for (const [kind, preset, custom] of [
         ["interest", "FastAPI", "Evidence retrieval"],
         ["exclude", "marketing", "Sponsored benchmarks"],
@@ -38,8 +102,10 @@ for (const theme of ["light", "dark"] as const) {
         await page.getByTestId(kind + "-other-add-btn").click();
         await page.getByTestId(kind + "-popover-close").click();
       }
-      await expand.click();
-      await expect(expand).toHaveAttribute("aria-expanded", "true");
+      if (await expand.count()) {
+        await expand.click();
+        await expect(expand).toHaveAttribute("aria-expanded", "true");
+      }
       await expect(chips).toContainText("Evidence retrieval");
       await expect(chips).toContainText("Sponsored benchmarks");
       await expect(chips).toBeVisible();

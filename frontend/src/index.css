@@ -1318,30 +1318,9 @@ html[data-mode="dev"] .btn-primary {
 }
 
 .chips-collapse-box {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  margin-top: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition:
-    grid-template-rows 360ms var(--ease-calm),
-    opacity 360ms var(--ease-calm),
-    margin-top 360ms var(--ease-calm),
-    visibility 360ms var(--ease-calm);
-}
-
-.chips-collapse-box.expanded {
-  grid-template-rows: 1fr;
-  opacity: 1;
   margin-top: 12px;
-  visibility: visible;
-  pointer-events: auto;
-}
-
-.chips-collapse-inner {
-  overflow: hidden;
-  min-height: 0;
+  overflow: clip;
+  transition: height var(--dur-calm) var(--ease-calm);
 }
 
 .filter-anchor {
@@ -1590,10 +1569,8 @@ html[data-theme="dark"] .filter-popover {
 .active-chips-flow {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
+  align-items: flex-start;
   gap: 7px;
-  flex: 1;
-  min-width: 0;
 }
 
 .topic-chip {
@@ -1607,7 +1584,14 @@ html[data-theme="dark"] .filter-popover {
   background: var(--accent-soft);
   border: 1px solid var(--accent-border);
   color: var(--accent-ink);
+  min-width: 0;
   max-width: 100%;
+}
+
+.topic-chip-label {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .topic-chip.exclude {
@@ -1624,6 +1608,7 @@ html[data-theme="dark"] .filter-popover {
   padding: 0;
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   border-radius: 50%;
   color: inherit;
   opacity: 0.78;

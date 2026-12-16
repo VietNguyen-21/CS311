@@ -2,11 +2,13 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { DigestItemCard } from "../src/components/DigestItemCard.tsx";
 import { ExportToolbar } from "../src/components/ExportToolbar.tsx";
+import { FilterBar } from "../src/components/FilterBar.tsx";
 import { InputComposer } from "../src/components/InputComposer.tsx";
 import { PipelineStepper } from "../src/components/PipelineStepper.tsx";
 import { SourcePane } from "../src/components/SourcePane.tsx";
 import { SplitWorkbench } from "../src/components/SplitWorkbench.tsx";
 import { createInitialRunState } from "../src/lib/pipelineState.ts";
+import { createInitialProfiles } from "../src/lib/presets.ts";
 import type { PipelineRunState } from "../src/lib/pipelineState.ts";
 import type { OriginType } from "../src/api/types.ts";
 import { useState } from "react";
@@ -19,6 +21,42 @@ afterEach(() => {
 });
 
 const noop = () => {};
+
+it("shows the first chip row and makes the remaining chips available on expansion", () => {
+  const [profile] = createInitialProfiles();
+  const activeProfile = { ...profile, interests: ["RAG", "LLM"], excludes: ["quảng cáo"] };
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.matches(".active-chips-flow")) return new DOMRect(0, 0, 250, 71);
+    if (this.matches(".topic-chip")) {
+      return new DOMRect(0, this.matches(":nth-child(3)") ? 39 : 0, 100, 32);
+    }
+    return new DOMRect();
+  });
+  render(<FilterBar
+    profiles={[activeProfile]} activeProfile={activeProfile} days={7} language="vi"
+    activeSourcesCount={1} onSelectProfile={noop} onDaysChange={noop} onLanguageChange={noop}
+    onJumpToSources={noop} onUpdateProfile={noop} onNotify={noop}
+  />);
+  const chips = screen.getByTestId("filter-chips-box");
+  const toggle = screen.getByTestId("toggle-filter-chips-btn");
+  const first = screen.getByText("RAG").closest(".topic-chip")!;
+  const last = screen.getByText("− quảng cáo").closest(".topic-chip")!;
+  expect(chips.style.height).toBe("32px");
+  expect(toggle.textContent).toBe("+1");
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(first.hasAttribute("inert")).toBe(false);
+  expect(last.hasAttribute("inert")).toBe(true);
+
+  fireEvent.click(toggle);
+  expect(chips.style.height).toBe("71px");
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(last.hasAttribute("inert")).toBe(false);
+
+  fireEvent.click(toggle);
+  expect(chips.style.height).toBe("32px");
+  expect(toggle.textContent).toBe("+1");
+  expect(last.hasAttribute("inert")).toBe(true);
+});
 
 it("renders markup in titles, summaries and keywords as text and marks literal Unicode matches", () => {
   const script = "<script>alert(1)</script>";

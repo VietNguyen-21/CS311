@@ -1,8 +1,9 @@
-import { Ban, ChevronDown, ChevronRight, Filter, X } from "lucide-react";
+import { Ban, ChevronRight, Filter } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { OutputLanguage } from "../api/types.ts";
 import { EXCLUDE_PRESETS, INTEREST_PRESETS } from "../lib/presets.ts";
 import type { UserProfile } from "../lib/presets.ts";
+import { FilterChips } from "./FilterChips.tsx";
 
 interface FilterBarProps {
   profiles: readonly UserProfile[];
@@ -32,7 +33,6 @@ export function FilterBar({
   onNotify,
 }: FilterBarProps) {
   const [openPopover, setOpenPopover] = useState<"interest" | "exclude" | null>(null);
-  const [chipsExpanded, setChipsExpanded] = useState(false);
   const [interestOtherChecked, setInterestOtherChecked] = useState(false);
   const [excludeOtherChecked, setExcludeOtherChecked] = useState(false);
   const [interestDraft, setInterestDraft] = useState("");
@@ -137,8 +137,6 @@ export function FilterBar({
     onNotify(`Đã khôi phục bộ lọc mặc định cho hồ sơ “${activeProfile.name}”.`);
   };
 
-  const totalChips = activeProfile.interests.length + activeProfile.excludes.length;
-
   return (
     <div className="glass-surface edition-panel" data-testid="edition-filter-bar">
       <div className="edition-top-row">
@@ -208,7 +206,12 @@ export function FilterBar({
       </div>
 
       <div className="chips-strip" ref={stripRef}>
-        <div className="filter-bar-head">
+        <FilterChips
+          interests={activeProfile.interests}
+          excludes={activeProfile.excludes}
+          onRemoveInterest={(tag) => toggleInterest(tag, false)}
+          onRemoveExclude={(tag) => toggleExclude(tag, false)}
+        >
           <div className="filter-triggers">
             {/* Lọc quan tâm Trigger + Floating Popover */}
             <div className="filter-anchor">
@@ -446,72 +449,7 @@ export function FilterBar({
               </div>
             </div>
           </div>
-
-          <button
-            type="button"
-            className="chips-toggle-btn"
-            data-testid="toggle-filter-chips-btn"
-            aria-expanded={chipsExpanded}
-            aria-controls="chips-collapse-box"
-            onClick={() => setChipsExpanded((prev) => !prev)}
-          >
-            <span>
-              {chipsExpanded
-                ? "Thu gọn lọc"
-                : totalChips > 0
-                  ? `Hiện ${totalChips} thẻ lọc`
-                  : "Chưa có thẻ lọc"}
-            </span>
-            <ChevronDown size={14} className="chips-toggle-chevron" aria-hidden="true" />
-          </button>
-        </div>
-
-        <div
-          id="chips-collapse-box"
-          data-testid="filter-chips-box"
-          className={`chips-collapse-box${chipsExpanded ? " expanded" : ""}`}
-          aria-hidden={!chipsExpanded}
-        >
-          <div className="chips-collapse-inner">
-            <div className="active-chips-flow">
-              {activeProfile.interests.map((tag) => (
-                <span key={`int-${tag}`} className="topic-chip wrap-anywhere">
-                  <span>{tag}</span>
-                  <button
-                    type="button"
-                    className="topic-chip-remove"
-                    aria-label={`Gỡ chủ đề quan tâm ${tag}`}
-                    tabIndex={chipsExpanded ? 0 : -1}
-                    onClick={() => toggleInterest(tag, false)}
-                  >
-                    <X size={13} aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
-
-              {activeProfile.excludes.map((tag) => (
-                <span key={`exc-${tag}`} className="topic-chip exclude wrap-anywhere">
-                  <span>− {tag}</span>
-                  <button
-                    type="button"
-                    className="topic-chip-remove"
-                    aria-label={`Gỡ từ khóa loại trừ ${tag}`}
-                    tabIndex={chipsExpanded ? 0 : -1}
-                    onClick={() => toggleExclude(tag, false)}
-                  >
-                    <X size={13} aria-hidden="true" />
-                  </button>
-                </span>
-              ))}
-
-              {totalChips === 0 && (
-                <span className="feed-domain">
-                  Chưa chọn bộ lọc nào — vui lòng chọn ít nhất 1 chủ đề quan tâm trước khi tổng hợp.
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
+        </FilterChips>
       </div>
     </div>
   );
