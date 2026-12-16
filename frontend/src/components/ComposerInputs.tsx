@@ -1,6 +1,7 @@
 import { FileText, Globe, Plus, Trash2, Upload, X } from "lucide-react";
 import { useRef, useState } from "react";
 import type { ChangeEvent, DragEvent } from "react";
+import { MAX_SINGLE_FILE_BYTES } from "../api/client.ts";
 import type { CrawlMode } from "../api/types.ts";
 import { formatCount, formatFileSize } from "../lib/messages.ts";
 
@@ -14,8 +15,6 @@ export interface ArticleDraft {
 export const MAX_PASTE_TEXT_CHARS = 200_000;
 export const MAX_PASTE_ARTICLES = 50;
 export const MAX_UPLOAD_FILES = 10;
-export const MAX_SINGLE_FILE_BYTES = 1_048_576;
-export const MAX_TOTAL_UPLOAD_BYTES = 4_194_304;
 export const MAX_WEB_URLS = 10;
 
 interface PastePanelProps {
@@ -258,7 +257,6 @@ export function UploadPanel({
 
     const errors: string[] = [];
     const accepted: File[] = [...files];
-    let runningBytes = accepted.reduce((sum, item) => sum + item.size, 0);
 
     for (const file of candidates) {
       if (!isAllowedUploadFile(file)) {
@@ -273,12 +271,7 @@ export function UploadPanel({
         errors.push(`Chỉ được tải tối đa ${MAX_UPLOAD_FILES} tệp trong một lần chạy.`);
         break;
       }
-      if (runningBytes + file.size > MAX_TOTAL_UPLOAD_BYTES) {
-        errors.push("Tổng dung lượng các tệp vượt quá giới hạn 4 MB.");
-        continue;
-      }
       accepted.push(file);
-      runningBytes += file.size;
     }
 
     onFilesChange(accepted);
@@ -326,7 +319,7 @@ export function UploadPanel({
           <span className="font-mono">.md</span> vào đây
         </p>
         <p className="mt-1 text-xs text-ink-muted">
-          Tối đa {MAX_UPLOAD_FILES} tệp · ≤ 1 MB mỗi tệp · ≤ 4 MB tổng dung lượng · Mã hóa UTF-8.
+          Tối đa {MAX_UPLOAD_FILES} tệp · ≤ 1 MB mỗi tệp · ≤ 4 MB cho toàn bộ yêu cầu · Mã hóa UTF-8.
         </p>
 
         <input
@@ -367,7 +360,7 @@ export function UploadPanel({
               {MAX_UPLOAD_FILES} tệp
             </span>
             <span className="font-mono tabular-nums">
-              {formatFileSize(totalBytes)} / 4 MB
+              {formatFileSize(totalBytes)}
             </span>
           </div>
           <ul className="divide-y divide-border rounded-md border border-border bg-surface">

@@ -176,6 +176,13 @@ describe("upload", () => {
     fillInterests();
   }
 
+  async function readMultipart(request: RequestInit) {
+    const bytes = await (request.body as Blob).arrayBuffer();
+    return new Response(new Uint8Array(bytes), {
+      headers: [...new Headers(request.headers)],
+    }).formData();
+  }
+
   it("uses the request's file_field names and supplies MIME for a typeless Markdown file", async () => {
     const { runs } = mockApi();
     render(<App />);
@@ -185,7 +192,7 @@ describe("upload", () => {
     await submit();
 
     const [request] = runs.mock.calls[0];
-    const form = await new Response(request.body, { headers: request.headers }).formData();
+    const form = await readMultipart(request);
     const payload = JSON.parse(String(form.get("request"))) as BriefRequest;
     const fields = payload.inputs.map((input) => {
       if (input.origin_type !== "upload") throw new Error("Expected an upload input");
@@ -241,7 +248,7 @@ describe("upload", () => {
     expect(screen.getByText("Chỉ được tải tối đa 10 tệp trong một lần chạy.")).toBeTruthy();
     await submit();
     const [request] = runs.mock.calls[0];
-    const form = await new Response(request.body, { headers: request.headers }).formData();
+    const form = await readMultipart(request);
     const files = [...form.values()].filter((entry): entry is File => typeof entry !== "string");
     expect(files).toHaveLength(10);
     expect(files.map(({ name }) => name)).not.toContain("brief-10.txt");

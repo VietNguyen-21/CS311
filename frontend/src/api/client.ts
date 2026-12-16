@@ -12,6 +12,9 @@ import type {
   Health,
 } from "./types.ts";
 
+export const MAX_SINGLE_FILE_BYTES = 1_000_000;
+const MAX_REQUEST_BYTES = 4_000_000;
+
 export class ApiError extends Error {
   readonly code: ErrorCode | (string & {});
   readonly stage: string | null;
@@ -162,20 +165,36 @@ export async function streamBrief({
   const headers = new Headers({ Accept: "text/event-stream" });
   attachByokHeaders(headers, byok);
 
+  const requestJson = JSON.stringify(request);
   const fileEntries = files ? Object.entries(files) : [];
   let body: BodyInit;
+  let bytes: number;
 
   if (fileEntries.length > 0) {
     const formData = new FormData();
-    formData.append("request", JSON.stringify(request));
+    formData.append("request", requestJson);
     for (const [fieldName, file] of fileEntries) {
+      if (file.size > MAX_SINGLE_FILE_BYTES) {
+        throw new ApiError({ code: "payload_too_large", message: "File exceeds 1 MB.", status: 413 });
+      }
       const normalized = normalizeUploadFile(file);
       formData.append(fieldName, normalized, normalized.name);
     }
-    body = formData;
+    // Send the same serialized body whose size was checked, including its original boundary.
+    const serialized = new Response(formData);
+    headers.set("Content-Type", serialized.headers.get("Content-Type")!);
+    const multipart = await serialized.blob();
+    body = multipart;
+    bytes = multipart.size;
   } else {
     headers.set("Content-Type", "application/json");
-    body = JSON.stringify(request);
+    body = requestJson;
+    bytes = new TextEncoder().encode(requestJson).byteLength;
+  }
+
+  if (signal?.aborted) return { status: "aborted" };
+  if (bytes > MAX_REQUEST_BYTES) {
+    throw new ApiError({ code: "payload_too_large", message: "Request exceeds 4 MB.", status: 413 });
   }
 
   let response: Response;

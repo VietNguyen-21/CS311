@@ -282,13 +282,13 @@ export function formatDurationMs(ms: number | null | undefined): string {
 }
 
 export function formatFileSize(bytes: number): string {
-  if (bytes < 1024) {
+  if (bytes < 1000) {
     return `${numberFormatter.format(bytes)} B`;
   }
-  if (bytes < 1024 * 1024) {
-    return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1_000_000) {
+    return `${(bytes / 1000).toFixed(1)} KB`;
   }
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / 1_000_000).toFixed(2)} MB`;
 }
 
 export function formatCount(value: number): string {
