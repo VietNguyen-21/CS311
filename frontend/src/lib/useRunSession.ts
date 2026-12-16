@@ -34,10 +34,12 @@ export function useRunSession(
   };
 
   const reportInvalidRequest = (message: string) => {
-    setRunState((prev) => ({
-      ...prev,
+    detachRun();
+    setRunState({
+      ...createInitialRunState(),
+      phase: "failed",
       error: { code: "invalid_request", message, stage: null },
-    }));
+    });
   };
 
   const restoreRun = (record: SessionRunRecord) => {

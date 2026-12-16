@@ -260,14 +260,13 @@ export function App() {
       devOptions: includeDevOverrides && devMode ? devOptions : undefined,
     });
 
-    if ("error" in built) {
-      notify(built.error);
-      session.reportInvalidRequest(built.error);
-      return;
-    }
-
     if (!includeDevOverrides && activeNav !== "brief") {
       setActiveNav("brief");
+    }
+
+    if ("error" in built) {
+      session.reportInvalidRequest(built.error);
+      return;
     }
 
     const label =
