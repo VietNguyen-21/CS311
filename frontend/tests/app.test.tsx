@@ -142,6 +142,30 @@ it("rejects completed done when the only result follows it", async () => {
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
 });
 
+it("keeps export and annotations unavailable until a successful done arrives", async () => {
+  let complete!: () => void;
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoder.encode(runningSse() + encodeFrames([["result", makeResult()]])));
+      complete = () => {
+        controller.enqueue(encoder.encode(encodeFrames([["done", { status: "completed", duration_ms: 30 }]])));
+        controller.close();
+      };
+    },
+  });
+  mockApi(true, () => new Response(body));
+  render(<App />);
+  fillPaste();
+  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
+  expect(screen.queryByTestId("export-copy-md")).toBeNull();
+  expect(screen.queryByTestId("dev-annotations-panel")).toBeNull();
+  complete();
+  await screen.findByTestId("export-copy-md");
+  await screen.findByTestId("dev-annotations-panel");
+});
+
 it("ends active steps when the stream transport fails", async () => {
   let disconnect!: () => void;
   const body = new ReadableStream<Uint8Array>({
@@ -271,4 +295,22 @@ it.each([false, true])("gates both dev panels when dev_mode is %s", async (devMo
   expect(screen.queryByTestId("dev-options-panel")).toBeNull();
   expect(screen.queryByTestId("dev-annotations-panel")).toBeNull();
   expect(fetchMock.mock.calls.some(([url]) => url.startsWith("/api/dev/"))).toBe(false);
+});
+
+it.each([
+  { maxRounds: 1, candidateK: 1 },
+  { maxRounds: 2, candidateK: 200 },
+])("submits DTO endpoints max_rounds=$maxRounds and candidate_k=$candidateK", async ({ maxRounds, candidateK }) => {
+  const { runs } = mockApi(true);
+  render(<App />);
+  fillPaste();
+  fireEvent.click(await screen.findByRole("button", { name: /Tùy chọn nhà phát triển/ }));
+  const rounds = screen.getByLabelText(/max_rounds/) as HTMLInputElement;
+  const candidates = screen.getByLabelText(/candidate_k/) as HTMLInputElement;
+  expect([rounds.min, rounds.max, candidates.min, candidates.max]).toEqual(["1", "2", "1", "200"]);
+  fireEvent.change(rounds, { target: { value: maxRounds } });
+  fireEvent.change(candidates, { target: { value: candidateK } });
+  await submit();
+  const request = JSON.parse(String(runs.mock.calls[0][0].body)) as BriefRequest;
+  expect(request.options).toMatchObject({ max_rounds: maxRounds, candidate_k: candidateK });
 });

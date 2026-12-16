@@ -62,9 +62,34 @@ it.each([4_000_000, 4_000_001])("checks the exact serialized multipart body at %
 });
 
 it("passes only the first terminal frame to the caller", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(successfulSse() + successfulSse())));
+  const cancel = vi.fn();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const trailing = successfulSse() + "event: result\ndata: {invalid JSON}\n\n";
+      controller.enqueue(new TextEncoder().encode(successfulSse() + trailing));
+    },
+    cancel,
+  });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream)));
   const onFrame = vi.fn();
   await streamBrief({ request, onFrame });
   expect(onFrame.mock.calls.filter(([frame]) => frame.event === "done")).toHaveLength(1);
   expect(onFrame.mock.calls.at(-1)?.[0].event).toBe("done");
+  expect(cancel).toHaveBeenCalledOnce();
+});
+
+it.each([4_000_000, 4_000_001])("checks JSON request size in UTF-8 at %i bytes", async (targetSize) => {
+  const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(successfulSse()));
+  vi.stubGlobal("fetch", fetchMock);
+  const json: BriefRequest = { profile: { interests: ["RAG"] }, inputs: [{ origin_type: "paste", text: "" }] };
+  const available = targetSize - new TextEncoder().encode(JSON.stringify(json)).byteLength;
+  json.inputs = [{ origin_type: "paste", text: "ả".repeat(Math.floor(available / 3)) + "a".repeat(available % 3) }];
+  const submitted = streamBrief({ request: json, onFrame: vi.fn() });
+  if (targetSize === 4_000_000) {
+    await submitted;
+    expect(fetchMock).toHaveBeenCalledOnce();
+  } else {
+    await expect(submitted).rejects.toMatchObject({ code: "payload_too_large", status: 413 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  }
 });
