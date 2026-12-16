@@ -157,7 +157,7 @@ export function SplitWorkbench({ result }: SplitWorkbenchProps) {
       </div>
 
       {/* Two-column editorial split (>= 1024px) or active tab (< 1024px) */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] lg:items-start">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
         <div
           className={`min-w-0 space-y-4 ${
             mobileTab === "digest" ? "block" : "hidden lg:block"
