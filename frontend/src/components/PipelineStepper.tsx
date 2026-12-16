@@ -59,9 +59,10 @@ export function PipelineStepper({
 
   const warnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
 
+  const idle = state.phase === "idle";
   const engineLabel =
-    state.runMode === "byok" || (state.runMode === null && hasByok)
-      ? `BYOK · ${byokModel?.trim() || state.backend || "LLM"}`
+    (idle ? hasByok : state.runMode === "byok")
+      ? `BYOK · ${(idle ? byokModel?.trim() : state.byokModel || state.backend) || "LLM"}`
       : "AI Máy chủ (Miễn phí)";
 
   let statusText: string;

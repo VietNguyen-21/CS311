@@ -632,6 +632,33 @@ it.each(["queued", "late"] as const)(
   },
 );
 
+it("captures the BYOK model at submission and restores it with the run (FE-42)", async () => {
+  const run = { ...makeResult(), run_mode: "byok" as const };
+  const pending = pendingRun("");
+  const { runs } = mockApi(false, pending.response);
+  render(<App />);
+  openByok();
+  fireEvent.change(screen.getByTestId("byok-api-key-input"), {
+    target: { value: "fixture-key-for-model-test" },
+  });
+  fireEvent.change(screen.getByTestId("byok-model-input"), { target: { value: "sample-A" } });
+  click("byok-save-btn");
+  expect(screen.getByTestId("stepper-status-text").textContent).toContain("BYOK · sample-A");
+  click("synthesize-btn");
+  expect(new Headers(runs.mock.calls[0][0].headers).get("X-LLM-Model")).toBe("sample-A");
+
+  openByok();
+  fireEvent.change(screen.getByTestId("byok-model-input"), { target: { value: "sample-B" } });
+  click("byok-save-btn");
+  await act(async () => pending.finish(sseForResult(run)));
+  expect(screen.getByTestId("stepper-status-text").textContent).toContain("BYOK · sample-A");
+
+  click("rail-nav-profile");
+  click("profile-tab-history");
+  click(`history-restore-${run.run_id}`);
+  expect(screen.getByTestId("stepper-status-text").textContent).toContain("BYOK · sample-A");
+});
+
 it.each([false, true])("restores the terminal steps and warnings (editor ran: %s) (FE-25)", async (editorRan) => {
   const body = editorRan ? successfulSse() : successfulSse().split("\n\n")
     .filter((frame) => !frame.includes('"node":"editor"') && !frame.includes('"node":"verifier","round":1'))

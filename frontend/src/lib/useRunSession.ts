@@ -63,7 +63,10 @@ export function useRunSession(
     const controller = new AbortController();
     runAbortRef.current = controller;
 
-    let latestState = createRunningState(hasByok ? "byok" : "local");
+    let latestState = createRunningState(
+      hasByok ? "byok" : "local",
+      hasByok ? byok.model?.trim() || null : null,
+    );
     setRunState(latestState);
 
     try {
