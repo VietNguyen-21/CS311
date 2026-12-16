@@ -1,5 +1,6 @@
 """FastAPI entry point for the VeriBrief Vercel function."""
 
+import json
 import re
 from collections.abc import AsyncGenerator
 from contextlib import closing, contextmanager
@@ -245,6 +246,18 @@ async def brief_stream(request: Request) -> StreamingResponse:
 @app.get("/api/health")
 def health() -> dict:
     return services.health()
+
+
+@app.post("/api/byok/probe")
+async def byok_probe(request: Request) -> dict:
+    body = await _body(request)
+    if body:
+        try:
+            if json.loads(_decode_json(body)) != {}:
+                raise ValueError
+        except (ValueError, RecursionError):
+            raise WorkbenchError("invalid_request") from None
+    return await to_thread.run_sync(services.Workbench(deployed=True).probe_byok, request.headers)
 
 
 @app.get("/api/dev/annotations")

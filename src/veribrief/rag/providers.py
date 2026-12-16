@@ -6,9 +6,11 @@ import json
 import logging
 import re
 import time
+from asyncio import CancelledError
 from collections.abc import Mapping
+from contextvars import ContextVar
 from threading import Event
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,7 +22,9 @@ from veribrief.core.models import Usage
 from veribrief.core.net import RequestBudget, Resolver, pin_request
 
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
+ProbeFailure = Literal["auth_failed", "not_found", "unreachable", "timeout", "bad_response"]
 _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+_QUIET_PROBE = ContextVar("quiet_provider_probe", default=False)
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
 _SIZE_ERROR = "API response exceeded the size limit"
 _ENCODING_ERROR = "API response had invalid content encoding"
@@ -46,6 +50,9 @@ class _RequestURLFilter(logging.Filter):
         return value
 
     def filter(self, record: logging.LogRecord) -> bool:
+        # Transport debug messages can include upstream response headers.
+        if _QUIET_PROBE.get():
+            return False
         if isinstance(record.args, Mapping):
             record.args = {key: self._sanitize_arg(value) for key, value in record.args.items()}
         elif record.args:
@@ -68,6 +75,10 @@ for _logger_name in (
 
 class ProviderError(RuntimeError):
     """Safe error text; never include HTTP response bodies or authorization values."""
+
+
+class _ProviderEndpointError(ProviderError):
+    pass
 
 
 def _usage_counts(data: dict, input_key: str, output_key: str) -> tuple[int | None, int | None]:
@@ -155,7 +166,57 @@ class ProviderSession:
             return data
         raise ProviderError("API retry limit reached")
 
-    def _request(self, url: str, key: str, payload: dict) -> tuple[int, bytes]:
+    def probe(self) -> tuple[bool | None, ProbeFailure | None]:
+        """Check the model listing with one bounded request."""
+        c = self.credentials
+        deadline = time.monotonic() + 10
+        if self._budget.deadline is not None:
+            deadline = min(deadline, self._budget.deadline)
+        budget = RequestBudget(deadline, self._budget.cancel)
+        token = _QUIET_PROBE.set(True)
+        try:
+            status, body = self._request(
+                c.llm_base_url + "/models", c.llm_api_key.get_secret_value(), method="GET", budget=budget,
+            )
+        except (httpx.TimeoutException, CancelledError):
+            return None, "timeout"
+        except _ProviderEndpointError:
+            return None, "unreachable"
+        except (ProviderError, httpx.DecodingError, httpx.RemoteProtocolError):
+            return None, "bad_response"
+        except httpx.RequestError:
+            return None, "unreachable"
+        finally:
+            _QUIET_PROBE.reset(token)
+        if status in {401, 403}:
+            return None, "auth_failed"
+        if status == 404:
+            return None, "not_found"
+        if not 200 <= status < 300:
+            return None, "bad_response"
+        return self._model_listed(body)
+
+    def _model_listed(self, body: bytes) -> tuple[bool | None, ProbeFailure | None]:
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            return None, "bad_response"
+        if not isinstance(data, dict):
+            return None, "bad_response"
+        models = data.get("data")
+        if models is None:
+            return None, None
+        if not isinstance(models, list) or any(
+            not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in models
+        ):
+            return None, "bad_response"
+        return any(item["id"] == self.credentials.llm_model for item in models), None
+
+    def _request(
+        self, url: str, key: str, payload: dict | None = None, *,
+        method: str = "POST", budget: RequestBudget | None = None,
+    ) -> tuple[int, bytes]:
+        budget = self._budget if budget is None else budget
         headers = {"Authorization": f"Bearer {key}", "Accept-Encoding": "gzip, identity"}
         extensions = {}
         if self._resolver is not None:
@@ -164,16 +225,16 @@ class ProviderSession:
                     url, self._resolver, ascii_host=httpx.URL(url).raw_host.decode("ascii")
                 )
             except Exception:
-                raise ProviderError("API endpoint does not resolve to an allowed address") from None
-        timeout = self._budget.timeout(self.credentials.request_timeout)
+                raise _ProviderEndpointError("API endpoint does not resolve to an allowed address") from None
+        timeout = budget.timeout(self.credentials.request_timeout)
         self.calls += 1
         with self.client.stream(
-            "POST", url, headers=headers, extensions=extensions, timeout=timeout, json=payload,
+            method, url, headers=headers, extensions=extensions, timeout=timeout, json=payload,
         ) as response:
-            self._budget.timeout(self.credentials.request_timeout)
-            return response.status_code, self._read_body(response) if response.is_success else b""
+            budget.timeout(self.credentials.request_timeout)
+            return response.status_code, self._read_body(response, budget) if response.is_success else b""
 
-    def _read_body(self, response: httpx.Response) -> bytes:
+    def _read_body(self, response: httpx.Response, budget: RequestBudget) -> bytes:
         """Bound both the wire stream and the decoded JSON before parsing."""
         limit = MAX_PROVIDER_RESPONSE_BYTES
         try:
@@ -190,7 +251,7 @@ class ProviderSession:
                 response.iter_raw(),
                 encoding=encoding,
                 max_bytes=limit,
-                on_chunk=lambda: self._budget.timeout(self.credentials.request_timeout),
+                on_chunk=lambda: budget.timeout(self.credentials.request_timeout),
             )
         except BodyLimitError as exc:
             raise ProviderError({

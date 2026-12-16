@@ -31,8 +31,9 @@ _ERRORS = {
 
 
 class WorkbenchError(Exception):
-    def __init__(self, code: str, status: int | None = None):
-        default_status, self.message = _ERRORS[code]
+    def __init__(self, code: str, status: int | None = None, *, message: str | None = None):
+        default_status, default_message = _ERRORS[code]
+        self.message = default_message if message is None else message
         self.code = code
         self.status = status if status is not None else default_status
         super().__init__(self.message)

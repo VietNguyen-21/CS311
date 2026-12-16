@@ -27,7 +27,7 @@ from veribrief.rag.retrieval import allowed_for_profile
 from veribrief.storage.base import Repository
 from veribrief.storage.memory import MemoryRepository
 
-from ._ingest import WARNING_MESSAGES, UploadPart, ingest_url, prepare_local_inputs
+from ._ingest import WARNING_MESSAGES, UploadPart, ingest_source, ingest_url, prepare_local_inputs
 from ._result import brief_result, publish, result_from_published
 from ._sse import SSEBridge, SSEEvent, SSEStream, elapsed_ms, error_events, stream_sse
 from .dto import DEV_OPTIONS, BriefRequest, BriefResult, RunMode, SourceView, WebInput
@@ -116,12 +116,14 @@ class Workbench:
         self.run_timeout_s = run_timeout_s
         self.keepalive_s = keepalive_s
 
-    def credentials_from_headers(self, headers: Mapping[str, str]) -> Credentials:
+    def credentials_from_headers(self, headers: Mapping[str, str], *, require_key: bool = False) -> Credentials:
         values = {name.lower(): value for name, value in headers.items()}
         key = values.get("x-llm-api-key")
         endpoint = values.get("x-llm-base-url")
         model = values.get("x-llm-model")
         if key is None:
+            if require_key:
+                raise WorkbenchError("byok_required", message="The BYOK probe needs X-LLM-Api-Key.")
             if endpoint is not None or model is not None:
                 raise WorkbenchError("invalid_llm_endpoint")
             return Credentials()
@@ -148,6 +150,25 @@ class Workbench:
         except Exception:
             raise WorkbenchError("invalid_llm_endpoint") from None
         return Credentials(llm_api_key=key, **fields)
+
+    def probe_byok(self, headers: Mapping[str, str]) -> dict:
+        credentials = self.credentials_from_headers(headers, require_key=True)
+        endpoint = httpx.URL(credentials.llm_base_url)
+        host = endpoint.raw_host.decode("ascii")
+        model = credentials.llm_model
+        redact = _redactor(credentials)
+        started = time.monotonic()
+        if host != redact(host) or model != redact(model):
+            return {"ok": False, "reason": "bad_response", "latency_ms": elapsed_ms(started)}
+        with closing(ProviderSession(
+            credentials, transport=self.provider_transport,
+            resolver=net.resolve_public_host if self.deployed else None,
+        )) as session:
+            listed, reason = session.probe()
+        latency = elapsed_ms(started)
+        if reason is not None:
+            return {"ok": False, "reason": reason, "latency_ms": latency}
+        return {"ok": True, "provider_host": host, "model": model, "model_listed": listed, "latency_ms": latency}
 
     def stream_brief(
         self, request: BriefRequest, headers: Mapping[str, str], uploads: Sequence[UploadPart] = ()
@@ -286,13 +307,19 @@ class Workbench:
         if not bridge.stopped() and web_inputs:
             with closing(self.fetcher_factory()) as fetcher:
                 for item in web_inputs:
-                    for url in item.urls:
+                    for entry in item.sources or item.urls or ():
                         if bridge.stopped():
                             return []
-                        batch, notes = ingest_url(
-                            fetcher, url, item.crawl, session, run.created_at,
-                            deadline=bridge.deadline, cancel=bridge.cancel_event,
-                        )
+                        if isinstance(entry, str):
+                            batch, notes = ingest_url(
+                                fetcher, entry, item.crawl, session, run.created_at,
+                                deadline=bridge.deadline, cancel=bridge.cancel_event,
+                            )
+                        else:
+                            batch, notes = ingest_source(
+                                fetcher, entry.to_source(), run.created_at,
+                                deadline=bridge.deadline, cancel=bridge.cancel_event,
+                            )
                         articles.extend(batch)
                         warnings.extend(notes)
         by_id: dict[str, Article] = {}
