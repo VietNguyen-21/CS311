@@ -473,7 +473,7 @@ export function App() {
                   onRunWithDevInputs={handleRunDevInputs}
                   onQuickRunFollowedSources={() => handleSynthesizeUserBrief(true)}
                   onCancelRun={devSession.handleCancelRun}
-                  onNotify={notifyDev}
+                  onNotify={devSession.notifyResult}
                 />
               ) : (
                 <>
@@ -572,7 +572,11 @@ export function App() {
                         (displayedResult.items.length === 0 ? (
                           <ZeroItemsState onAdjustFilters={() => setActiveNav("sources")} />
                         ) : (
-                          <SplitWorkbench key={displayedResult.run_id} result={displayedResult} onNotify={notifyUser} />
+                          <SplitWorkbench
+                            key={displayedResult.run_id}
+                            result={displayedResult}
+                            onNotify={userSession.notifyResult}
+                          />
                         ))}
                     </section>
                   )}

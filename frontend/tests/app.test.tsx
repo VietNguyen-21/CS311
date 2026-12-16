@@ -567,6 +567,11 @@ it.each(["draft", "post", "refresh"] as const)(
     expect(screen.getByTestId("dev-annotations-panel").textContent).toContain("Nhãn đã lưu (0)");
     expect(screen.queryByText(/Đã lưu nhãn đánh giá/)).toBeNull();
     expect(screen.queryByText("only_for_A")).toBeNull();
+    if (ordering === "draft") {
+      click("dev-ann-save-btn");
+      expect(create.mock.calls[0][0]).toEqual({ run_id: next.run_id, claim_id: "cl_b", label: "correct" });
+      await screen.findByText("Đã lưu nhãn đánh giá vào máy chủ.");
+    }
   },
 );
 
@@ -657,6 +662,25 @@ it("captures the BYOK model at submission and restores it with the run (FE-42)",
   click("profile-tab-history");
   click(`history-restore-${run.run_id}`);
   expect(screen.getByTestId("stepper-status-text").textContent).toContain("BYOK · sample-A");
+});
+
+it("drops clipboard feedback when the selected run changes during the copy", async () => {
+  const next = { ...makeResult(), run_id: "run_new_selection" };
+  mockApi(false, vi.fn()
+    .mockImplementationOnce(() => new Response(successfulSse()))
+    .mockImplementationOnce(() => new Response(sseForResult(next))));
+  let copied!: () => void;
+  const writeText = vi.fn(() => new Promise<void>((resolve) => { copied = resolve; }));
+  vi.stubGlobal("navigator", Object.defineProperty(Object.create(navigator), "clipboard", {
+    value: { writeText },
+  }));
+  render(<App />);
+  await submit();
+  click("export-copy-md");
+  await submit();
+  expect(writeText).toHaveBeenCalledOnce();
+  await act(async () => copied());
+  expect(screen.getByTestId("toast-host").textContent).not.toContain("Đã sao chép");
 });
 
 it.each([false, true])("restores the terminal steps and warnings (editor ran: %s) (FE-25)", async (editorRan) => {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, streamBrief } from "../api/client.ts";
 import { isAbortError } from "../api/sse.ts";
 import type { ByokConfig, OutputLanguage } from "../api/types.ts";
@@ -17,6 +17,13 @@ export function useRunSession(
   const [sessionHistory, setSessionHistory] = useState<SessionRunRecord[]>([]);
   const runAbortRef = useRef<AbortController | null>(null);
   const hasByok = byok.apiKey.trim().length > 0;
+  const result = getCompletedResult(runState);
+  const selectedResultRef = useRef(result);
+
+  useLayoutEffect(() => {
+    selectedResultRef.current = result;
+    return () => { selectedResultRef.current = null; };
+  }, [result]);
 
   useEffect(() => () => runAbortRef.current?.abort(), []);
 
@@ -142,7 +149,10 @@ export function useRunSession(
 
   return {
     runState,
-    result: getCompletedResult(runState),
+    result,
+    notifyResult: (message: string) => {
+      if (result && selectedResultRef.current === result) notify(message);
+    },
     sessionHistory,
     executeStream,
     handleCancelRun,
