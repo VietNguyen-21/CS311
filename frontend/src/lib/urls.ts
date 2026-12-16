@@ -19,10 +19,6 @@ export function safeHttpUrl(raw: string | null | undefined): string | null {
   }
 }
 
-export function isSyntheticUrl(raw: string | null | undefined): boolean {
-  return typeof raw === "string" && raw.startsWith("veribrief://");
-}
-
 export function validateWebUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) {
@@ -35,17 +31,4 @@ export function validateWebUrl(raw: string): string | null {
     return "URL phải là địa chỉ http:// hoặc https:// hợp lệ.";
   }
   return null;
-}
-
-export function formatUrlHost(raw: string): string {
-  const safe = safeHttpUrl(raw);
-  if (!safe) {
-    return raw;
-  }
-  try {
-    const parsed = new URL(safe);
-    return parsed.hostname;
-  } catch {
-    return raw;
-  }
 }

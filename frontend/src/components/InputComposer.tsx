@@ -12,35 +12,17 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
-import type {
-  BriefInput,
-  BriefOptions,
-  BriefRequest,
-  CrawlMode,
-  FilterContentKind,
-  OriginType,
-  OutputLanguage,
-  PastedArticle,
-} from "../api/types.ts";
-import { CONTENT_KIND_LABELS, formatCount } from "../lib/messages.ts";
-import { handleRovingTabKeyDown } from "../lib/rovingTab.ts";
-import { validateWebUrl } from "../lib/urls.ts";
+import type { CrawlMode, FilterContentKind, OriginType, OutputLanguage } from "../api/types.ts";
+import { CONTENT_KIND_LABELS } from "../lib/messages.ts";
 import {
-  MAX_PASTE_ARTICLES,
-  MAX_PASTE_TEXT_CHARS,
-  MAX_WEB_URLS,
-  PastePanel,
-  UploadPanel,
-  WebPanel,
-} from "./ComposerInputs.tsx";
-import type { ArticleDraft } from "./ComposerInputs.tsx";
-import { DevOptionsPanel, INITIAL_DEV_OPTIONS } from "./DevOptionsPanel.tsx";
-import type { DevOptionsDraft } from "./DevOptionsPanel.tsx";
-
-export interface SubmitBriefPayload {
-  request: BriefRequest;
-  files?: Record<string, File>;
-}
+  buildBriefRequest,
+  INITIAL_DEV_OPTIONS,
+  parseCommaList,
+} from "../lib/requestBuilder.ts";
+import type { ArticleDraft, DevOptionsDraft, SubmitBriefPayload } from "../lib/requestBuilder.ts";
+import { handleRovingTabKeyDown } from "../lib/rovingTab.ts";
+import { PastePanel, UploadPanel, WebPanel } from "./ComposerInputs.tsx";
+import { DevOptionsPanel } from "./DevOptionsPanel.tsx";
 
 interface InputComposerProps {
   activeTab: OriginType;
@@ -66,29 +48,6 @@ const ALL_CONTENT_KINDS: readonly FilterContentKind[] = [
   "feed_summary",
   "release_notes",
 ];
-
-function parseCommaList(raw: string): string[] {
-  return Array.from(
-    new Set(
-      raw
-        .split(/[,;\n]/)
-        .map((item) => item.trim())
-        .filter((item) => item.length > 0),
-    ),
-  );
-}
-
-function toUtcIso(localDateTime: string): string | null {
-  const trimmed = localDateTime.trim();
-  if (!trimmed) {
-    return null;
-  }
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) {
-    return null;
-  }
-  return parsed.toISOString();
-}
 
 export function InputComposer({
   activeTab,
@@ -143,187 +102,31 @@ export function InputComposer({
     );
   };
 
-  const buildInputs = (): { inputs: BriefInput[]; filesMap?: Record<string, File>; error?: string } => {
-    if (activeTab === "paste") {
-      if (pasteMode === "text") {
-        const trimmed = singleText.trim();
-        if (!trimmed) {
-          return { inputs: [], error: "Vui lòng dán nội dung văn bản nguồn trước khi tạo bản tin." };
-        }
-        if (trimmed.length > MAX_PASTE_TEXT_CHARS) {
-          return {
-            inputs: [],
-            error: `Văn bản vượt quá giới hạn ${formatCount(MAX_PASTE_TEXT_CHARS)} ký tự.`,
-          };
-        }
-        return { inputs: [{ origin_type: "paste", text: trimmed }] };
-      }
-
-      if (articles.length === 0 || articles.length > MAX_PASTE_ARTICLES) {
-        return {
-          inputs: [],
-          error: `Danh sách bài viết phải có từ 1 đến ${MAX_PASTE_ARTICLES} mục.`,
-        };
-      }
-
-      const payloadArticles: PastedArticle[] = [];
-      for (let i = 0; i < articles.length; i += 1) {
-        const row = articles[i];
-        const content = row.content.trim();
-        if (!content) {
-          return {
-            inputs: [],
-            error: `Bài viết #${i + 1} chưa có nội dung.`,
-          };
-        }
-        const title = row.title.trim();
-        if (title.length > 300) {
-          return {
-            inputs: [],
-            error: `Tiêu đề bài viết #${i + 1} vượt quá 300 ký tự.`,
-          };
-        }
-        const entry: PastedArticle = { content };
-        if (title.length > 0) {
-          entry.title = title;
-        }
-        if (row.publishedAt.trim().length > 0) {
-          const iso = toUtcIso(row.publishedAt);
-          if (!iso) {
-            return {
-              inputs: [],
-              error: `Thời gian xuất bản của bài viết #${i + 1} không hợp lệ.`,
-            };
-          }
-          entry.published_at = iso;
-        }
-        payloadArticles.push(entry);
-      }
-
-      return { inputs: [{ origin_type: "paste", articles: payloadArticles }] };
-    }
-
-    if (activeTab === "upload") {
-      if (files.length === 0) {
-        return {
-          inputs: [],
-          error: "Vui lòng chọn ít nhất một tệp .txt hoặc .md để tải lên.",
-        };
-      }
-      const filesMap: Record<string, File> = {};
-      const inputs: BriefInput[] = files.map((file, index) => {
-        const fieldName = `file_${index}`;
-        filesMap[fieldName] = file;
-        return { origin_type: "upload", file_field: fieldName };
-      });
-      return { inputs, filesMap };
-    }
-
-    // activeTab === "web"
-    const lines = urlsText
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0);
-    if (lines.length === 0) {
-      return { inputs: [], error: "Vui lòng nhập ít nhất 1 URL bài viết." };
-    }
-    if (lines.length > MAX_WEB_URLS) {
-      return { inputs: [], error: `Chỉ được nhập tối đa ${MAX_WEB_URLS} URL mỗi lần chạy.` };
-    }
-    for (let i = 0; i < lines.length; i += 1) {
-      const urlErr = validateWebUrl(lines[i]);
-      if (urlErr) {
-        return { inputs: [], error: `URL dòng ${i + 1}: ${urlErr}` };
-      }
-    }
-    return {
-      inputs: [{ origin_type: "web", urls: lines, crawl: effectiveCrawl }],
-    };
-  };
-
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    setValidationError(null);
+    const built = buildBriefRequest({
+      source: activeTab === "paste"
+        ? { tab: "paste", mode: pasteMode, text: singleText, articles }
+        : activeTab === "upload"
+          ? { tab: "upload", files }
+          : { tab: "web", urlsText, crawl: effectiveCrawl },
+      interests: parsedInterests,
+      excluded: parsedExcluded,
+      description,
+      contentKinds,
+      languagesText,
+      topK,
+      days,
+      outputLanguage,
+      devOptions: devMode && devOptions.enabled ? devOptions : undefined,
+    });
 
-    if (parsedInterests.length === 0) {
-      setValidationError("Vui lòng nhập ít nhất 1 chủ đề quan tâm (tối đa 30 chủ đề).");
-      return;
-    }
-    if (parsedInterests.length > 30) {
-      setValidationError("Tối đa 30 chủ đề quan tâm.");
-      return;
-    }
-    if (parsedInterests.some((item) => item.length > 100)) {
-      setValidationError("Mỗi chủ đề quan tâm không vượt quá 100 ký tự.");
-      return;
-    }
-    if (parsedExcluded.length > 30) {
-      setValidationError("Tối đa 30 chủ đề loại trừ.");
-      return;
-    }
-    if (description.trim().length > 1000) {
-      setValidationError("Mô tả hồ sơ không vượt quá 1000 ký tự.");
-      return;
-    }
-    if (topK < 1 || topK > 20 || Number.isNaN(topK)) {
-      setValidationError("Số mục tối đa (top_k) phải nằm trong khoảng 1–20.");
-      return;
-    }
-    if (days < 1 || days > 90 || Number.isNaN(days)) {
-      setValidationError("Khoảng thời gian lọc (days) phải nằm trong khoảng 1–90 ngày.");
-      return;
-    }
-
-    const built = buildInputs();
-    if (built.error) {
+    if ("error" in built) {
       setValidationError(built.error);
       return;
     }
-
-    const parsedLanguages = parseCommaList(languagesText);
-    const filters =
-      contentKinds.length > 0 || parsedLanguages.length > 0
-        ? {
-            ...(contentKinds.length > 0 ? { content_kinds: contentKinds } : {}),
-            ...(parsedLanguages.length > 0 ? { languages: parsedLanguages } : {}),
-          }
-        : undefined;
-
-    const options: BriefOptions = {
-      top_k: topK,
-      days,
-      language: outputLanguage,
-    };
-
-    if (devMode && devOptions.enabled) {
-      options.verify = devOptions.verify;
-      options.backend = devOptions.backend;
-      options.embedding = devOptions.embedding;
-      options.dataset = devOptions.dataset;
-      options.deduplicate = devOptions.deduplicate;
-      options.history = devOptions.history;
-      options.routing = devOptions.routing;
-      options.multi_agent = devOptions.multi_agent;
-      options.max_rounds = devOptions.max_rounds;
-      options.candidate_k = devOptions.candidate_k;
-      const asOfIso = toUtcIso(devOptions.as_of);
-      if (asOfIso) {
-        options.as_of = asOfIso;
-      }
-    }
-
-    const request: BriefRequest = {
-      profile: {
-        interests: parsedInterests,
-        ...(parsedExcluded.length > 0 ? { excluded_topics: parsedExcluded } : {}),
-        ...(description.trim().length > 0 ? { description: description.trim() } : {}),
-        ...(filters ? { filters } : {}),
-      },
-      inputs: built.inputs,
-      options,
-    };
-
-    onSubmit({ request, files: built.filesMap });
+    setValidationError(null);
+    onSubmit(built);
   };
 
   return (
@@ -360,7 +163,7 @@ export function InputComposer({
       </div>
 
       {!collapsed && (
-        <form onSubmit={handleSubmit} className="space-y-5 p-4 sm:p-5">
+        <form noValidate onSubmit={handleSubmit} className="space-y-5 p-4 sm:p-5">
           {/* Tabs */}
           <div
             role="tablist"

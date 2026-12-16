@@ -9,7 +9,6 @@ import { FirstLoadEmptyState, ZeroItemsState } from "./components/EmptyState.tsx
 import { Header } from "./components/Header.tsx";
 import type { HealthStatus } from "./components/Header.tsx";
 import { InputComposer } from "./components/InputComposer.tsx";
-import type { SubmitBriefPayload } from "./components/InputComposer.tsx";
 import { PipelineStepper } from "./components/PipelineStepper.tsx";
 import { SplitWorkbench } from "./components/SplitWorkbench.tsx";
 import { formatErrorMessage } from "./lib/messages.ts";
@@ -20,6 +19,7 @@ import {
   finishRun,
 } from "./lib/pipelineState.ts";
 import type { PipelineRunState } from "./lib/pipelineState.ts";
+import type { SubmitBriefPayload } from "./lib/requestBuilder.ts";
 
 export function App() {
   const [healthState, setHealthState] = useState<HealthStatus>({ kind: "loading" });

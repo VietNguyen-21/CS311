@@ -4,18 +4,8 @@ import type { ChangeEvent, DragEvent } from "react";
 import { MAX_SINGLE_FILE_BYTES } from "../api/client.ts";
 import type { CrawlMode } from "../api/types.ts";
 import { formatCount, formatFileSize } from "../lib/messages.ts";
-
-export interface ArticleDraft {
-  key: string;
-  title: string;
-  publishedAt: string;
-  content: string;
-}
-
-export const MAX_PASTE_TEXT_CHARS = 200_000;
-export const MAX_PASTE_ARTICLES = 50;
-export const MAX_UPLOAD_FILES = 10;
-export const MAX_WEB_URLS = 10;
+import { MAX_PASTE_ARTICLES, MAX_PASTE_TEXT_CHARS, MAX_UPLOAD_FILES, MAX_WEB_URLS } from "../lib/requestBuilder.ts";
+import type { ArticleDraft } from "../lib/requestBuilder.ts";
 
 interface PastePanelProps {
   pasteMode: "text" | "articles";

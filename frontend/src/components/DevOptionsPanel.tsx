@@ -1,36 +1,7 @@
 import { ChevronDown, ChevronRight, Wrench } from "lucide-react";
 import { useState } from "react";
-import type { BriefOptions } from "../api/types.ts";
-
-export interface DevOptionsDraft {
-  enabled: boolean;
-  verify: boolean;
-  backend: NonNullable<BriefOptions["backend"]>;
-  embedding: NonNullable<BriefOptions["embedding"]>;
-  dataset: NonNullable<BriefOptions["dataset"]>;
-  deduplicate: boolean;
-  history: boolean;
-  routing: boolean;
-  multi_agent: boolean;
-  max_rounds: number;
-  candidate_k: number;
-  as_of: string;
-}
-
-export const INITIAL_DEV_OPTIONS: DevOptionsDraft = {
-  enabled: false,
-  verify: true,
-  backend: "auto",
-  embedding: "lsa",
-  dataset: "live",
-  deduplicate: true,
-  history: true,
-  routing: true,
-  multi_agent: true,
-  max_rounds: 2,
-  candidate_k: 20,
-  as_of: "",
-};
+import { DEV_OPTION_BOUNDS } from "../lib/requestBuilder.ts";
+import type { DevOptionsDraft } from "../lib/requestBuilder.ts";
 
 interface DevOptionsPanelProps {
   value: DevOptionsDraft;
@@ -196,30 +167,30 @@ export function DevOptionsPanel({ value, onChange }: DevOptionsPanelProps) {
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label htmlFor="dev-max-rounds" className="block font-medium text-ink-muted">
-                max_rounds (0–5)
+                max_rounds ({DEV_OPTION_BOUNDS.max_rounds.min}–{DEV_OPTION_BOUNDS.max_rounds.max})
               </label>
               <input
                 id="dev-max-rounds"
                 type="number"
-                min={0}
-                max={5}
+                min={DEV_OPTION_BOUNDS.max_rounds.min}
+                max={DEV_OPTION_BOUNDS.max_rounds.max}
                 value={value.max_rounds}
-                onChange={(event) => patch({ max_rounds: Number(event.target.value) || 0 })}
+                onChange={(event) => patch({ max_rounds: Number(event.target.value) })}
                 className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink"
               />
             </div>
 
             <div>
               <label htmlFor="dev-candidate-k" className="block font-medium text-ink-muted">
-                candidate_k (1–50)
+                candidate_k ({DEV_OPTION_BOUNDS.candidate_k.min}–{DEV_OPTION_BOUNDS.candidate_k.max})
               </label>
               <input
                 id="dev-candidate-k"
                 type="number"
-                min={1}
-                max={50}
+                min={DEV_OPTION_BOUNDS.candidate_k.min}
+                max={DEV_OPTION_BOUNDS.candidate_k.max}
                 value={value.candidate_k}
-                onChange={(event) => patch({ candidate_k: Number(event.target.value) || 1 })}
+                onChange={(event) => patch({ candidate_k: Number(event.target.value) })}
                 className="mt-1 w-full rounded border border-border bg-surface px-2.5 py-1.5 font-mono text-xs tabular-nums text-ink"
               />
             </div>
