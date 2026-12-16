@@ -133,8 +133,9 @@ export function ByokModal({
       setProbeFeedback(null);
       setClearedNotice(false);
       const opener = returnFocusRef.current;
-      const target =
-        opener && opener.isConnected ? opener : (fallbackFocusRef?.current ?? null);
+      const canFocusOpener =
+        opener !== null && opener.isConnected && !opener.closest("[inert]");
+      const target = canFocusOpener ? opener : (fallbackFocusRef?.current ?? null);
       target?.focus();
     }
     wasOpenRef.current = open;
@@ -516,7 +517,7 @@ export function ByokModal({
         <div className="article-meta-row">
           <span className="feed-domain" data-testid="byok-mode-summary">
             {mode === "byok"
-              ? `Đang chọn: BYOK (${model.trim() || "mô hình mặc định"}) · RAM only`
+              ? `Đang chọn: BYOK (${model.trim() || "mô hình mặc định"}) · Chỉ lưu trong RAM`
               : "Đang chọn: AI Máy chủ (Miễn phí)"}
           </span>
           <button

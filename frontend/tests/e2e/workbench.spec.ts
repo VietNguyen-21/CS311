@@ -319,10 +319,11 @@ for (const theme of ["light", "dark"] as const) {
       const focusInsideAfterShiftTab = await modal.evaluate((el) => el.contains(document.activeElement));
       expect(focusInsideAfterShiftTab).toBe(true);
 
-      // Escape restores focus to header button
+      // Escape restores focus to visible trigger (menu button on mobile, engine button on desktop)
+      const mobile = page.viewportSize()!.width <= 900;
       await page.keyboard.press("Escape");
       await expect(modal).toHaveCount(0);
-      await expect(headerBtn).toBeFocused();
+      await expect(mobile ? page.getByTestId("mobile-menu-btn") : headerBtn).toBeFocused();
 
       // Open from the Dev Studio Web tab and restore focus to that opener.
       await openDevInputs(page);
@@ -421,6 +422,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByRole("radio", { name: /Trích xuất bằng LLM/ })).toBeDisabled();
       const opener = page.getByRole("button", { name: "Mở cấu hình BYOK" });
       await expect(opener).toBeEnabled();
+      await expect(page.getByTestId("dev-studio-workspace")).toHaveCSS("opacity", "1");
       await expectContrast(opener);
     });
 
@@ -429,6 +431,7 @@ for (const theme of ["light", "dark"] as const) {
       await gotoWorkbench(page, theme);
 
       await openDevInputs(page);
+      await expect(page.getByTestId("dev-studio-workspace")).toHaveCSS("opacity", "1");
       for (const selector of ["#paste-single-text", "#dev-interests-input", "#dev-excluded-input"]) {
         await expectContrast(page.locator(selector), "::placeholder");
       }

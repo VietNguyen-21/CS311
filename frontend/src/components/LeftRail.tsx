@@ -9,15 +9,20 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 
 export type UserNavTab = "brief" | "sources" | "profile";
+
+const RAIL_FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]):not(.rail-collapse-btn), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 interface LeftRailProps {
   activeNav: UserNavTab;
   isDevOpen: boolean;
   devMode: boolean;
   railCollapsed: boolean;
+  inert?: boolean;
+  isMobileDrawerOpen?: boolean;
   theme: "light" | "dark";
   themeAnim: "none" | "to-night" | "to-day";
   hasByok: boolean;
@@ -48,6 +53,8 @@ export function LeftRail({
   isDevOpen,
   devMode,
   railCollapsed,
+  inert = false,
+  isMobileDrawerOpen = false,
   theme,
   themeAnim,
   hasByok,
@@ -62,6 +69,7 @@ export function LeftRail({
   onToggleDevStudio,
   byokTriggerRef,
 }: LeftRailProps) {
+  const railRef = useRef<HTMLElement>(null);
   const navBtnRefs = useRef<Record<UserNavTab, HTMLButtonElement | null>>({
     brief: null,
     sources: null,
@@ -103,6 +111,41 @@ export function LeftRail({
     return () => window.removeEventListener("resize", handleResize);
   }, [syncRailIndicator]);
 
+  useEffect(() => {
+    if (!isMobileDrawerOpen) return;
+    const rail = railRef.current;
+    if (!rail) return;
+    const target =
+      rail.querySelector<HTMLElement>('[aria-current="page"]') ??
+      rail.querySelector<HTMLElement>(RAIL_FOCUSABLE_SELECTOR);
+    target?.focus();
+  }, [isMobileDrawerOpen]);
+
+  const handleRailKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (!isMobileDrawerOpen || event.key !== "Tab") return;
+    const rail = railRef.current;
+    if (!rail) return;
+    const focusables = Array.from(rail.querySelectorAll<HTMLElement>(RAIL_FOCUSABLE_SELECTOR)).filter(
+      (node) => node.tabIndex !== -1 && getComputedStyle(node).display !== "none",
+    );
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (event.shiftKey) {
+      if (!active || active === first || !rail.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !rail.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   const counts: Record<UserNavTab, number> = {
     brief: briefCount,
     sources: activeFeedCount,
@@ -123,7 +166,14 @@ export function LeftRail({
         : "";
 
   return (
-    <aside className="left-rail" data-testid="left-rail" aria-label="Thanh điều hướng chính">
+    <aside
+      ref={railRef}
+      className="left-rail"
+      data-testid="left-rail"
+      aria-label="Thanh điều hướng chính"
+      inert={inert}
+      onKeyDown={handleRailKeyDown}
+    >
       <div className="rail-header">
         <button
           type="button"
@@ -152,7 +202,7 @@ export function LeftRail({
           </span>
           <span className="brand-meta">
             <span className="brand-name">VeriBrief</span>
-            <span className="brand-sub">{isDevOpen ? "Dev Console" : "Bản tin xác minh"}</span>
+            <span className="brand-sub">{isDevOpen ? "Không gian kỹ sư" : "Bản tin xác minh"}</span>
           </span>
           <span className="rail-tooltip">Mở rộng thanh điều hướng</span>
         </button>
@@ -219,7 +269,12 @@ export function LeftRail({
           className="rail-util-btn"
           data-testid="rail-engine-btn"
           aria-label="Cài đặt mô hình AI và BYOK"
-          onClick={(event) => onOpenByok(event.currentTarget)}
+          onClick={(event) => {
+            if (railCollapsed) {
+              onToggleCollapse(false);
+            }
+            onOpenByok(event.currentTarget);
+          }}
         >
           <span className="rail-icon" aria-hidden="true">
             <Cpu size={18} strokeWidth={1.9} />
@@ -247,7 +302,12 @@ export function LeftRail({
           aria-label="Chuyển đổi giao diện Sáng và Tối"
           aria-pressed={theme === "dark"}
           disabled={isDevOpen}
-          onClick={onToggleTheme}
+          onClick={() => {
+            if (railCollapsed) {
+              onToggleCollapse(false);
+            }
+            onToggleTheme();
+          }}
         >
           <span className="scenic-slot">
             <span className={`scenic-pill${scenicAnimClass}`} aria-hidden="true">
@@ -302,7 +362,12 @@ export function LeftRail({
             data-testid="dev-studio-btn"
             aria-label="Mở Dev Studio dành riêng cho kỹ sư"
             aria-pressed={isDevOpen}
-            onClick={onToggleDevStudio}
+            onClick={() => {
+              if (railCollapsed) {
+                onToggleCollapse(false);
+              }
+              onToggleDevStudio();
+            }}
           >
             <span className="rail-icon" aria-hidden="true">
               <Code2 size={18} strokeWidth={1.9} />
@@ -310,7 +375,7 @@ export function LeftRail({
             <span className="rail-label-wrap">
               <span className="util-meta">
                 <span className="util-title">Dev Studio</span>
-                <span className="util-sub">ADLC &amp; Pipeline</span>
+                <span className="util-sub">ADLC &amp; Thử nghiệm</span>
               </span>
             </span>
             <span className="rail-tooltip">Dev Studio (Kỹ sư)</span>

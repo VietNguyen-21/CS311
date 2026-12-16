@@ -35,15 +35,15 @@ interface ToastItem {
 
 const NAV_HEADERS: Record<UserNavTab, { eyebrow: string; title: string }> = {
   brief: {
-    eyebrow: "Ấn phẩm xác minh theo hồ sơ · Kiểm chứng câu gốc 0-based",
+    eyebrow: "Bản tin xác minh theo hồ sơ · Đối chiếu từng câu nguồn",
     title: "Bản tin công nghệ hôm nay",
   },
   sources: {
-    eyebrow: "SafeFetcher · Kiểm duyệt SSRF & robots.txt",
+    eyebrow: "Thu thập nguồn công khai an toàn · Tuân thủ robots.txt",
     title: "Kho nguồn & Tin tức theo dõi",
   },
   profile: {
-    eyebrow: "Cá nhân hóa chủ đề & Lưu trữ phiên đọc trong RAM",
+    eyebrow: "Cá nhân hóa chủ đề quan tâm & Lưu tạm phiên đọc trong RAM",
     title: "Hồ sơ quan tâm & Lịch sử phiên",
   },
 };
@@ -53,6 +53,11 @@ export function App() {
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [themeAnim, setThemeAnim] = useState<"none" | "to-night" | "to-day">("none");
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 900px)").matches
+      : false,
+  );
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [activeNav, setActiveNav] = useState<UserNavTab>("brief");
   const [isDevOpen, setIsDevOpen] = useState(false);
@@ -71,6 +76,8 @@ export function App() {
 
   const byokTriggerRef = useRef<HTMLButtonElement>(null);
   const byokOpenerRef = useRef<HTMLElement | null>(null);
+  const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
+  const restoreMobileFocusRef = useRef(false);
   const themeAnimTimerRef = useRef<number | null>(null);
 
   const hasByok = byok.apiKey.trim().length > 0;
@@ -140,14 +147,43 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(max-width: 900px)");
+    const sync = () => {
+      setIsMobileViewport(media.matches);
+      if (!media.matches) {
+        restoreMobileFocusRef.current = false;
+        setMobileRailOpen(false);
+      }
+    };
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, []);
+
+  const closeMobileRail = useCallback((restoreFocus = true) => {
+    restoreMobileFocusRef.current = restoreFocus;
+    setMobileRailOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!mobileRailOpen && restoreMobileFocusRef.current) {
+      restoreMobileFocusRef.current = false;
+      if (isMobileViewport && !byokModalOpen) {
+        mobileMenuBtnRef.current?.focus();
+      }
+    }
+  }, [mobileRailOpen, isMobileViewport, byokModalOpen]);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape" && mobileRailOpen) {
-        setMobileRailOpen(false);
+        closeMobileRail(true);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [mobileRailOpen]);
+  }, [mobileRailOpen, closeMobileRail]);
 
   useEffect(() => {
     return () => {
@@ -157,14 +193,20 @@ export function App() {
     };
   }, []);
 
-  const handleOpenByok = useCallback((trigger?: HTMLElement | null) => {
-    byokOpenerRef.current =
-      trigger ??
-      (document.activeElement instanceof HTMLElement ? document.activeElement : null) ??
-      byokTriggerRef.current;
-    setByokModalOpen(true);
-    setMobileRailOpen(false);
-  }, []);
+  const handleOpenByok = useCallback(
+    (trigger?: HTMLElement | null) => {
+      const rawTrigger =
+        trigger ??
+        (document.activeElement instanceof HTMLElement ? document.activeElement : null) ??
+        byokTriggerRef.current;
+      const fromMobileRail = isMobileViewport && Boolean(rawTrigger?.closest(".left-rail"));
+      byokOpenerRef.current = fromMobileRail ? mobileMenuBtnRef.current : rawTrigger;
+      restoreMobileFocusRef.current = false;
+      setByokModalOpen(true);
+      setMobileRailOpen(false);
+    },
+    [isMobileViewport],
+  );
 
   const handleToggleTheme = () => {
     if (isDevOpen) return;
@@ -181,7 +223,7 @@ export function App() {
       }
       themeAnimTimerRef.current = window.setTimeout(() => {
         setThemeAnim("none");
-      }, 760);
+      }, 500);
     } else {
       setThemeAnim("none");
     }
@@ -269,8 +311,8 @@ export function App() {
   const headerCopy =
     isDevOpen && devMode
       ? {
-          eyebrow: "ENGINEERING CONSOLE · VERIBRIEF_DEV_MODE=true",
-          title: "Dev Studio & ADLC Evaluation",
+          eyebrow: "BẢNG ĐIỀU KHIỂN KỸ SƯ · VERIBRIEF_DEV_MODE=true",
+          title: "Dev Studio & Đánh giá ADLC",
         }
       : NAV_HEADERS[activeNav];
 
@@ -296,7 +338,7 @@ export function App() {
           className={`mobile-backdrop${mobileRailOpen ? " open" : ""}`}
           data-testid="mobile-backdrop"
           aria-hidden="true"
-          onClick={() => setMobileRailOpen(false)}
+          onClick={() => closeMobileRail(true)}
         />
 
         <LeftRail
@@ -304,6 +346,8 @@ export function App() {
           isDevOpen={isDevOpen && devMode}
           devMode={devMode}
           railCollapsed={railCollapsed}
+          inert={isMobileViewport && !mobileRailOpen}
+          isMobileDrawerOpen={isMobileViewport && mobileRailOpen}
           theme={theme}
           themeAnim={themeAnim}
           hasByok={hasByok}
@@ -314,7 +358,7 @@ export function App() {
           onSelectNav={(nav) => {
             setIsDevOpen(false);
             setActiveNav(nav);
-            setMobileRailOpen(false);
+            closeMobileRail(isMobileViewport && mobileRailOpen);
           }}
           onToggleCollapse={setRailCollapsed}
           onOpenByok={handleOpenByok}
@@ -322,21 +366,29 @@ export function App() {
           onToggleDevStudio={() => {
             if (!devMode) return;
             setIsDevOpen((prev) => !prev);
-            setMobileRailOpen(false);
+            closeMobileRail(isMobileViewport && mobileRailOpen);
           }}
           byokTriggerRef={byokTriggerRef}
         />
 
-        <div className="main-column">
+        <div className="main-column" inert={isMobileViewport && mobileRailOpen}>
           <div className="content-frame">
             <header className="topbar">
               <div className="topbar-left">
                 <button
+                  ref={mobileMenuBtnRef}
                   type="button"
                   className="mobile-menu-btn"
                   data-testid="mobile-menu-btn"
                   aria-label="Mở thanh điều hướng"
-                  onClick={() => setMobileRailOpen((prev) => !prev)}
+                  aria-expanded={mobileRailOpen}
+                  onClick={() => {
+                    if (mobileRailOpen) {
+                      closeMobileRail(true);
+                    } else {
+                      setMobileRailOpen(true);
+                    }
+                  }}
                 >
                   <Menu size={20} aria-hidden="true" />
                 </button>
@@ -565,7 +617,7 @@ export function App() {
         }}
         onClose={() => setByokModalOpen(false)}
         returnFocusRef={byokOpenerRef}
-        fallbackFocusRef={byokTriggerRef}
+        fallbackFocusRef={isMobileViewport ? mobileMenuBtnRef : byokTriggerRef}
       />
 
       <div className="toast-host" aria-live="polite" data-testid="toast-host">
