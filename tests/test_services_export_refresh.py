@@ -197,7 +197,7 @@ def test_markdown_injection_in_titles_quotes_and_claims_is_escaped():
     assert r"\<script\>" in md
 
 
-@pytest.mark.parametrize("status,claims", [("unverified", []), ("source_checked", ["unpublished"])])
+@pytest.mark.parametrize("status,claims", [("unverified", []), ("unverified", ["unpublished"])])
 def test_export_unverified_raises(status, claims):
     item_claims = []
     if claims:
@@ -209,6 +209,15 @@ def test_export_unverified_raises(status, claims):
     with pytest.raises(WorkbenchError) as json_error:
         export_json(result)
     assert (json_error.value.code, json_error.value.status) == ("export_unverified", 409)
+
+
+def test_verified_run_with_no_published_claims_still_exports():
+    unpublished = _claim("cl_unpub", "Unpublished claim text.", published=False, verdict="unclear")
+    result = _result([_item("item_1", "Story", claims=[unpublished], status="source_checked")])
+    md = export_markdown(result)
+    assert "withheld" in md
+    assert "Unpublished claim text." not in md
+    assert export_json(result)["items"][0]["claims"] == []
 
 
 def _decode(frame):

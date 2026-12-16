@@ -26,14 +26,7 @@ def _link_destination(url: str) -> str:
 
 
 def _is_unverified(result: BriefResult) -> bool:
-    if any(item.status == "unverified" for item in result.items):
-        return True
-    claims = [claim for item in result.items for claim in item.claims]
-    if bool(claims) and not any(claim.published for claim in claims):
-        # An explicit "withheld" label marks a verified run with no published
-        # claims, not a verify=False run.
-        return not any(item.status == "withheld" for item in result.items)
-    return False
+    return any(item.status == "unverified" for item in result.items)
 
 
 def _plain_label(item: DigestItemView, result: BriefResult, article_id: str) -> str:
