@@ -1,6 +1,7 @@
 import { BookOpen, CheckCircle2, FileCheck2, ShieldOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { BriefResult, OriginType } from "../api/types.ts";
+import { handleRovingTabKeyDown } from "../lib/rovingTab.ts";
 import { DigestItemCard } from "./DigestItemCard.tsx";
 import type { ActiveCitation } from "./DigestItemCard.tsx";
 import { ExportToolbar } from "./ExportToolbar.tsx";
@@ -114,9 +115,15 @@ export function SplitWorkbench({ result }: SplitWorkbenchProps) {
         <button
           type="button"
           role="tab"
+          tabIndex={mobileTab === "digest" ? 0 : -1}
           data-testid="mobile-tab-digest"
           aria-selected={mobileTab === "digest"}
           onClick={() => setMobileTab("digest")}
+          onKeyDown={(event) =>
+            handleRovingTabKeyDown(event, 0, 2, (nextIndex) =>
+              setMobileTab(nextIndex === 0 ? "digest" : "sources"),
+            )
+          }
           className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold transition-colors duration-150 ${
             mobileTab === "digest"
               ? "bg-accent text-white"
@@ -129,9 +136,15 @@ export function SplitWorkbench({ result }: SplitWorkbenchProps) {
         <button
           type="button"
           role="tab"
+          tabIndex={mobileTab === "sources" ? 0 : -1}
           data-testid="mobile-tab-sources"
           aria-selected={mobileTab === "sources"}
           onClick={() => setMobileTab("sources")}
+          onKeyDown={(event) =>
+            handleRovingTabKeyDown(event, 1, 2, (nextIndex) =>
+              setMobileTab(nextIndex === 0 ? "digest" : "sources"),
+            )
+          }
           className={`inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-md px-3 py-2 text-xs font-semibold transition-colors duration-150 ${
             mobileTab === "sources"
               ? "bg-accent text-white"

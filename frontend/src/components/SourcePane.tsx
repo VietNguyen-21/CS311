@@ -2,6 +2,7 @@ import { BookOpen, Clock, ExternalLink, FileText, Globe, Upload } from "lucide-r
 import { useEffect, useRef } from "react";
 import type { OriginType, SourceView } from "../api/types.ts";
 import { ORIGIN_LABELS, formatDateTime } from "../lib/messages.ts";
+import { handleRovingTabKeyDown } from "../lib/rovingTab.ts";
 import { safeHttpUrl } from "../lib/urls.ts";
 import type { ActiveCitation } from "./DigestItemCard.tsx";
 
@@ -107,15 +108,24 @@ export function SourcePane({
             aria-label="Chọn bài viết nguồn"
             className="mt-2.5 flex flex-wrap gap-1.5"
           >
-            {sources.map((src) => {
+            {sources.map((src, index) => {
               const selected = src.article_id === activeSource.article_id;
               return (
                 <button
                   key={src.article_id}
                   type="button"
                   role="tab"
+                  tabIndex={selected ? 0 : -1}
                   aria-selected={selected}
                   onClick={() => onSelectArticle(src.article_id)}
+                  onKeyDown={(event) =>
+                    handleRovingTabKeyDown(event, index, sources.length, (nextIndex) => {
+                      const nextSource = sources[nextIndex];
+                      if (nextSource) {
+                        onSelectArticle(nextSource.article_id);
+                      }
+                    })
+                  }
                   className={`inline-flex min-h-[44px] min-w-[44px] max-w-full items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[36px] sm:py-1 ${
                     selected
                       ? "border-accent bg-accent-soft text-accent"

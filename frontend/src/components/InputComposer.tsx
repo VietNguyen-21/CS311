@@ -11,7 +11,7 @@ import {
   Upload,
 } from "lucide-react";
 import { useState } from "react";
-import type { FormEvent, KeyboardEvent } from "react";
+import type { FormEvent } from "react";
 import type {
   BriefInput,
   BriefOptions,
@@ -23,6 +23,7 @@ import type {
   PastedArticle,
 } from "../api/types.ts";
 import { CONTENT_KIND_LABELS, formatCount } from "../lib/messages.ts";
+import { handleRovingTabKeyDown } from "../lib/rovingTab.ts";
 import { validateWebUrl } from "../lib/urls.ts";
 import {
   MAX_PASTE_ARTICLES,
@@ -135,16 +136,6 @@ export function InputComposer({
   const effectiveCrawl: CrawlMode = hasByok ? crawlMode : "fetch";
   const parsedInterests = parseCommaList(interestsText);
   const parsedExcluded = parseCommaList(excludedText);
-
-  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-      return;
-    }
-    event.preventDefault();
-    const delta = event.key === "ArrowRight" ? 1 : -1;
-    const nextIndex = (index + delta + TABS.length) % TABS.length;
-    onTabChange(TABS[nextIndex].id);
-  };
 
   const toggleContentKind = (kind: FilterContentKind) => {
     setContentKinds((prev) =>
@@ -384,6 +375,7 @@ export function InputComposer({
                   type="button"
                   role="tab"
                   id={`composer-tab-${tab.id}`}
+                  tabIndex={selected ? 0 : -1}
                   aria-selected={selected}
                   aria-controls={`composer-panel-${tab.id}`}
                   data-testid={tab.testId}
@@ -391,7 +383,12 @@ export function InputComposer({
                     onTabChange(tab.id);
                     setValidationError(null);
                   }}
-                  onKeyDown={(event) => handleTabKeyDown(event, index)}
+                  onKeyDown={(event) =>
+                    handleRovingTabKeyDown(event, index, TABS.length, (nextIndex) => {
+                      onTabChange(TABS[nextIndex].id);
+                      setValidationError(null);
+                    })
+                  }
                   className={`inline-flex min-h-[44px] items-center gap-2 rounded-md border px-3.5 py-2 text-sm font-medium transition-colors duration-150 sm:min-h-[38px] ${
                     selected
                       ? "border-accent bg-accent-soft text-accent"
