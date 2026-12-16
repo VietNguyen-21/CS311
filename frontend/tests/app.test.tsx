@@ -599,6 +599,39 @@ it("directs the empty annotations panel to Studio runs (FE-48)", async () => {
   expect(guidance).not.toContain("Bản tin hôm nay");
 });
 
+it.each(["queued", "late"] as const)(
+  "keeps a %s Studio completion out of the user's live region (FE-41)",
+  async (ordering) => {
+    const studio = makeResult();
+    studio.run_id = "run_studio_toast";
+    studio.items = [];
+    const studioStream = pendingRun("");
+    mockApi(true, vi.fn()
+      .mockImplementationOnce(() => new Response(successfulSse()))
+      .mockImplementationOnce(studioStream.response));
+    render(<App />);
+    await submit();
+    await openDev();
+    const live = screen.getByTestId("toast-host");
+    expect(live.textContent).not.toContain("Hoàn tất tổng hợp");
+    click("dev-quick-run-btn");
+    const completion = "Hoàn tất tổng hợp (0 bài · 0 nhận định xác minh).";
+    if (ordering === "queued") {
+      await act(async () => studioStream.finish(sseForResult(studio)));
+      expect(live.textContent).toContain(completion);
+    }
+    click("dev-exit-btn");
+    if (ordering === "late") {
+      await act(async () => studioStream.finish(sseForResult(studio)));
+    }
+    expect(live.textContent).not.toContain(completion);
+    expect(screen.getByTestId("claim-cl_supported")).toBeTruthy();
+    await openDev();
+    expect(live.textContent).not.toContain(completion);
+    expect(screen.getByTestId("stepper-status-text").textContent).toContain("Đã hoàn tất");
+  },
+);
+
 it.each([false, true])("restores the terminal steps and warnings (editor ran: %s) (FE-25)", async (editorRan) => {
   const body = editorRan ? successfulSse() : successfulSse().split("\n\n")
     .filter((frame) => !frame.includes('"node":"editor"') && !frame.includes('"node":"verifier","round":1'))

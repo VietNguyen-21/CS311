@@ -1,5 +1,5 @@
 import { AlertCircle, Ban, Menu, Square, Zap } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, getHealth } from "./api/client.ts";
 import { isAbortError } from "./api/sse.ts";
 import type { ByokConfig, Health, OutputLanguage } from "./api/types.ts";
@@ -31,6 +31,7 @@ type HealthState =
 interface ToastItem {
   id: number;
   message: string;
+  workspace?: SessionRunRecord["source"];
 }
 
 const NAV_HEADERS: Record<UserNavTab, { eyebrow: string; title: string }> = {
@@ -82,6 +83,8 @@ export function App() {
 
   const hasByok = byok.apiKey.trim().length > 0;
   const devMode = healthState.kind === "ready" && healthState.health.dev_mode === true;
+  const workspace = isDevOpen && devMode ? "dev" : "user";
+  const workspaceRef = useRef(workspace);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
@@ -93,16 +96,24 @@ export function App() {
     [sources],
   );
 
-  const notify = useCallback((message: string) => {
+  useLayoutEffect(() => {
+    workspaceRef.current = workspace;
+    setToasts((prev) => prev.filter((item) => !item.workspace || item.workspace === workspace));
+  }, [workspace]);
+
+  const notify = useCallback((message: string, scope?: ToastItem["workspace"]) => {
+    if (scope && scope !== workspaceRef.current) return;
     const id = Date.now() + Math.floor(Math.random() * 1000);
-    setToasts((prev) => [...prev.slice(-2), { id, message }]);
+    setToasts((prev) => [...prev.slice(-2), { id, message, workspace: scope }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, 3400);
   }, []);
 
-  const userSession = useRunSession("user", byok, notify);
-  const devSession = useRunSession("dev", byok, notify);
+  const notifyUser = useCallback((message: string) => notify(message, "user"), [notify]);
+  const notifyDev = useCallback((message: string) => notify(message, "dev"), [notify]);
+  const userSession = useRunSession("user", byok, notifyUser);
+  const devSession = useRunSession("dev", byok, notifyDev);
   const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
   const isRunning = runState.phase === "running";
 
@@ -457,7 +468,7 @@ export function App() {
                   onRunWithDevInputs={handleRunDevInputs}
                   onQuickRunFollowedSources={() => handleSynthesizeUserBrief(true)}
                   onCancelRun={devSession.handleCancelRun}
-                  onNotify={notify}
+                  onNotify={notifyDev}
                 />
               ) : (
                 <>
@@ -556,7 +567,7 @@ export function App() {
                         (displayedResult.items.length === 0 ? (
                           <ZeroItemsState onAdjustFilters={() => setActiveNav("sources")} />
                         ) : (
-                          <SplitWorkbench key={displayedResult.run_id} result={displayedResult} onNotify={notify} />
+                          <SplitWorkbench key={displayedResult.run_id} result={displayedResult} onNotify={notifyUser} />
                         ))}
                     </section>
                   )}
@@ -620,7 +631,7 @@ export function App() {
       />
 
       <div className="toast-host" aria-live="polite" data-testid="toast-host">
-        {toasts.map((toast) => (
+        {toasts.filter((toast) => !toast.workspace || toast.workspace === workspace).map((toast) => (
           <div key={toast.id} className="toast-pill">
             {toast.message}
           </div>
