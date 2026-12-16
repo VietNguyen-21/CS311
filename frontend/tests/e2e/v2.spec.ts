@@ -374,6 +374,8 @@ for (const theme of ["light", "dark"] as const) {
       const studio = page.getByTestId("dev-studio-workspace");
       await expectMobileTargets(studio);
       await page.getByTestId("dev-tab-annotations").click();
+      await page.getByTestId("dev-quick-run-btn").click();
+      await expect(page.getByTestId("dev-ann-claim-select")).toBeVisible();
       await expectMobileTargets(page.getByTestId("dev-annotations-panel"));
       await page.getByTestId("dev-tab-inputs").click();
       const composer = page.getByTestId("dev-inputs-composer");
