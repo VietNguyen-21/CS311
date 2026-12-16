@@ -184,17 +184,6 @@ export function formatErrorMessage(code: string, serverMessage?: string): string
     : "Đã xảy ra lỗi không xác định trong quá trình xử lý.";
 }
 
-export function formatWarningMessage(code: string, serverMessage?: string): string {
-  const known = resolveKnownWarning(code.trim(), (serverMessage ?? "").trim());
-  if (known) {
-    return known.message;
-  }
-  if (serverMessage && serverMessage.trim().length > 0) {
-    return serverMessage.trim();
-  }
-  return code.trim();
-}
-
 export function collectDisplayWarnings(
   streamWarnings: ReadonlyArray<{ code: string; message: string }>,
   resultWarnings?: readonly string[],

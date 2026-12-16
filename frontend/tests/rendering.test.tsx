@@ -148,7 +148,8 @@ it("deduplicates, consolidates, and localizes real Local API warnings without wa
   // Real Local strings localized to Vietnamese and translation notices consolidated
   const rowTexts = rows.map((row) => row.textContent ?? "");
   expect(rowTexts.filter((t) => t.includes("translation_requires_byok"))).toHaveLength(1);
-  expect(rowTexts.some((t) => t.includes("Kiểm chứng Local"))).toBe(true);
+  expect(rowTexts.filter((t) => t.includes("Kiểm chứng Local"))).toHaveLength(1);
+  expect(warningSection?.textContent).not.toContain("Local verification checks exact source consistency");
   expect(rowTexts.some((t) => t.includes("Đã bỏ qua 3 bài viết"))).toBe(true);
   expect(rowTexts.some((t) => t.includes("cross-encoder"))).toBe(true);
 
