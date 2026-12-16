@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import zlib
-from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from threading import Event
@@ -13,6 +11,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
+from veribrief.core.body import BodyLimitError, check_content_length, read_bounded
 from veribrief.core.net import RequestBudget, Resolver, pin_request, resolve_public_host
 from veribrief.core.text import canonical_url, is_safe_article_url
 
@@ -35,9 +34,6 @@ _CONTENT_TYPES = (
 )
 _DEFAULT_ACCEPT = ", ".join(_CONTENT_TYPES)
 _VALIDATORS = {"If-None-Match", "If-Modified-Since"}
-_GZIP_WBITS = 16 + zlib.MAX_WBITS
-# Small input slices also bound short-lived output from a single zlib call.
-_GZIP_INPUT_SLICE = 16
 _OriginKey = tuple[str, str, int | None]
 
 
@@ -188,7 +184,7 @@ class SafeFetcher:
                             raise FetchError("fetch_blocked") from None
                         continue
                     return self._result(target.url, response, budget, robots=robots)
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError, zlib.error):
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             raise FetchError("fetch_failed") from None
         raise FetchError("fetch_failed")
 
@@ -213,51 +209,21 @@ class SafeFetcher:
         )
 
     def _read(self, response: httpx.Response, budget: RequestBudget) -> bytes:
-        length = response.headers.get("Content-Length")
-        if length is not None and (
-            not length.isascii() or not length.isdecimal() or int(length) > self._max_bytes
-        ):
-            raise FetchError("fetch_failed")
-        encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
-        if encoding not in {"gzip", "identity"}:
-            raise FetchError("fetch_failed")
-        if response.is_stream_consumed:
-            # Injected transports can supply a buffered identity response.
-            if encoding != "identity" or len(response.content) > self._max_bytes:
+        try:
+            check_content_length(response.headers.get("Content-Length"), self._max_bytes)
+            encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+            if encoding not in {"gzip", "identity"}:
                 raise FetchError("fetch_failed")
-            return response.content
-        chunks = self._wire_chunks(response, budget)
-        if encoding == "gzip":
-            chunks = self._gunzip(chunks)
-        content = bytearray()
-        for chunk in chunks:
-            content.extend(chunk)
-        return bytes(content)
-
-    def _wire_chunks(self, response: httpx.Response, budget: RequestBudget) -> Iterator[bytes]:
-        total = 0
-        for chunk in response.iter_raw():
-            budget.timeout(self._timeout)
-            total += len(chunk)
-            if total > self._max_bytes:
-                raise FetchError("fetch_failed")
-            yield chunk
-
-    def _gunzip(self, chunks: Iterable[bytes]) -> Iterator[bytes]:
-        decoder = zlib.decompressobj(_GZIP_WBITS)
-        remaining = self._max_bytes
-        for chunk in chunks:
-            for offset in range(0, len(chunk), _GZIP_INPUT_SLICE):
-                pending = chunk[offset : offset + _GZIP_INPUT_SLICE]
-                while pending:
-                    if decoder.eof:
-                        decoder = zlib.decompressobj(_GZIP_WBITS)
-                    decoded = decoder.decompress(pending, max_length=remaining + 1)
-                    if len(decoded) > remaining:
-                        raise FetchError("fetch_failed")
-                    if decoded:
-                        remaining -= len(decoded)
-                        yield decoded
-                    pending = decoder.unused_data
-        if not decoder.eof:
-            raise FetchError("fetch_failed")
+            if response.is_stream_consumed:
+                # Injected transports can supply a buffered identity response.
+                if encoding != "identity" or len(response.content) > self._max_bytes:
+                    raise FetchError("fetch_failed")
+                return response.content
+            return read_bounded(
+                response.iter_raw(),
+                encoding=encoding,
+                max_bytes=self._max_bytes,
+                on_chunk=lambda: budget.timeout(self._timeout),
+            )
+        except BodyLimitError:
+            raise FetchError("fetch_failed") from None

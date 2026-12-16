@@ -6,7 +6,6 @@ import json
 import logging
 import re
 import time
-import zlib
 from collections.abc import Mapping
 from threading import Event
 from typing import Any, TypeVar
@@ -15,6 +14,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel
 
+from veribrief.core.body import BodyLimitError, check_content_length, read_bounded
 from veribrief.core.config import Credentials
 from veribrief.core.models import Usage
 from veribrief.core.net import RequestBudget, Resolver, pin_request
@@ -24,7 +24,6 @@ _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
 _SIZE_ERROR = "API response exceeded the size limit"
 _ENCODING_ERROR = "API response had invalid content encoding"
-_GZIP_WBITS = 16 + zlib.MAX_WBITS
 
 
 class _RequestURLFilter(logging.Filter):
@@ -156,7 +155,7 @@ class ProviderSession:
             return data
         raise ProviderError("API retry limit reached")
 
-    def _request(self, url: str, key: str, payload: dict) -> tuple[int, bytes | bytearray]:
+    def _request(self, url: str, key: str, payload: dict) -> tuple[int, bytes]:
         headers = {"Authorization": f"Bearer {key}", "Accept-Encoding": "gzip, identity"}
         extensions = {}
         if self._resolver is not None:
@@ -174,60 +173,31 @@ class ProviderSession:
             self._budget.timeout(self.credentials.request_timeout)
             return response.status_code, self._read_body(response) if response.is_success else b""
 
-    def _read_body(self, response: httpx.Response) -> bytes | bytearray:
+    def _read_body(self, response: httpx.Response) -> bytes:
         """Bound both the wire stream and the decoded JSON before parsing."""
         limit = MAX_PROVIDER_RESPONSE_BYTES
-        length = response.headers.get("Content-Length")
-        if length is not None:
-            try:
-                declared = int(length)
-            except ValueError:
-                raise ProviderError("API response had invalid content length") from None
-            if declared > limit:
-                raise ProviderError(_SIZE_ERROR)
-        encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
-        if encoding not in {"identity", "gzip"}:
-            raise ProviderError(_ENCODING_ERROR)
-        if response.is_stream_consumed:
-            # Mock transports may hand HTTPX a response already buffered and decoded.
-            if len(response.content) > limit or response.num_bytes_downloaded > limit:
-                raise ProviderError(_SIZE_ERROR)
-            return response.content
-
-        body = bytearray()
-        wire_size = 0
-        decoder = zlib.decompressobj(wbits=_GZIP_WBITS) if encoding == "gzip" else None
         try:
-            for chunk in response.iter_raw():
-                self._budget.timeout(self.credentials.request_timeout)
-                wire_size += len(chunk)
-                if wire_size > limit:
+            check_content_length(response.headers.get("Content-Length"), limit)
+            encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+            if encoding not in {"identity", "gzip"}:
+                raise ProviderError(_ENCODING_ERROR)
+            if response.is_stream_consumed:
+                # Mock transports may hand HTTPX a response already buffered and decoded.
+                if len(response.content) > limit or response.num_bytes_downloaded > limit:
                     raise ProviderError(_SIZE_ERROR)
-                if decoder is None:
-                    body.extend(chunk)
-                else:
-                    decoder = self._append_gzip(body, chunk, decoder)
-        except zlib.error:
-            raise ProviderError(_ENCODING_ERROR) from None
-        if decoder is not None and not decoder.eof:
-            raise ProviderError(_ENCODING_ERROR)
-        return body
-
-    @staticmethod
-    def _append_gzip(body: bytearray, chunk: bytes, decoder):
-        # Limit the input per zlib call to keep unused trailing members cheap to copy.
-        for offset in range(0, len(chunk), 4096):
-            pending = chunk[offset:offset + 4096]
-            while pending:
-                if decoder.eof:
-                    decoder = zlib.decompressobj(wbits=_GZIP_WBITS)
-                remaining = MAX_PROVIDER_RESPONSE_BYTES - len(body)
-                decoded = decoder.decompress(pending, max_length=remaining + 1)
-                if len(decoded) > remaining:
-                    raise ProviderError(_SIZE_ERROR)
-                body.extend(decoded)
-                pending = decoder.unused_data
-        return decoder
+                return response.content
+            return read_bounded(
+                response.iter_raw(),
+                encoding=encoding,
+                max_bytes=limit,
+                on_chunk=lambda: self._budget.timeout(self.credentials.request_timeout),
+            )
+        except BodyLimitError as exc:
+            raise ProviderError({
+                "length": "API response had invalid content length",
+                "size": _SIZE_ERROR,
+                "encoding": _ENCODING_ERROR,
+            }[exc.reason]) from None
 
     def structured(
         self, stage: str, instructions: str, data: Any, schema: type[StructuredOutput], large: bool = False

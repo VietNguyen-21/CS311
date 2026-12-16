@@ -1,5 +1,7 @@
 """Public Workbench failures use fixed, input-independent messages."""
 
+from pydantic import ValidationError as ValidationError
+
 MODELS_EXTRA_MESSAGE = (
     "Sentence Transformers is not installed; sentence_transformer/cross_encoder needs "
     "the 'models' extra (uv sync --extra models)"
@@ -20,6 +22,7 @@ _ERRORS = {
     "invalid_llm_endpoint": (400, "The LLM headers or endpoint are invalid."),
     "option_not_allowed": (400, "The requested option needs dev mode."),
     "option_unavailable": (400, "The requested option is unavailable."),
+    "not_found": (404, "The requested resource was not found."),
     "export_unverified": (409, "An unverified run cannot be exported."),
     "internal_error": (500, "The brief could not be generated."),
     "provider_error": (500, "The model provider could not complete the request."),
