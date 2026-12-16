@@ -406,7 +406,7 @@ interface WebPanelProps {
   crawlMode: CrawlMode;
   onCrawlModeChange: (mode: CrawlMode) => void;
   hasByok: boolean;
-  onOpenByok: () => void;
+  onOpenByok: (trigger?: HTMLElement | null) => void;
 }
 
 export function WebPanel({
@@ -513,7 +513,7 @@ export function WebPanel({
                     Cần cấu hình khóa BYOK trước khi bật.{" "}
                     <button
                       type="button"
-                      onClick={onOpenByok}
+                      onClick={(event) => onOpenByok(event.currentTarget)}
                       className="font-medium text-accent underline underline-offset-2 hover:text-accent-hover"
                     >
                       Mở cấu hình BYOK

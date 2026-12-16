@@ -28,8 +28,17 @@ export function App() {
   const [runState, setRunState] = useState<PipelineRunState>(createInitialRunState);
 
   const byokTriggerRef = useRef<HTMLButtonElement>(null);
+  const byokOpenerRef = useRef<HTMLElement | null>(null);
   const composerAnchorRef = useRef<HTMLDivElement>(null);
   const runAbortRef = useRef<AbortController | null>(null);
+
+  const handleOpenByok = (trigger?: HTMLElement | null) => {
+    byokOpenerRef.current =
+      trigger ??
+      (document.activeElement instanceof HTMLElement ? document.activeElement : null) ??
+      byokTriggerRef.current;
+    setByokModalOpen(true);
+  };
 
   const hasByok = byok.apiKey.trim().length > 0;
   const devMode = healthState.kind === "ready" && healthState.health.dev_mode === true;
@@ -162,38 +171,39 @@ export function App() {
 
   return (
     <div className="min-h-screen overflow-x-clip bg-bg text-ink">
-      <a
-        href="#main-workbench"
-        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
-      >
-        Chuyển đến nội dung chính
-      </a>
+      <div inert={byokModalOpen}>
+        <a
+          href="#main-workbench"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-50 focus:rounded-md focus:bg-accent focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-white"
+        >
+          Chuyển đến nội dung chính
+        </a>
 
-      <Header
-        hasByok={hasByok}
-        byokModel={byok.model}
-        healthState={healthState}
-        onOpenByok={() => setByokModalOpen(true)}
-        byokTriggerRef={byokTriggerRef}
-      />
+        <Header
+          hasByok={hasByok}
+          byokModel={byok.model}
+          healthState={healthState}
+          onOpenByok={handleOpenByok}
+          byokTriggerRef={byokTriggerRef}
+        />
 
-      <main
-        id="main-workbench"
-        className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6"
-      >
-        <div ref={composerAnchorRef} className="scroll-mt-20">
-          <InputComposer
-            activeTab={activeTab}
-            onTabChange={setActiveTab}
-            hasByok={hasByok}
-            devMode={devMode}
-            isRunning={isRunning}
-            hasResult={runState.result !== null}
-            onOpenByok={() => setByokModalOpen(true)}
-            onSubmit={(payload) => void handleSubmitBrief(payload)}
-            onCancel={handleCancelRun}
-          />
-        </div>
+        <main
+          id="main-workbench"
+          className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6"
+        >
+          <div ref={composerAnchorRef} className="scroll-mt-20">
+            <InputComposer
+              activeTab={activeTab}
+              onTabChange={setActiveTab}
+              hasByok={hasByok}
+              devMode={devMode}
+              isRunning={isRunning}
+              hasResult={runState.result !== null}
+              onOpenByok={handleOpenByok}
+              onSubmit={(payload) => void handleSubmitBrief(payload)}
+              onCancel={handleCancelRun}
+            />
+          </div>
 
         <PipelineStepper state={runState} />
 
@@ -261,7 +271,8 @@ export function App() {
         {devMode && runState.result !== null && (
           <DevAnnotationsPanel result={runState.result} />
         )}
-      </main>
+        </main>
+      </div>
 
       <ByokModal
         open={byokModalOpen}
@@ -269,7 +280,8 @@ export function App() {
         onSave={(next) => setByok(next)}
         onClear={() => setByok({ apiKey: "" })}
         onClose={() => setByokModalOpen(false)}
-        returnFocusRef={byokTriggerRef}
+        returnFocusRef={byokOpenerRef}
+        fallbackFocusRef={byokTriggerRef}
       />
     </div>
   );

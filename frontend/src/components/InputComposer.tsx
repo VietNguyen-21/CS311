@@ -49,7 +49,7 @@ interface InputComposerProps {
   devMode: boolean;
   isRunning: boolean;
   hasResult: boolean;
-  onOpenByok: () => void;
+  onOpenByok: (trigger?: HTMLElement | null) => void;
   onSubmit: (payload: SubmitBriefPayload) => void;
   onCancel: () => void;
 }

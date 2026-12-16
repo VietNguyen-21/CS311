@@ -11,7 +11,7 @@ interface HeaderProps {
   hasByok: boolean;
   byokModel?: string;
   healthState: HealthStatus;
-  onOpenByok: () => void;
+  onOpenByok: (trigger?: HTMLElement | null) => void;
   byokTriggerRef: RefObject<HTMLButtonElement | null>;
 }
 
@@ -109,7 +109,7 @@ export function Header({
             type="button"
             data-testid="byok-open-btn"
             aria-haspopup="dialog"
-            onClick={onOpenByok}
+            onClick={(event) => onOpenByok(event.currentTarget)}
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-2 text-xs font-medium text-ink transition-colors duration-150 hover:border-ink/30 hover:bg-bg sm:min-h-[36px] sm:text-sm"
           >
             <SlidersHorizontal className="h-4 w-4 text-ink-muted" aria-hidden="true" />

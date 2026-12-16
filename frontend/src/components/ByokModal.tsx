@@ -1,6 +1,6 @@
 import { Eye, EyeOff, KeyRound, ShieldAlert, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { FormEvent, RefObject } from "react";
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import type { ByokConfig } from "../api/types.ts";
 
 interface ByokModalProps {
@@ -9,8 +9,12 @@ interface ByokModalProps {
   onSave: (next: ByokConfig) => void;
   onClear: () => void;
   onClose: () => void;
-  returnFocusRef: RefObject<HTMLButtonElement | null>;
+  returnFocusRef: RefObject<HTMLElement | null>;
+  fallbackFocusRef?: RefObject<HTMLElement | null>;
 }
+
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const PRINTABLE_ASCII_RE = /^[\x20-\x7E]{16,512}$/;
 
@@ -62,6 +66,7 @@ export function ByokModal({
   onClear,
   onClose,
   returnFocusRef,
+  fallbackFocusRef,
 }: ByokModalProps) {
   const [apiKey, setApiKey] = useState(value.apiKey);
   const [baseUrl, setBaseUrl] = useState(value.baseUrl ?? "");
@@ -70,6 +75,7 @@ export function ByokModal({
   const [error, setError] = useState<string | null>(null);
   const [clearedNotice, setClearedNotice] = useState(false);
 
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
 
@@ -81,14 +87,31 @@ export function ByokModal({
       setShowKey(false);
       setError(null);
       setClearedNotice(false);
-      queueMicrotask(() => {
-        keyInputRef.current?.focus();
-      });
+      const dialog = dialogRef.current;
+      if (dialog) {
+        if (typeof dialog.showModal === "function") {
+          if (!dialog.open) {
+            dialog.showModal();
+          }
+        } else {
+          dialog.setAttribute("open", "");
+        }
+      }
+      keyInputRef.current?.focus();
     } else if (wasOpenRef.current) {
-      returnFocusRef.current?.focus();
+      const opener = returnFocusRef.current;
+      const target =
+        opener && opener.isConnected ? opener : (fallbackFocusRef?.current ?? null);
+      target?.focus();
     }
     wasOpenRef.current = open;
-  }, [open, value.apiKey, value.baseUrl, value.model, returnFocusRef]);
+    return () => {
+      const dialog = dialogRef.current;
+      if (dialog && dialog.open && typeof dialog.close === "function") {
+        dialog.close();
+      }
+    };
+  }, [open, value.apiKey, value.baseUrl, value.model, returnFocusRef, fallbackFocusRef]);
 
   useEffect(() => {
     if (!open) {
@@ -136,22 +159,64 @@ export function ByokModal({
     onClear();
   };
 
+  const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
+    if (event.key !== "Tab") {
+      return;
+    }
+    const dialog = dialogRef.current;
+    if (!dialog) {
+      return;
+    }
+    const focusables = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+      (el) => el.tabIndex !== -1,
+    );
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (event.shiftKey) {
+      if (!active || active === first || !dialog.contains(active)) {
+        event.preventDefault();
+        last.focus();
+      }
+    } else if (!active || active === last || !dialog.contains(active)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end bg-ink/40"
+    <dialog
+      ref={dialogRef}
+      aria-modal="true"
+      aria-labelledby="byok-modal-title"
+      data-testid="byok-modal"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) {
+        if (event.target !== event.currentTarget) {
+          return;
+        }
+        const rect = event.currentTarget.getBoundingClientRect();
+        const clickedOutside =
+          (rect.width === 0 && rect.height === 0) ||
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom;
+        if (clickedOutside) {
           onClose();
         }
       }}
+      onKeyDown={handleDialogKeyDown}
+      className="fixed inset-y-0 right-0 left-auto m-0 h-dvh max-h-none w-full max-w-md border-0 border-l border-border bg-surface p-0 text-ink shadow-lg overscroll-contain backdrop:bg-ink/40 open:flex open:flex-col"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="byok-modal-title"
-        data-testid="byok-modal"
-        className="flex h-full w-full max-w-md flex-col border-l border-border bg-surface shadow-lg overscroll-contain"
-      >
+      <div className="flex h-full w-full flex-col">
         <div className="flex items-center justify-between border-b border-border px-5 py-4">
           <div className="flex items-center gap-2">
             <KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />
@@ -318,6 +383,6 @@ export function ByokModal({
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
   );
 }
