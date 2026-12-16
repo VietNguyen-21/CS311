@@ -13,6 +13,34 @@ import { citation, expectActiveSentence, fillPaste } from "./workbench.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const backendUrl = "http://127.0.0.1:8000";
+// Send every FastAPI frame as-is, then hold the connection open after done.
+const backendScript = `
+import asyncio
+import uvicorn
+from api.index import app
+
+async def delay_stream_eof(scope, receive, send):
+    async def relay(message):
+        if (
+            scope["path"] == "/api/briefs/stream"
+            and message["type"] == "http.response.body"
+            and not message.get("more_body", False)
+        ):
+            await asyncio.sleep(0.25)
+        await send(message)
+
+    if scope["type"] == "http":
+        await app(scope, receive, relay)
+    else:
+        await app(scope, receive, send)
+
+uvicorn.run(delay_stream_eof, host="127.0.0.1", port=8000)
+`;
+
+interface StreamCaptureWindow extends Window {
+  briefStreamBytes?: Promise<number[]>;
+}
+
 let backend: ChildProcess | undefined;
 let dataDir: string | undefined;
 
@@ -31,7 +59,7 @@ test.beforeAll(async () => {
   for (const name of ["VERIBRIEF_DEV_MODE", "LLM_API_KEY", "JEV_API_KEY"]) {
     delete (env as NodeJS.ProcessEnv)[name];
   }
-  backend = spawn(python, ["-m", "uvicorn", "api.index:app", "--host", "127.0.0.1", "--port", "8000"],
+  backend = spawn(python, ["-c", backendScript],
     { cwd: root, env, stdio: ["ignore", "ignore", "pipe"] });
   let log = "";
   backend.stderr?.on("data", (data: Buffer) => { log += data.toString(); });
@@ -59,6 +87,22 @@ test.afterAll(async () => {
 });
 
 test("real Local paste SSE completes and all displayed citations match their source sentences", async ({ page }) => {
+  await page.addInitScript(() => {
+    const fetchOriginal = window.fetch.bind(window);
+    (window as StreamCaptureWindow).briefStreamBytes = new Promise<number[]>((resolve, reject) => {
+      window.fetch = async (...args) => {
+        const response = await fetchOriginal(...args);
+        if (new URL(response.url).pathname === "/api/briefs/stream") {
+          // Keep reading the test branch when the app cancels its reader at done.
+          void response.clone().arrayBuffer().then(
+            (bytes) => resolve(Array.from(new Uint8Array(bytes))),
+            reject,
+          );
+        }
+        return response;
+      };
+    });
+  });
   await page.goto("/");
   await fillPaste(page);
   const [response] = await Promise.all([
@@ -71,7 +115,12 @@ test("real Local paste SSE completes and all displayed citations match their sou
   expect(response.headers()["x-accel-buffering"]).toBe("no");
   expect(Object.keys(response.request().headers()).some((name) => name.startsWith("x-llm-"))).toBe(false);
   const frames: BriefStreamFrame[] = [];
-  const stream = new Response(new Uint8Array(await response.body())).body;
+  const bytes = await page.evaluate(() => {
+    const capture = (window as StreamCaptureWindow).briefStreamBytes;
+    if (!capture) throw new Error("SSE capture init script did not run");
+    return capture;
+  });
+  const stream = new Response(new Uint8Array(bytes)).body;
   if (!stream) throw new Error("FastAPI returned no SSE body");
   await parseSseStream(stream, (event) => { frames.push(event as BriefStreamFrame); });
   expect(frames.at(-1)).toMatchObject({ event: "done", data: { status: "completed" } });
@@ -87,6 +136,9 @@ test("real Local paste SSE completes and all displayed citations match their sou
   await expect(ingestStep).toHaveAttribute("data-status", "ok");
   await expect(ingestStep.getByText(`· ${formatDurationMs(ingest.data.duration_ms)}`, { exact: true })).toBeVisible();
   await expect(page.getByTestId("step-editor")).toHaveAttribute("data-status", "skipped");
+  for (const action of ["copy-md", "download-md", "copy-json", "download-json"]) {
+    await expect(page.getByTestId(`export-${action}`)).toBeEnabled();
+  }
 
   let checked = 0;
   for (const item of result.items) {
