@@ -91,12 +91,19 @@ class _SQLRepository(ABC):
             rows = execute(
                 select_articles(self._article_position, filter_dataset=dataset is not None), params
             ).fetchall()
-            return [
-                Article(
-                    **dict(zip(ARTICLE_FIELDS, row[:-1], strict=True)), metadata=self._decode_json(row[-1])
-                )
-                for row in rows
-            ]
+            return [self._load_article(row) for row in rows]
+
+    def _load_article(self, row) -> Article:
+        # No source_id/language columns in 0001_init.sql: SQL adapters keep those
+        # typed fields inside the stored metadata JSON and restore them here.
+        metadata = self._decode_json(row[-1])
+        fields = dict(zip(ARTICLE_FIELDS, row[:-1], strict=True))
+        if isinstance(metadata, dict):
+            fields["source_id"] = metadata.pop("source_id", None)
+            fields["language"] = metadata.pop("language", None)
+            metadata.pop("origin_type", None)
+            metadata.pop("pinned", None)
+        return Article(**fields, metadata=metadata)
 
     def upsert_articles(self, articles: Sequence[Article], retention_hours: int | None = None) -> int:
         with self._transaction(write=True) as execute:
@@ -121,6 +128,13 @@ class _SQLRepository(ABC):
         uid = str(uuid4())
         dataset = "demo" if article.is_demo else "live"
         dataset_params = (dataset,) if self._stores_dataset else ()
+        stored_metadata = article.model_dump(mode="json", include={"metadata"})["metadata"]
+        for key in ("owner_id", "origin_type", "pinned", "source_id", "language"):
+            stored_metadata.pop(key, None)
+        if article.source_id is not None:
+            stored_metadata["source_id"] = article.source_id
+        if article.language is not None:
+            stored_metadata["language"] = article.language
         row = execute(
             upsert_article(self._conflict_owner, web=web, stores_dataset=self._stores_dataset),
             (
@@ -138,7 +152,7 @@ class _SQLRepository(ABC):
                 article.content,
                 article.content_kind,
                 article.is_demo,
-                self._encode_json(article.model_dump(mode="json", include={"metadata"})["metadata"]),
+                self._encode_json(stored_metadata),
                 self._time(_expires_at(article, retention)),
                 pinned,
                 *dataset_params,

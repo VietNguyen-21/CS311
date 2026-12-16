@@ -12,8 +12,14 @@ STOPWORDS = set(
 )
 
 
+# Unicode letters/digits (excluding underscore), with internal . + # - separators.
+# A trailing ++ or # (optionally followed by alphanumerics) keeps c++, c#17 intact.
+_TOKEN_RE = re.compile(r"[^\W_]+(?:[.+#-][^\W_]+)*(?:\+\+[^\W_]*|#[^\W_]*)?")
+
+
 def tokens(text: str) -> list[str]:
-    return [w for w in re.findall(r"[a-z0-9]+(?:[.+#-][a-z0-9]+)*", text.lower()) if w not in STOPWORDS]
+    normalized = unicodedata.normalize("NFKC", text).lower()
+    return [w for w in _TOKEN_RE.findall(normalized) if w not in STOPWORDS]
 
 
 def normalize(text: str) -> str:

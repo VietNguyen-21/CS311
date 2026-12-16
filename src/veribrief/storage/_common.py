@@ -21,11 +21,10 @@ _SOURCE_ID_CONFLICT = "Source IDs must be unique"
 def _article_metadata(
     article: Article, owner: Owner, *, trusted_owner: bool = False
 ) -> tuple[Owner, str, bool]:
-    metadata = article.metadata
     if trusted_owner:
-        value = metadata.get("owner_id", owner)
+        value = article.metadata.get("owner_id", owner)
         owner = str(value) if value is not None else None
-    return owner, metadata.get("origin_type", "web"), metadata.get("pinned") is True
+    return owner, article.origin_type, article.is_pinned
 
 
 def _content_hash(content: str) -> str:
@@ -107,6 +106,7 @@ def _check_snapshot_urls(run: DigestRun) -> None:
         urls = (
             item.url,
             *(evidence.url for claim in item.claims for evidence in claim.evidence),
+            *(evidence.url for claim in item.contradicted_claims for evidence in claim.evidence),
             *(source.get("url") for source in item.background),
         )
         if not all(_is_snapshot_url(url) for url in urls):

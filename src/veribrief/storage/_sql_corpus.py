@@ -12,6 +12,8 @@ ARTICLE_FIELDS = (
     "content",
     "content_kind",
     "is_demo",
+    "origin_type",
+    "is_pinned",
 )
 
 
@@ -19,13 +21,14 @@ def select_articles(position: str, *, filter_dataset: bool) -> str:
     dataset = "and dataset = ?" if filter_dataset else ""
     return f"""with visible as (
         select article_id, url, title, source, published_at, fetched_at, content, content_kind,
-               is_demo, metadata, {position} as position,
+               is_demo, origin_type, is_pinned, metadata, {position} as position,
                row_number() over (partition by article_id order by owner_id is null) as priority
         from main.articles
         where (owner_id is null or owner_id = ?) and published_at <= ?
               and not ({_ARTICLE_EXPIRED_SQL}) {dataset}
     )
-    select article_id, url, title, source, published_at, fetched_at, content, content_kind, is_demo, metadata
+    select article_id, url, title, source, published_at, fetched_at, content, content_kind, is_demo,
+           origin_type, is_pinned, metadata
     from visible where priority = 1 order by position"""
 
 
