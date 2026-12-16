@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { expandStepper, gotoWorkbench, mockHealth, mockResult, openByok, railClick, usePageChecks } from "./workbench.ts";
+import { pasteText } from "../fixtures.ts";
+import { expandStepper, gotoWorkbench, mockHealth, mockResult, openByok, openDevInputs, railClick, usePageChecks } from "./workbench.ts";
 
 usePageChecks(test);
 
@@ -41,6 +42,61 @@ test("out-of-range Studio inputs clear the previous reader without posting (FE-3
   await expect(page.getByTestId("split-workbench")).toHaveCount(0);
   await expect(page.getByTestId("export-download-json")).toHaveCount(0);
   expect(posts).toBe(1);
+});
+
+test("rejects a partial publication date and accepts blank and complete dates (FE-49)", async ({ page }) => {
+  await mockHealth(page, true);
+  await mockResult(page);
+  const posts: unknown[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url().endsWith("/api/briefs/stream")) {
+      posts.push(request.postDataJSON());
+    }
+  });
+  await page.goto("/");
+  await openDevInputs(page);
+  await page.getByTestId("paste-mode-articles").click();
+  await page.getByLabel("Nội dung *", { exact: true }).fill(pasteText);
+  const submit = page.getByTestId("dev-submit-inputs-btn");
+  await submit.click();
+  await expect(page.getByTestId("export-download-json")).toBeEnabled();
+  expect(posts).toHaveLength(1);
+
+  const date = page.getByLabel("Thời gian xuất bản (tùy chọn, đổi sang UTC)");
+  const futureDate = "2030-06-10T10:10";
+  await date.fill(futureDate);
+  await date.blur();
+  await date.focus();
+  for (let segment = 0; segment < 4; segment += 1) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Backspace");
+  await date.blur();
+  expect(await date.evaluate((input: HTMLInputElement) => input.validity.badInput)).toBe(true);
+  await expect(date).toHaveValue("");
+
+  await submit.click();
+  await expect(page.getByTestId("dev-input-error")).toContainText("thời gian xuất bản");
+  await expect(page.getByTestId("dev-error-banner")).toContainText("invalid_request");
+  await expect(page.getByTestId("stepper-status-text")).toContainText("0/11 bước hoàn tất");
+  await expect(page.getByTestId("split-workbench")).toHaveCount(0);
+  await expect(page.getByTestId("export-toolbar")).toHaveCount(0);
+  expect(posts).toHaveLength(1);
+
+  // Set a complete value before clearing so Chromium explicitly clears every segment.
+  await date.fill(futureDate);
+  await date.clear();
+  expect(await date.evaluate((input: HTMLInputElement) => input.validity.valid)).toBe(true);
+  await submit.click();
+  await expect(page.getByTestId("export-download-json")).toBeEnabled();
+  expect(posts).toHaveLength(2);
+  expect(posts[1]).toMatchObject({ inputs: [{ origin_type: "paste", articles: [{ content: pasteText.trim() }] }] });
+  expect(JSON.stringify(posts[1])).not.toContain("published_at");
+
+  await date.fill(futureDate);
+  const publishedAt = await date.evaluate((input: HTMLInputElement) => new Date(input.value).toISOString());
+  await submit.click();
+  await expect(page.getByTestId("export-download-json")).toBeEnabled();
+  expect(posts).toHaveLength(3);
+  expect(posts[2]).toMatchObject({ inputs: [{ articles: [{ published_at: publishedAt }] }] });
 });
 
 for (const theme of ["light", "dark"] as const) {

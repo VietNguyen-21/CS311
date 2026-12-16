@@ -77,10 +77,27 @@ export function InputComposer({
 
   const effectiveCrawl: CrawlMode = hasByok ? crawlMode : "fetch";
 
-  const handleSubmit = (event: FormEvent) => {
+  const reportInvalidRequest = (message: string) => {
+    setValidationError(message);
+    onInvalidRequest?.(message);
+  };
+
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (isRunning) return;
-    setValidationError(null);
+
+    // A partially entered datetime can report an empty value while still being invalid.
+    const invalid = event.currentTarget.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+      "input:invalid, select:invalid, textarea:invalid",
+    );
+    if (invalid) {
+      const label = invalid.labels?.[0]?.textContent?.trim();
+      reportInvalidRequest(invalid instanceof HTMLInputElement && invalid.type === "datetime-local"
+        ? "Vui lòng nhập đầy đủ thời gian xuất bản hoặc để trống."
+        : `Vui lòng kiểm tra giá trị của trường ${label ?? "đầu vào"}.`);
+      invalid.focus();
+      return;
+    }
 
     const source =
       activeTab === "paste"
@@ -103,11 +120,11 @@ export function InputComposer({
     });
 
     if ("error" in built) {
-      setValidationError(built.error);
-      onInvalidRequest?.(built.error);
+      reportInvalidRequest(built.error);
       return;
     }
 
+    setValidationError(null);
     onSubmit(built);
   };
 
