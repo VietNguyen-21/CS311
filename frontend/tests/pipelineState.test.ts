@@ -4,6 +4,23 @@ import { parseSseStream } from "../src/api/sse.ts";
 import { applyStreamFrame, createRunningState } from "../src/lib/pipelineState.ts";
 import { encodeFrames, makeResult } from "./fixtures.ts";
 
+it.each([
+  ["run_started", undefined],
+  ["node_started", null],
+  ["node_finished", ""],
+  ["warning", " "],
+  ["result", null],
+  ["error", 42],
+  ["done", undefined],
+] as const)("rejects an invalid identity on %s", (event, runId) => {
+  // Parsed JSON is untrusted even though the client projects it to the DTO.
+  const raw = JSON.parse(JSON.stringify({ event, data: { run_id: runId } })) as BriefStreamFrame;
+  const failed = applyStreamFrame(createRunningState("local"), raw);
+  expect(failed).toMatchObject({
+    phase: "failed", runId: null, result: null, error: { code: "stream_incomplete" },
+  });
+});
+
 it.each(["different run ID on done", "duplicate result"] as const)(
   "discards buffered output and fails on %s",
   (violation) => {

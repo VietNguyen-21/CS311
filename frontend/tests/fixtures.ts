@@ -198,7 +198,7 @@ export function sseForResult(result: BriefResult, extraWarnings: FixtureFrame[] 
     ...progress,
     ["result", result],
     ["done", { status: "completed", duration_ms: 250 }],
-  ]);
+  ], result.run_id);
 }
 
 export const byokError: ErrorEnvelope = {
@@ -216,9 +216,9 @@ type FixtureFrame = {
   ];
 }[BriefStreamFrame["event"]];
 
-export function encodeFrames(frames: FixtureFrame[]): string {
+export function encodeFrames(frames: FixtureFrame[], id = runId): string {
   return ": ping\n\n" + frames.map(([event, data], seq) =>
-    `id: ${seq}\nevent: ${event}\ndata: ${JSON.stringify({ ...data, run_id: runId, seq, ts: timestamp })}\n\n`,
+    `id: ${seq}\nevent: ${event}\ndata: ${JSON.stringify({ ...data, run_id: id, seq, ts: timestamp })}\n\n`,
   ).join("");
 }
 

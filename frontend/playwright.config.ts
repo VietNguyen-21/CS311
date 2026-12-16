@@ -1,18 +1,28 @@
 import { defineConfig } from "@playwright/test";
 
-const baseURL = "http://127.0.0.1:4173";
+const real = process.argv.includes("--project=e2e:real") || process.argv.includes("e2e:real");
+const mockURL = "http://127.0.0.1:4173";
+const realURL = "http://127.0.0.1:4179";
+const baseURL = real ? realURL : mockURL;
 
 export default defineConfig({
   testDir: "./tests/e2e",
-  use: { baseURL, browserName: "chromium" },
+  use: { baseURL: mockURL, browserName: "chromium" },
   projects: [
-    { name: "e2e:desktop", testMatch: "workbench.spec.ts", use: { viewport: { width: 1440, height: 900 } } },
-    { name: "e2e:mobile", testMatch: "workbench.spec.ts", use: { viewport: { width: 390, height: 844 } } },
-    { name: "e2e:real", testMatch: "real.spec.ts", use: { viewport: { width: 1440, height: 900 } } },
+    { name: "e2e:desktop", testMatch: ["workbench.spec.ts", "v2.spec.ts"], use: { viewport: { width: 1440, height: 900 } } },
+    { name: "e2e:mobile", testMatch: ["workbench.spec.ts", "v2.spec.ts"], use: { viewport: { width: 390, height: 844 } } },
+    { name: "e2e:real", testMatch: "real.spec.ts", fullyParallel: true, use: { baseURL: realURL } },
   ],
-  webServer: {
-    command: "npm run build && npm run preview -- --host 127.0.0.1 --port 4173 --strictPort",
-    url: baseURL,
-    reuseExistingServer: false,
-  },
+  webServer: [
+    ...(real ? [{
+      command: "uv run --offline --no-sync --no-env-file --project .. python tests/e2e/serve_real.py",
+      url: "http://127.0.0.1:8000/api/health",
+      reuseExistingServer: false,
+    }] : []),
+    {
+      command: `npm run build && npm run preview -- --host 127.0.0.1 --port ${new URL(baseURL).port} --strictPort`,
+      url: baseURL,
+      reuseExistingServer: false,
+    },
+  ],
 });

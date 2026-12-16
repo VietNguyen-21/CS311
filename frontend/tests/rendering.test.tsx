@@ -27,15 +27,15 @@ it("renders markup in titles, summaries and keywords as text and marks literal U
   const summary = `GPT-4.1 | MÔ HÌNH NGÔN NGỮ | ${image} | ${script} | gpt-4X1`;
   const item = {
     ...makeResult().items[0],
-    title, summary,
+    title, summary, translation: summary,
     matched_keywords: [script, image, "c++", "gpt-4.1", "(.*)", "mô hình ngôn ngữ"],
   };
   const { container } = render(
     <DigestItemCard item={item} originType="paste" verifiedRun activeCitation={null} onSelectCitation={noop} />,
   );
-  expect(screen.getByRole("heading", { level: 3 }).textContent).toBe(title);
+  expect(screen.getByRole("heading", { level: 2 }).textContent).toBe(title);
   expect(screen.getByText((_text, element) =>
-    element?.tagName === "SPAN" && element.textContent === summary,
+    element?.classList.contains("claim-text") === true && element.textContent === summary,
   )).toBeTruthy();
   expect(container.querySelectorAll("script, img")).toHaveLength(0);
   expect([...container.querySelectorAll("mark")].map((mark) => mark.textContent)).toEqual([
@@ -68,12 +68,14 @@ it.each([
   }
 });
 
-it("disables all four export buttons for unverified results", () => {
+it("disables every v2 export button for unverified results", () => {
   render(<ExportToolbar result={{ ...makeResult(), verified: false, export_markdown: "" }} />);
   const buttons = screen.getAllByRole<HTMLButtonElement>("button");
-  expect(buttons).toHaveLength(4);
+  expect(buttons.map((button) => button.dataset.testid)).toEqual([
+    "export-copy-md", "export-download-md", "export-download-json",
+  ]);
   expect(buttons.every((button) => button.disabled)).toBe(true);
-  expect(screen.getByText("verified: false")).toBeTruthy();
+  expect(screen.getByTestId("export-copy-md").title).toMatch(/chưa qua kiểm chứng/);
 });
 
 it("passes the server Markdown verbatim to the clipboard API", async () => {
@@ -85,7 +87,7 @@ it("passes the server Markdown verbatim to the clipboard API", async () => {
   vi.stubGlobal("navigator", clipboard);
   render(<ExportToolbar result={result} />);
   fireEvent.click(screen.getByRole("button", { name: "Sao chép Markdown" }));
-  await screen.findByText("Đã sao chép Markdown vào bộ nhớ tạm.");
+  await screen.findByText("Đã sao chép");
   expect(writeText).toHaveBeenCalledExactlyOnceWith(result.export_markdown);
 });
 
@@ -137,10 +139,9 @@ it("deduplicates, consolidates, and localizes real Local API warnings without wa
     },
   };
 
-  const { container } = render(<PipelineStepper state={state} />);
-  const warningSection = container.querySelector('[aria-label="Cảnh báo trong quá trình chạy"]');
-  expect(warningSection).not.toBeNull();
-  const rows = within(warningSection as HTMLElement).getAllByRole("listitem");
+  render(<PipelineStepper state={state} />);
+  const warningSection = screen.getByTestId("stepper-warnings");
+  const rows = within(warningSection).getAllByRole("status");
   expect(rows).toHaveLength(7);
   expect(warningSection?.textContent).toContain("Cảnh báo (7)");
   expect(warningSection?.textContent).not.toContain("warningwarning");
@@ -184,7 +185,7 @@ it("implements roving tabIndex, focus movement, and wraparound across composer, 
   }
 
   render(<ComposerHarness />);
-  const composerList = screen.getByRole("tablist", { name: "Chọn nguồn dữ liệu đầu vào" });
+  const composerList = screen.getByTestId("dev-input-type-tabs");
   const composerTabs = within(composerList).getAllByRole("tab");
   expect(composerTabs.map((el) => el.tabIndex)).toEqual([0, -1, -1]);
 
@@ -214,9 +215,7 @@ it("implements roving tabIndex, focus movement, and wraparound across composer, 
   const multiResult = makeManySourcesResult(3);
   render(<SplitWorkbench result={multiResult} />);
 
-  const mobileList = screen.getByRole("tablist", {
-    name: "Chuyển đổi giữa bản tin và nguồn đối chiếu",
-  });
+  const mobileList = screen.getByTestId("mobile-split-tabs");
   const mobileTabs = within(mobileList).getAllByRole("tab");
   expect(mobileTabs.map((el) => el.tabIndex)).toEqual([0, -1]);
   mobileTabs[0].focus();
@@ -228,7 +227,7 @@ it("implements roving tabIndex, focus movement, and wraparound across composer, 
   expect(mobileTabs[0].getAttribute("aria-selected")).toBe("true");
   expect(document.activeElement).toBe(mobileTabs[0]);
 
-  const sourceList = screen.getByRole("tablist", { name: "Chọn bài viết nguồn" });
+  const sourceList = within(screen.getByTestId("source-pane")).getByRole("tablist");
   const sourceTabs = within(sourceList).getAllByRole("tab");
   expect(sourceTabs.map((el) => el.tabIndex)).toEqual([0, -1, -1]);
   sourceTabs[0].focus();

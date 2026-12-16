@@ -20,18 +20,29 @@ function mockApi(devMode = false, stream = () => new Response(successfulSse())) 
   return { runs, fetchMock };
 }
 
-function fillInterests() {
-  fireEvent.change(screen.getByLabelText(/Chủ đề quan tâm/), { target: { value: "RAG" } });
+function click(id: string) {
+  fireEvent.click(screen.getByTestId(id));
 }
 
-async function submit() {
-  fireEvent.click(screen.getByRole("button", { name: "Tạo bản tin" }));
+async function submit(id = "synthesize-btn") {
+  click(id);
   await screen.findByTestId("claim-cl_supported");
 }
 
-function fillPaste() {
-  fireEvent.change(screen.getByLabelText("Nội dung văn bản nguồn"), { target: { value: pasteText } });
-  fillInterests();
+async function openDev() {
+  fireEvent.click(await screen.findByTestId("dev-studio-btn"));
+}
+
+function openByok() {
+  click("rail-engine-btn");
+  click("engine-option-byok");
+}
+
+function expectNoExports() {
+  for (const action of ["copy-md", "download-md", "download-json"]) {
+    expect(screen.queryByTestId(`export-${action}`)).toBeNull();
+  }
+  expect(screen.queryByTestId("split-workbench")).toBeNull();
 }
 
 beforeEach(() => {
@@ -50,11 +61,10 @@ it("sends the in-memory BYOK values only until Xóa khóa is used", async () => 
   const baseUrl = "https://example.com/v1";
   const model = "fixture-model";
   render(<App />);
-  fillPaste();
-  fireEvent.click(screen.getByTestId("byok-open-btn"));
-  fireEvent.change(screen.getByLabelText("API Key", { exact: true }), { target: { value: key } });
-  fireEvent.change(screen.getByLabelText(/^Base URL/), { target: { value: baseUrl } });
-  fireEvent.change(screen.getByLabelText(/^Model/), { target: { value: model } });
+  openByok();
+  fireEvent.change(screen.getByTestId("byok-api-key-input"), { target: { value: key } });
+  fireEvent.change(screen.getByTestId("byok-base-url-input"), { target: { value: baseUrl } });
+  fireEvent.change(screen.getByTestId("byok-model-input"), { target: { value: model } });
   fireEvent.click(screen.getByTestId("byok-save-btn"));
 
   await submit();
@@ -69,12 +79,14 @@ it("sends the in-memory BYOK values only until Xóa khóa is used", async () => 
   expect(document.cookie).toBe("");
   expect(location.href).not.toContain(key);
 
-  fireEvent.click(screen.getByTestId("byok-open-btn"));
-  fireEvent.click(screen.getByRole("button", { name: "Xóa khóa" }));
-  for (const name of ["API Key", /^Base URL/, /^Model/]) {
-    expect((screen.getByLabelText(name) as HTMLInputElement).value).toBe("");
+  openByok();
+  click("byok-clear-btn");
+  expect(screen.queryByTestId("byok-api-key-input")).toBeNull();
+  click("engine-option-byok");
+  for (const id of ["api-key", "base-url", "model"]) {
+    expect(screen.getByTestId<HTMLInputElement>(`byok-${id}-input`).value).toBe("");
   }
-  fireEvent.keyDown(window, { key: "Escape" });
+  fireEvent.keyDown(screen.getByTestId("byok-modal"), { key: "Escape" });
   await waitFor(() => expect(screen.queryByTestId("byok-modal")).toBeNull());
   await submit();
   expect(runs).toHaveBeenCalledTimes(2);
@@ -87,32 +99,35 @@ it("keeps the BYOK key out of the HTML attribute throughout the drawer lifecycle
   mockApi();
   const marker = "fixture-key-for-test-only";
   render(<App />);
-  const open = () => fireEvent.click(screen.getByTestId("byok-open-btn"));
-  const input = () => screen.getByLabelText("API Key", { exact: true }) as HTMLInputElement;
+  const open = () => openByok();
+  const input = () => screen.getByTestId("byok-api-key-input") as HTMLInputElement;
   open();
   const originalInput = input();
   fireEvent.change(originalInput, { target: { value: marker } });
   expect(originalInput.hasAttribute("value")).toBe(false);
   fireEvent.click(screen.getByTestId("byok-save-btn"));
-  expect(originalInput.value === "").toBe(true);
+  expect(originalInput.value).toBe("");
   open();
   expect(input().value === marker).toBe(true);
   expect(input().hasAttribute("value")).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Hiện API Key" }));
+  fireEvent.click(screen.getByTestId("byok-toggle-visibility"));
   expect(input().value === marker).toBe(true);
   expect(input().hasAttribute("value")).toBe(false);
-  fireEvent.click(screen.getByTestId("byok-clear-btn"));
-  expect(input().value === "").toBe(true);
+  const populated = input();
+  click("byok-clear-btn");
+  expect(populated.value).toBe("");
+  click("engine-option-byok");
+  expect(input().value).toBe("");
   expect(input().hasAttribute("value")).toBe(false);
 });
 
 it.each([false, true])("reports premature SSE EOF (result present: %s)", async (withResult) => {
   mockApi(false, () => new Response(runningSse() + (withResult ? encodeFrames([["result", makeResult()]]) : "")));
   render(<App />);
-  fillPaste();
-  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  click("synthesize-btn");
   expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
+  if (!screen.queryByTestId("step-verifier")) click("stepper-toggle-btn");
   expect(screen.getByTestId("step-verifier").dataset.status).toBe("failed");
 });
 
@@ -123,10 +138,10 @@ it.each(["failed", "cancelled"] as const)("preserves %s done despite trailing re
     ["done", { status: "completed", duration_ms: 40 }],
   ])));
   render(<App />);
-  fillPaste();
-  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  click("synthesize-btn");
   await screen.findByTestId(status === "failed" ? "error-banner" : "cancelled-banner");
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
+  if (!screen.queryByTestId("step-verifier")) click("stepper-toggle-btn");
   expect(screen.getByTestId("step-verifier").dataset.status).not.toBe("running");
 });
 
@@ -136,8 +151,7 @@ it("rejects completed done when the only result follows it", async () => {
     ["result", makeResult()],
   ])));
   render(<App />);
-  fillPaste();
-  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  click("synthesize-btn");
   expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
 });
@@ -154,16 +168,18 @@ it("keeps export and annotations unavailable until a successful done arrives", a
       };
     },
   });
-  mockApi(true, () => new Response(body));
+  const { fetchMock } = mockApi(true, () => new Response(body));
   render(<App />);
-  fillPaste();
-  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  click("synthesize-btn");
   await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
-  expect(screen.queryByTestId("dev-annotations-panel")).toBeNull();
+  await openDev();
+  click("dev-tab-annotations");
+  expect(screen.queryByTestId("dev-ann-claim-select")).toBeNull();
+  expect(fetchMock.mock.calls.some(([url]) => url.startsWith("/api/dev/"))).toBe(false);
   complete();
   await screen.findByTestId("export-copy-md");
-  await screen.findByTestId("dev-annotations-panel");
+  await screen.findByTestId("dev-ann-claim-select");
 });
 
 it("ends active steps when the stream transport fails", async () => {
@@ -176,11 +192,11 @@ it("ends active steps when the stream transport fails", async () => {
   });
   mockApi(false, () => new Response(body));
   render(<App />);
-  fillPaste();
-  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  click("synthesize-btn");
   await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
   disconnect();
   await screen.findByTestId("error-banner");
+  if (!screen.queryByTestId("step-verifier")) click("stepper-toggle-btn");
   expect(screen.getByTestId("step-verifier").dataset.status).toBe("failed");
 });
 
@@ -194,10 +210,11 @@ describe("upload", () => {
     vi.stubGlobal("File", NodeFile);
   });
 
-  function selectFiles(files: File[]) {
-    fireEvent.click(screen.getByTestId("tab-upload"));
+  async function selectFiles(files: File[]) {
+    await openDev();
+    click("dev-tab-inputs");
+    click("dev-tab-upload");
     fireEvent.change(screen.getByTestId("upload-file-input"), { target: { files } });
-    fillInterests();
   }
 
   async function readMultipart(request: RequestInit) {
@@ -208,12 +225,12 @@ describe("upload", () => {
   }
 
   it("uses the request's file_field names and supplies MIME for a typeless Markdown file", async () => {
-    const { runs } = mockApi();
+    const { runs } = mockApi(true);
     render(<App />);
     const md = new File([pasteText], "brief.md");
     expect(md.type).toBe("");
-    selectFiles([new File([pasteText], "brief.txt", { type: "text/plain" }), md]);
-    await submit();
+    await selectFiles([new File([pasteText], "brief.txt", { type: "text/plain" }), md]);
+    await submit("dev-submit-inputs-btn");
 
     const [request] = runs.mock.calls[0];
     const form = await readMultipart(request);
@@ -239,38 +256,38 @@ describe("upload", () => {
     { name: "larger than 1 MB", files: [new File([new Uint8Array(1_000_001)], "large.md")],
       message: /vượt quá giới hạn 1 MB mỗi tệp/ },
   ])("rejects a file with $name before fetch", async ({ files, message }) => {
-    const { runs } = mockApi();
+    const { runs } = mockApi(true);
     render(<App />);
-    selectFiles(files);
+    await selectFiles(files);
     expect(screen.getByText(message)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Tạo bản tin" }));
+    click("dev-submit-inputs-btn");
     expect(runs).not.toHaveBeenCalled();
     await screen.findByText(/Vui lòng chọn ít nhất/);
   });
 
   it("accepts a file of exactly 1,000,000 bytes", async () => {
-    const { runs } = mockApi();
+    const { runs } = mockApi(true);
     render(<App />);
-    selectFiles([new File([new Uint8Array(1_000_000)], "large.md")]);
-    await submit();
+    await selectFiles([new File([new Uint8Array(1_000_000)], "large.md")]);
+    await submit("dev-submit-inputs-btn");
     expect(runs).toHaveBeenCalledTimes(1);
   });
 
   it("explains when multipart overhead brings the whole request over 4 MB", async () => {
-    const { runs } = mockApi();
+    const { runs } = mockApi(true);
     render(<App />);
-    selectFiles(Array.from({ length: 4 }, (_, i) => new File([new Uint8Array(1_000_000)], `tệp-${i}.txt`)));
-    fireEvent.click(screen.getByTestId("run-brief-btn"));
-    expect((await screen.findByTestId("error-banner")).textContent).toContain("4 MB toàn yêu cầu");
+    await selectFiles(Array.from({ length: 4 }, (_, i) => new File([new Uint8Array(1_000_000)], `tệp-${i}.txt`)));
+    click("dev-submit-inputs-btn");
+    expect((await screen.findByTestId("dev-error-banner")).textContent).toContain("4 MB toàn yêu cầu");
     expect(runs).not.toHaveBeenCalled();
   });
 
   it("rejects the eleventh file and uploads only the ten accepted files", async () => {
-    const { runs } = mockApi();
+    const { runs } = mockApi(true);
     render(<App />);
-    selectFiles(Array.from({ length: 11 }, (_, index) => new File([pasteText], `brief-${index}.txt`)));
+    await selectFiles(Array.from({ length: 11 }, (_, index) => new File([pasteText], `brief-${index}.txt`)));
     expect(screen.getByText("Chỉ được tải tối đa 10 tệp trong một lần chạy.")).toBeTruthy();
-    await submit();
+    await submit("dev-submit-inputs-btn");
     const [request] = runs.mock.calls[0];
     const form = await readMultipart(request);
     const files = [...form.values()].filter((entry): entry is File => typeof entry !== "string");
@@ -282,17 +299,19 @@ describe("upload", () => {
 it.each([false, true])("gates both dev panels when dev_mode is %s", async (devMode) => {
   const { fetchMock } = mockApi(devMode);
   render(<App />);
-  fillPaste();
   await submit();
   if (devMode) {
-    expect(screen.getByTestId("dev-options-panel")).toBeTruthy();
+    await openDev();
+    expect(screen.getByTestId("dev-overrides-panel")).toBeTruthy();
+    click("dev-tab-annotations");
     expect(screen.getByTestId("dev-annotations-panel")).toBeTruthy();
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith(
       expect.stringMatching(/^\/api\/dev\/annotations\?run_id=/), expect.anything(),
     ));
     return;
   }
-  expect(screen.queryByTestId("dev-options-panel")).toBeNull();
+  expect(screen.queryByTestId("dev-studio-btn")).toBeNull();
+  expect(screen.queryByTestId("dev-overrides-panel")).toBeNull();
   expect(screen.queryByTestId("dev-annotations-panel")).toBeNull();
   expect(fetchMock.mock.calls.some(([url]) => url.startsWith("/api/dev/"))).toBe(false);
 });
@@ -303,14 +322,28 @@ it.each([
 ])("submits DTO endpoints max_rounds=$maxRounds and candidate_k=$candidateK", async ({ maxRounds, candidateK }) => {
   const { runs } = mockApi(true);
   render(<App />);
-  fillPaste();
-  fireEvent.click(await screen.findByRole("button", { name: /Tùy chọn nhà phát triển/ }));
-  const rounds = screen.getByLabelText(/max_rounds/) as HTMLInputElement;
-  const candidates = screen.getByLabelText(/candidate_k/) as HTMLInputElement;
+  await openDev();
+  const rounds = screen.getByTestId("dev-max-rounds-input") as HTMLInputElement;
+  const candidates = screen.getByTestId("dev-candidate-k-input") as HTMLInputElement;
   expect([rounds.min, rounds.max, candidates.min, candidates.max]).toEqual(["1", "2", "1", "200"]);
   fireEvent.change(rounds, { target: { value: maxRounds } });
   fireEvent.change(candidates, { target: { value: candidateK } });
-  await submit();
+  await submit("dev-quick-run-btn");
   const request = JSON.parse(String(runs.mock.calls[0][0].body)) as BriefRequest;
   expect(request.options).toMatchObject({ max_rounds: maxRounds, candidate_k: candidateK });
+});
+
+it.each([
+  ["all IDs absent", (body: string) => body.replaceAll(/"run_id":"[^"]+",/g, "")],
+  ["null result ID", (body: string) => body.replace(/(event: result\ndata: \{"run_id":)"[^"]+"/, "$1null")],
+  ["null result payload", (body: string) => body.replace(/(event: result\ndata: )[^\n]+/, "$1null")],
+  ["conflicting result status", (body: string) => body.replace(/(event: result\ndata: .*?"status":)"completed"/, '$1"failed"')],
+] as const)("rejects an SSE replay with %s (FE-21)", async (_name, corrupt) => {
+  const bad = corrupt(successfulSse());
+  expect(bad).not.toBe(successfulSse());
+  mockApi(false, () => new Response(bad));
+  render(<App />);
+  click("synthesize-btn");
+  expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
+  expectNoExports();
 });
