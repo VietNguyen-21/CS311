@@ -68,7 +68,7 @@ export function ByokModal({
   returnFocusRef,
   fallbackFocusRef,
 }: ByokModalProps) {
-  const [apiKey, setApiKey] = useState(value.apiKey);
+  const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState(value.baseUrl ?? "");
   const [model, setModel] = useState(value.model ?? "");
   const [showKey, setShowKey] = useState(false);
@@ -80,13 +80,14 @@ export function ByokModal({
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
+    const keyInput = keyInputRef.current;
     if (open) {
       setApiKey(value.apiKey);
+      if (keyInput) keyInput.value = value.apiKey;
       setBaseUrl(value.baseUrl ?? "");
       setModel(value.model ?? "");
       setShowKey(false);
       setError(null);
-      setClearedNotice(false);
       const dialog = dialogRef.current;
       if (dialog) {
         if (typeof dialog.showModal === "function") {
@@ -97,8 +98,10 @@ export function ByokModal({
           dialog.setAttribute("open", "");
         }
       }
-      keyInputRef.current?.focus();
+      keyInput?.focus();
     } else if (wasOpenRef.current) {
+      setApiKey("");
+      setClearedNotice(false);
       const opener = returnFocusRef.current;
       const target =
         opener && opener.isConnected ? opener : (fallbackFocusRef?.current ?? null);
@@ -106,6 +109,7 @@ export function ByokModal({
     }
     wasOpenRef.current = open;
     return () => {
+      if (keyInput) keyInput.value = "";
       const dialog = dialogRef.current;
       if (dialog && dialog.open && typeof dialog.close === "function") {
         dialog.close();
@@ -152,6 +156,7 @@ export function ByokModal({
 
   const handleClear = () => {
     setApiKey("");
+    if (keyInputRef.current) keyInputRef.current.value = "";
     setBaseUrl("");
     setModel("");
     setError(null);
@@ -256,7 +261,6 @@ export function ByokModal({
                   id="byok-api-key"
                   name="byok-api-key"
                   type={showKey ? "text" : "password"}
-                  value={apiKey}
                   onChange={(event) => {
                     setApiKey(event.target.value);
                     setClearedNotice(false);
