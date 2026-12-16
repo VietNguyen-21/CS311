@@ -6,7 +6,7 @@ import time
 import uuid
 from asyncio import CancelledError
 from collections.abc import Iterator, Sequence
-from contextlib import suppress
+from contextlib import closing
 from datetime import timedelta
 from importlib.metadata import version
 from typing import Any, TypedDict
@@ -29,7 +29,7 @@ from veribrief.core.models import (
     stable_id,
     utcnow,
 )
-from veribrief.core.text import sentences, suspicious, tokens
+from veribrief.core.text import is_safe_article_url, sentences, suspicious, tokens
 from veribrief.rag.decisions import DecisionEngine, validate_evidence
 from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.rag.retrieval import (
@@ -159,10 +159,10 @@ class Pipeline:
         self.by_id: dict[str, Article] = {}
         self.groups: dict[str, list[str]] = {}
         self.candidates: list[dict] = []
+        self.keywords_by_id: dict[str, list[str]] = {}
         self.index: CorpusIndex | None = None
         self.rounds = 0
         self._emitted_warnings: set[str] = set()
-        self._stream_error: BaseException | None = None
         self._error_code: str | None = None
         self.started = time.perf_counter()
         if options.dataset == "demo":
@@ -213,6 +213,13 @@ class Pipeline:
             if secret:
                 redacted = redacted.replace(secret, "[REDACTED]")
         return redacted
+
+    def _safe_error(self, exc: BaseException) -> tuple[str, str]:
+        if isinstance(exc, (CancelledError, _NodeCancelled)):
+            return "cancelled", "Run cancelled"
+        if isinstance(exc, ProviderError):
+            return "provider_error", self._redact(str(exc))
+        return "pipeline_error", "Unexpected pipeline error; inspect local test diagnostics"
 
     def _node(self, name: str, fn):
         def wrapped(state: State):
@@ -285,9 +292,7 @@ class Pipeline:
             pass
         if self.run.status == "cancelled":
             raise CancelledError
-        if self._stream_error is not None and not isinstance(self._stream_error, CancelledError):
-            raise self._stream_error
-        return self.run if include_diagnostics else public_run(self.run)
+        return self.run if include_diagnostics and self.run.status == "completed" else public_run(self.run)
 
     def _build_graph(self) -> StateGraph:
         graph = StateGraph(State)
@@ -321,12 +326,44 @@ class Pipeline:
         if self.owns_session:
             self.session.close()
 
+    def _graph_events(self, graph: StateGraph) -> Iterator[dict[str, Any]]:
+        # shortcut: Phase 3 services adds timestamps and an integer input count for SSE.
+        yield {
+            "event": "run_started",
+            "type": "run_started",
+            "run_mode": "byok" if self.credentials.has_llm else "local",
+            "backend": self.run.backend,
+            "verification_backend": self.run.verification_backend,
+            "input_articles": len(self._input_articles) if self._input_articles is not None else None,
+            "nodes": list(NODE_NAMES),
+        }
+        for warning in self._collect_new_warnings():
+            yield {"event": "warning", "type": "warning", "code": "warning", "message": warning, "stage": None}
+        with closing(graph.compile().stream(
+            {"run_id": self.run.run_id, "needs_revision": False},
+            {"recursion_limit": 25},
+            stream_mode="custom",
+        )) as graph_events:
+            yield from graph_events
+
+    def _terminal_events(self) -> Iterator[dict[str, Any]]:
+        if self.run.status == "completed":
+            yield {
+                "event": "result", "type": "result", "status": "completed", "result": self._result_run(),
+            }
+        else:
+            assert self._error_code is not None and self.run.error is not None
+            yield {"event": "error", "type": "error", **self._error_fields(self.run.error, self._error_code)}
+        yield {
+            "event": "done",
+            "type": "done",
+            "status": self.run.status,
+            "duration_ms": self.run.metrics["duration_ms"],
+        }
+
     def stream(self) -> Iterator[dict[str, Any]]:
-        self._stream_error = None
         seq = 0
-        graph_events: Any = None
-        started = False
-        terminal_saved = False
+        closed = False
 
         def stamp(event: dict[str, Any]) -> dict[str, Any]:
             nonlocal seq
@@ -334,152 +371,59 @@ class Pipeline:
             seq += 1
             return stamped
 
-        def save_terminal() -> None:
-            nonlocal terminal_saved
-            if not terminal_saved and self.run.status in {"completed", "failed", "cancelled"}:
-                self.store.save_run(self.run)
-                terminal_saved = True
-
-        def fallback(exc: BaseException) -> Iterator[dict[str, Any]]:
-            if isinstance(exc, CancelledError):
-                code, message, status = "cancelled", "Run cancelled", "cancelled"
-            else:
-                code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
-                message = (
-                    self._redact(str(exc))
-                    if isinstance(exc, (ProviderError, ValueError, RuntimeError))
-                    else "Unexpected pipeline error; inspect local test diagnostics"
-                )
-                status = "failed"
-            yield stamp({"event": "error", "type": "error", **self._error_fields(message, code)})
-            yield stamp(
-                {
-                    "event": "done",
-                    "type": "done",
-                    "status": status,
-                    "duration_ms": (time.perf_counter() - self.started) * 1000,
-                }
-            )
-
         try:
             graph = self._build_graph()
             self.store.save_run(self.run)
-            started = True
-            yield stamp(
-                {
-                    "event": "run_started",
-                    "type": "run_started",
-                    "run_mode": "byok" if self.credentials.has_llm else "local",
-                    "backend": self.run.backend,
-                    "verification_backend": self.run.verification_backend,
-                    "input_articles": len(self._input_articles)
-                    if self._input_articles is not None
-                    else None,
-                    "nodes": list(NODE_NAMES),
-                }
-            )
-            for warning in self._collect_new_warnings():
-                yield stamp(
-                    {
-                        "event": "warning",
-                        "type": "warning",
-                        "code": "warning",
-                        "message": warning,
-                        "stage": None,
-                    }
-                )
-            graph_events = graph.compile().stream(
-                {"run_id": self.run.run_id, "needs_revision": False},
-                {"recursion_limit": 25},
-                stream_mode="custom",
-            )
-            for chunk in graph_events:
-                yield stamp(chunk)
-        except GeneratorExit:
-            # Consumer closed the stream: stop the graph at the next node boundary.
-            if graph_events is not None:
-                with suppress(Exception):
-                    graph_events.close()
-            if started and not terminal_saved:
-                self._finish_interrupted("cancelled")
-                save_terminal()
+            try:
+                with closing(self._graph_events(graph)) as events:
+                    for event in events:
+                        yield stamp(event)
+            except GeneratorExit:
+                closed = True
+                self._finish_interrupted(CancelledError())
+                raise
+            except (Exception, CancelledError) as exc:
+                self._finish_interrupted(exc)
+            finally:
+                if self.run.status != "running":
+                    self.store.save_run(self.run)
+        except (Exception, CancelledError) as exc:
+            self._finish_interrupted(exc)
+        finally:
             self._close_session()
-            raise
-        except (CancelledError, _NodeCancelled) as exc:
-            if not started:
-                self._stream_error = exc
-                self._close_session()
-                yield from fallback(exc)
-                return
-            self._finish_interrupted("cancelled")
-        except Exception as exc:
-            if not started:
-                self._stream_error = exc
-                self._close_session()
-                yield from fallback(exc)
-                return
-            self._error_code = "provider_error" if isinstance(exc, ProviderError) else "pipeline_error"
-            self._finish_interrupted("failed", exc)
-        except BaseException:
-            self._close_session()
-            raise
-        save_terminal()
-        self._close_session()
-        if self.run.status == "completed":
-            payload = self._result_run()
-            yield stamp(
-                {
-                    "event": "result",
-                    "type": "result",
-                    "status": "completed",
-                    "run": payload,
-                    "result": payload,
-                }
-            )
-        elif self.run.status in {"failed", "cancelled"}:
-            if self.run.status == "cancelled":
-                code, message = "cancelled", "Run cancelled"
-            else:
-                code = self._error_code or "pipeline_error"
-                message = self.run.error or "Unexpected pipeline error; inspect local test diagnostics"
-            yield stamp({"event": "error", "type": "error", **self._error_fields(self._redact(message), code)})
-        yield stamp(
-            {
-                "event": "done",
-                "type": "done",
-                "status": self.run.status,
-                "duration_ms": float(
-                    self.run.metrics.get("duration_ms")
-                    or (time.perf_counter() - self.started) * 1000
-                ),
-            }
-        )
+        if not closed:
+            for event in self._terminal_events():
+                yield stamp(event)
 
-    def _finish_interrupted(self, status: str, exc: Exception | None = None) -> None:
-        self.run.status = status
-        if exc is not None:
-            message = (
-                str(exc)
-                if isinstance(exc, (ProviderError, ValueError, RuntimeError))
-                else "Unexpected pipeline error; inspect local test diagnostics"
-            )
-            self.run.error = self._redact(message)
+    def _contradicted_count(self) -> int:
+        return sum(len(item.contradicted_claims) for item in self.run.items)
+
+    def _finish_interrupted(self, exc: BaseException) -> None:
+        self._error_code, self.run.error = self._safe_error(exc)
+        self.run.status = "cancelled" if self._error_code == "cancelled" else "failed"
         self.run.usage = list(self.session.usage)
         self.run.metrics.update(
             {
                 "duration_ms": (time.perf_counter() - self.started) * 1000,
                 "api_calls": self.session.calls,
-                "contradicted_claims": sum(len(item.contradicted_claims) for item in self.run.items),
+                "contradicted_claims": self._contradicted_count(),
             }
         )
+
+    def _safe_articles(self, articles: Sequence[Article]) -> list[Article]:
+        safe = [article for article in articles if is_safe_article_url(article.url)]
+        if len(safe) != len(articles):
+            self.run.warnings.append(f"Skipped {len(articles) - len(safe)} articles with unsafe source URLs.")
+        return safe
 
     def load(self, state):
         now = self.options.as_of or utcnow()
         cutoff = now - timedelta(days=self.options.days)
         if self._input_articles is not None:
-            _require_unique_article_ids(self._input_articles)
-            self.store.upsert_articles(self._input_articles)
-        raw = self.store.articles(self.options.dataset)
+            safe_inputs = self._safe_articles(self._input_articles)
+            _require_unique_article_ids(safe_inputs)
+            self.store.upsert_articles(safe_inputs)
+        raw = self._safe_articles(self.store.articles(self.options.dataset))
         _require_unique_article_ids(raw)
         corpus = [a for a in raw if a.published_at <= now]
         self.by_id = {a.id: a for a in corpus}
@@ -515,7 +459,10 @@ class Pipeline:
 
     def retrieve(self, state):
         self.index = CorpusIndex(self.current, self.options.embedding, self.credentials.embedding_model)
-        self.candidates = self.index.search(expanded_query(self.run.profile), self.options.candidate_k)
+        self.keywords_by_id = {article.id: matched_keywords(article, self.run.profile) for article in self.current}
+        ranked = self.index.search(expanded_query(self.run.profile), len(self.current))
+        ranked.sort(key=lambda row: not self.keywords_by_id[row["article_id"]])
+        self.candidates = ranked[: self.options.candidate_k]
         self.run.metrics.update(
             {
                 "candidates": len(self.candidates),
@@ -584,7 +531,8 @@ class Pipeline:
             score: float,
             reason: str,
         ) -> None:
-            group = group_by_member.get(article.id, [article.id])
+            members = group_by_member.get(article.id, [])
+            group = [article.id, *(member for member in members if member != article.id)]
             self.run.items.append(
                 DigestItem(
                     id=stable_id(self.run.run_id + article.id, "item_"),
@@ -606,7 +554,7 @@ class Pipeline:
             if len(self.run.items) >= self.options.top_k:
                 break
             article = self.by_id[row["article_id"]]
-            keywords = matched_keywords(article, self.run.profile)
+            keywords = self.keywords_by_id[article.id]
             if not keywords:
                 continue
             append_item(
@@ -622,7 +570,7 @@ class Pipeline:
             fill_pool = [
                 article
                 for article in self.current
-                if article.id not in used and not matched_keywords(article, self.run.profile)
+                if article.id not in used and not self.keywords_by_id[article.id]
             ]
             fill_pool.sort(key=lambda article: article.id)
             fill_pool.sort(key=lambda article: article.published_at, reverse=True)
@@ -845,7 +793,7 @@ class Pipeline:
                 "published_claim_count": published_count,
                 "supported_claim_count": sum(c.verdict == "supported" for c in final),
                 "supported_claims": published_count,
-                "contradicted_claims": sum(len(i.contradicted_claims) for i in self.run.items),
+                "contradicted_claims": self._contradicted_count(),
                 "rejected_claim_count": initial_bad + dropped,
                 "correction_rounds": self.rounds,
                 "unsupported_rate_before": initial_bad / len(initial)

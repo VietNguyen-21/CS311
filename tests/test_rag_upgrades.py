@@ -11,6 +11,7 @@ from veribrief.core.text import normalize
 from veribrief.rag import pipeline as pipeline_module
 from veribrief.rag.decisions import validate_evidence
 from veribrief.rag.pipeline import Pipeline
+from veribrief.rag.providers import ProviderError
 from veribrief.rag.retrieval import expanded_interests
 from veribrief.storage import MemoryRepository, SQLiteRepository
 from veribrief.storage._common import public_snapshot
@@ -119,6 +120,7 @@ def test_stream_event_sequence_result_sanitized_and_save_counts(correction_run, 
     assert '"initial_claims"' not in payload
     assert '"decisions"' not in payload
     assert f"{LEAD} {WRONG_NUMBER}" not in payload
+    assert "run" not in events[-2]
     result = events[-2]["result"]
     (item,) = result["items"]
     assert item["summary"] == LEAD
@@ -311,7 +313,7 @@ def test_stream_error_redacts_base_url_and_keys(monkeypatch, repository):
     saves = counting_saves(pipeline, monkeypatch)
 
     def boom(_state):
-        raise RuntimeError(
+        raise ProviderError(
             f"failed at {cfg.llm_base_url} with "
             f"{cfg.llm_api_key.get_secret_value()} {cfg.jev_api_key.get_secret_value()}"
         )

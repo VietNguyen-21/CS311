@@ -59,7 +59,7 @@ def corpus() -> list[Article]:
         make_article("orion-copy", "Orion solar microgrid report", f"{LEAD} {FOLLOW_UP}"),
         make_article(
             "solar-sales",
-            "Solar retail prices",
+            "Solar microgrid retail prices",
             "Several retailers lowered the price of rooftop solar panels.",
         ),
         make_article(

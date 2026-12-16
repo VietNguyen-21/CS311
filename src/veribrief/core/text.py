@@ -48,6 +48,27 @@ def canonical_url(url: str) -> str:
     return urlunsplit((p.scheme.lower(), p.netloc.lower(), p.path or "/", urlencode(query), ""))
 
 
+_SYNTHETIC_ARTICLE_URL = re.compile(r"veribrief://(?:paste|upload)/[A-Za-z0-9_]+")
+_HTTP_ARTICLE_URL = re.compile(
+    r"https?://[^\x00-\x20\x7f\\@/?#]+(?:[/?#][^\x00-\x20\x7f\\]*)?", re.ASCII | re.IGNORECASE
+)
+
+
+def is_safe_article_url(url: object) -> bool:
+    """Validate a typed source URL used in the pipeline or a stored run."""
+    if not isinstance(url, str):
+        return False
+    if _SYNTHETIC_ARTICLE_URL.fullmatch(url):
+        return True
+    if not _HTTP_ARTICLE_URL.fullmatch(url):
+        return False
+    try:
+        canonical_url(url)
+    except ValueError:
+        return False
+    return True
+
+
 def safe_link(url: str) -> str:
     try:
         return html.escape(canonical_url(url), quote=True)

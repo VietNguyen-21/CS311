@@ -6,15 +6,11 @@ from hashlib import sha256
 from uuid import uuid4
 
 from veribrief.core.models import Article, DigestRun, Feedback, public_run, stable_id
-from veribrief.core.text import canonical_url, normalize
+from veribrief.core.text import canonical_url, is_safe_article_url, normalize
 
 Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
-_SNAPSHOT_SYNTHETIC_URL = re.compile(r"veribrief://(?:paste|upload)/[A-Za-z0-9_]+")
-_SNAPSHOT_HTTP_URL = re.compile(
-    r"https?://[^\x00-\x20\x7f\\@/?#]+(?:[/?#][^\x00-\x20\x7f\\]*)?", re.ASCII | re.IGNORECASE
-)
 _SOURCE_ID_CONFLICT = "Source IDs must be unique"
 
 
@@ -83,20 +79,6 @@ def _is_bare_hostname(host: str) -> bool:
     return len(name) <= 253 and all(_HOST_LABEL.fullmatch(label) for label in name.split("."))
 
 
-def _is_snapshot_url(url: object) -> bool:
-    if not isinstance(url, str):
-        return False
-    if _SNAPSHOT_SYNTHETIC_URL.fullmatch(url):
-        return True
-    if not _SNAPSHOT_HTTP_URL.fullmatch(url):
-        return False
-    try:
-        canonical_url(url)
-    except ValueError:
-        return False
-    return True
-
-
 def _check_snapshot_urls(run: DigestRun) -> None:
     error = "Run snapshots require a bare provider hostname and URLs without userinfo"
     host = run.llm_provider_host
@@ -109,7 +91,7 @@ def _check_snapshot_urls(run: DigestRun) -> None:
             *(evidence.url for claim in item.contradicted_claims for evidence in claim.evidence),
             *(source.get("url") for source in item.background),
         )
-        if not all(_is_snapshot_url(url) for url in urls):
+        if not all(is_safe_article_url(url) for url in urls):
             raise ValueError(error)
 
 

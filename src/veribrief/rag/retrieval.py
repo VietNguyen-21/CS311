@@ -14,7 +14,7 @@ from functools import lru_cache
 import numpy as np
 
 from veribrief.core.models import Article, Profile
-from veribrief.core.text import sentences, suspicious, tokens
+from veribrief.core.text import normalize, sentences, suspicious, tokens
 
 
 @dataclass(frozen=True)
@@ -222,27 +222,18 @@ def expand_interest(interest: str) -> list[str]:
     for key, synonyms in INTEREST_EXPANSIONS.items():
         if set(tokens(key)) <= interest_tokens:
             candidates.extend(synonyms)
-    seen: set[str] = set()
-    result: list[str] = []
-    for candidate in candidates:
-        folded = candidate.lower()
-        if folded not in seen:
-            seen.add(folded)
-            result.append(candidate)
-    return result
+    return candidates
 
 
 def expanded_interests(profile: Profile) -> list[str]:
     """All profile interests and aliases, deduplicated in stable profile order."""
-    seen: set[str] = set()
-    result: list[str] = []
+    unique: dict[str, str] = {}
     for interest in profile.interests:
         for candidate in expand_interest(interest):
-            folded = candidate.lower()
-            if folded not in seen:
-                seen.add(folded)
-                result.append(candidate)
-    return result
+            term = " ".join(tokens(candidate))
+            if term:
+                unique.setdefault(term, candidate)
+    return list(unique.values())
 
 
 def expanded_query(profile: Profile) -> str:
@@ -254,21 +245,19 @@ def expanded_query(profile: Profile) -> str:
 
 
 def matched_keywords(article: Article, profile: Profile) -> list[str]:
-    """Interests/aliases sharing a token with the article title or content.
-
-    Plain strings only (no markup); the caller renders highlighting from them.
-    """
+    """Plain interest terms whose tokens all occur in the title or content."""
     article_tokens = set(tokens(article.title + " " + article.content))
-    return [
-        keyword
-        for keyword in expanded_interests(profile)
-        if set(tokens(keyword)) & article_tokens
-    ]
+    phrases = (tokens(keyword) for keyword in expanded_interests(profile))
+    return [" ".join(phrase) for phrase in phrases if set(phrase) <= article_tokens]
+
+
+def _excluded(text: str, topics: list[str]) -> bool:
+    folded_text = normalize(text).casefold()
+    return any(term in folded_text for topic in topics if (term := normalize(topic).casefold()))
 
 
 def allowed_for_profile(article: Article, profile: Profile, *, supplied: bool = False) -> bool:
-    text = (article.title + " " + article.content).lower()
-    if any(term.lower().strip() in text for term in profile.excluded_topics if term.strip()):
+    if _excluded(article.title + " " + article.content, profile.excluded_topics):
         return False
     filters = profile.filters
     if filters.content_kinds and article.content_kind not in filters.content_kinds:
