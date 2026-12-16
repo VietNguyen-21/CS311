@@ -1,0 +1,403 @@
+"""Shared application entry point for request validation, ingestion and briefing."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import closing
+from datetime import UTC, datetime
+from importlib.metadata import version
+from importlib.util import find_spec
+from typing import Any
+from urllib.parse import unquote, urlsplit
+from uuid import uuid4
+
+from pydantic import ValidationError
+
+from veribrief.core import net
+from veribrief.core.config import Credentials
+from veribrief.core.models import Article, DigestRun, Trace, public_run, utcnow
+from veribrief.core.text import normalize
+from veribrief.ingestion.fetcher import SafeFetcher
+from veribrief.rag.pipeline import NODE_NAMES, PROMPT_VERSION, Pipeline, resolve_backend
+from veribrief.rag.providers import ProviderError, ProviderSession
+from veribrief.rag.retrieval import allowed_for_profile
+from veribrief.storage.base import Repository
+from veribrief.storage.memory import MemoryRepository
+
+from ._ingest import WARNING_MESSAGES, UploadPart, ingest_url, prepare_local_inputs
+from ._result import brief_result
+from ._sse import SSEBridge, SSEEvent, elapsed_ms, error_events, stream_sse
+from .dto import DEV_OPTIONS, BriefRequest, BriefResult, RunMode, WebInput
+from .errors import WorkbenchError
+
+_KEY = re.compile(r"[ -~]{1,512}")
+_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
+_ENDPOINT = re.compile(r"https?://[^\x00-\x20\x7f\\?#]+", re.IGNORECASE)
+_TRANSLATION_WARNING = "translation_requires_byok"
+_STRUCTURAL_FIELDS = {
+    "article_id",
+    "article_ids",
+    "backend",
+    "content_kind",
+    "dataset",
+    "embedding",
+    "match_tier",
+    "mode",
+    "origin_type",
+    "run_id",
+    "run_mode",
+    "stage",
+    "status",
+    "verdict",
+    "verification_backend",
+}
+
+
+def _redactor(credentials: Credentials) -> Callable[[str], str]:
+    if not credentials.has_llm:
+        return lambda value: value
+    endpoint = credentials.llm_base_url
+    path = urlsplit(endpoint).path
+    key = credentials.llm_api_key.get_secret_value()
+    secrets = {endpoint}
+    if path not in {"", "/", "/v1"}:
+        secrets.update((path, unquote(path)))
+    alternatives = [re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)]
+    if len(key) < 8:
+        # Short keys can also be ordinary words or fragments of generated IDs.
+        alternatives.append(r"(?<!\w)" + re.escape(key) + r"(?!\w)")
+    else:
+        alternatives.insert(0, re.escape(key))
+    pattern = re.compile("|".join(alternatives))
+    return lambda value: pattern.sub("[REDACTED]", value)
+
+
+def _redact_values(value: Any, redact: Callable[[str], str]) -> Any:
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redact_values(item, redact) for item in value]
+    if isinstance(value, dict):
+        return {
+            key: item if key in _STRUCTURAL_FIELDS else _redact_values(item, redact)
+            for key, item in value.items()
+        }
+    return value
+
+
+class Workbench:
+    def __init__(
+        self,
+        repository: Repository | None = None,
+        *,
+        dev_mode: bool = False,
+        deployed: bool = False,
+        fetcher_factory: Callable[[], SafeFetcher] = SafeFetcher,
+        provider_transport=None,
+        clock: Callable[[], datetime] = utcnow,
+        run_timeout_s: float = 55.0,
+        keepalive_s: float = 15.0,
+    ):
+        if run_timeout_s <= 0 or keepalive_s <= 0:
+            raise ValueError("Run timeout and keepalive interval must be positive")
+        self.repository = repository if repository is not None else MemoryRepository(clock=clock)
+        self.dev_mode = dev_mode
+        self.deployed = deployed
+        self.fetcher_factory = fetcher_factory
+        self.provider_transport = provider_transport
+        self.clock = clock
+        self.run_timeout_s = run_timeout_s
+        self.keepalive_s = keepalive_s
+
+    def credentials_from_headers(self, headers: Mapping[str, str]) -> Credentials:
+        values = {name.lower(): value for name, value in headers.items()}
+        key = values.get("x-llm-api-key")
+        endpoint = values.get("x-llm-base-url")
+        model = values.get("x-llm-model")
+        if key is None:
+            if endpoint is not None or model is not None:
+                raise WorkbenchError("invalid_llm_endpoint")
+            return Credentials()
+        if not _KEY.fullmatch(key) or (model is not None and not _MODEL.fullmatch(model)):
+            raise WorkbenchError("invalid_request")
+        fields = {}
+        try:
+            if endpoint is not None:
+                parts = urlsplit(endpoint)
+                if (
+                    not _ENDPOINT.fullmatch(endpoint)
+                    or parts.username is not None
+                    or (parts.port is not None and parts.port == 0)
+                ):
+                    raise ValueError
+                fields["llm_base_url"] = Credentials.valid_endpoint(endpoint)
+            if self.deployed:
+                default = Credentials.model_fields["llm_base_url"].default
+                net.resolve_public_host(urlsplit(fields.get("llm_base_url", default)).hostname)
+            if model is not None:
+                fields["llm_model"] = model
+        except Exception:
+            raise WorkbenchError("invalid_llm_endpoint") from None
+        return Credentials(llm_api_key=key, **fields)
+
+    def stream_brief(
+        self, request: BriefRequest, headers: Mapping[str, str], uploads: Sequence[UploadPart] = ()
+    ) -> Iterator[str]:
+        """Validate eagerly so callers can select the HTTP status before streaming."""
+        now = self.clock().astimezone(UTC)
+        credentials = self.credentials_from_headers(headers)
+        web_inputs = tuple(item for item in request.inputs if isinstance(item, WebInput))
+        if not credentials.has_llm and any(item.crawl == "llm" for item in web_inputs):
+            raise WorkbenchError("byok_required")
+        if not self.dev_mode and request.options.model_fields_set & DEV_OPTIONS:
+            raise WorkbenchError("option_not_allowed")
+        requires_models = (
+            request.options.embedding == "sentence_transformer" or request.options.backend == "cross_encoder"
+        )
+        if requires_models and (self.deployed or find_spec("sentence_transformers") is None):
+            raise WorkbenchError("option_unavailable")
+        options = request.options.to_run_options(now)
+        try:
+            mode, backend, verifier = resolve_backend(options, credentials)
+        except ValueError:
+            raise WorkbenchError("option_unavailable") from None
+        articles, warnings = prepare_local_inputs(request, uploads, now)
+        host = urlsplit(credentials.llm_base_url).hostname if credentials.has_llm else None
+        run = DigestRun(
+            run_id="run_" + uuid4().hex[:16],
+            created_at=now,
+            profile=request.profile.to_profile(),
+            options=options,
+            mode=mode,
+            backend=backend,
+            verification_backend=verifier,
+            prompt_version=PROMPT_VERSION,
+            pipeline_version=version("veribrief"),
+            llm_provider_host=host if host and ":" not in host else None,
+            llm_model=credentials.llm_model if credentials.has_llm else None,
+        )
+
+        def work(bridge: SSEBridge, started: float) -> None:
+            self._work(bridge, run, credentials, web_inputs, articles, warnings, started)
+
+        return stream_sse(run.run_id, self.clock, self.run_timeout_s, self.keepalive_s, work)
+
+    def brief_result(self, run: DigestRun, articles: Sequence[Article] | None = None) -> BriefResult:
+        """Build the same projection for a completed run loaded from storage."""
+        mode: RunMode = "byok" if run.llm_provider_host or run.mode == "live" else "local"
+        return brief_result(
+            run,
+            self.repository.articles(run.options.dataset) if articles is None else articles,
+            run_mode=mode,
+            allow_expired=articles is None,
+        )
+
+    def _work(
+        self,
+        bridge: SSEBridge,
+        run: DigestRun,
+        credentials: Credentials,
+        web_inputs: Sequence[WebInput],
+        articles: list[Article],
+        warnings: list[str],
+        started: float,
+    ) -> None:
+        stage = "ingest"
+        terminal = ()
+        redact = _redactor(credentials)
+        try:
+            with closing(ProviderSession(credentials, transport=self.provider_transport)) as session:
+                articles = self._ingest(bridge, run, web_inputs, articles, warnings, session)
+                if bridge.stopped():
+                    return
+                stage = None
+                pipeline = Pipeline(articles, run.profile, run.options, credentials, session=session)
+                pipeline.run.run_id = run.run_id
+                pipeline.run.created_at = run.created_at
+                pipeline.run.llm_provider_host = run.llm_provider_host
+                pipeline.run.llm_model = run.llm_model
+                pipeline.run.trace = run.trace
+                run = pipeline.run
+                terminal = self._drive(bridge, pipeline, articles, warnings, credentials.has_llm, redact)
+        except WorkbenchError as error:
+            terminal = error_events(error, started, stage)
+        except ProviderError:
+            terminal = error_events(WorkbenchError("provider_error"), started, stage)
+        except Exception:
+            terminal = error_events(WorkbenchError("internal_error"), started, stage)
+        finally:
+            if bridge.stopped() or run.status == "cancelled":
+                run.status = "cancelled"
+                run.error = "Run cancelled"
+            elif terminal and terminal[0][0] == "error":
+                run.status = "failed"
+                run.error = terminal[0][1]["error"]["message"]
+            run.metrics.setdefault("duration_ms", elapsed_ms(started))
+            try:
+                self.repository.save_run(self._snapshot(run, redact))
+                if bridge.stopped() and run.status != "cancelled":
+                    run.status = "cancelled"
+                    run.error = "Run cancelled"
+                    self.repository.save_run(self._snapshot(run, redact))
+            except Exception:
+                terminal = error_events(WorkbenchError("internal_error"), started)
+            if terminal and not bridge.stopped():
+                bridge.queue.put(terminal)
+
+    def _ingest(
+        self,
+        bridge: SSEBridge,
+        run: DigestRun,
+        web_inputs: Sequence[WebInput],
+        articles: list[Article],
+        warnings: list[str],
+        session: ProviderSession,
+    ) -> list[Article]:
+        started = time.monotonic()
+        bridge.emit("node_started", node="ingest", round=None)
+        if not bridge.stopped() and web_inputs:
+            with closing(self.fetcher_factory()) as fetcher:
+                for item in web_inputs:
+                    for url in item.urls:
+                        if bridge.stopped():
+                            return []
+                        batch, notes = ingest_url(fetcher, url, item.crawl, session, run.created_at)
+                        articles.extend(batch)
+                        warnings.extend(notes)
+        by_id: dict[str, Article] = {}
+        seen_content: set[str] = set()
+        for article in articles:
+            content = normalize(article.content)
+            if content not in seen_content:
+                by_id.setdefault(article.id, article)
+                seen_content.add(content)
+        trace = Trace(
+            stage="ingest",
+            status="ok" if by_id else "failed",
+            timestamp=self.clock(),
+            duration_ms=elapsed_ms(started),
+            message=f"Ingested {len(by_id)} articles",
+        )
+        run.trace.append(trace)
+        bridge.emit(
+            "node_finished", node="ingest", round=None, **trace.model_dump(exclude={"stage", "timestamp"})
+        )
+        for warning in warnings:
+            self._warning(bridge, warning, stage="ingest")
+        if bridge.stopped():
+            return []
+        if not by_id:
+            raise WorkbenchError("no_articles")
+        return self._select_articles(run, by_id)
+
+    def _select_articles(self, run: DigestRun, supplied: dict[str, Article]) -> list[Article]:
+        profile = run.profile
+        source_ids = profile.filters.source_ids
+        stored = {
+            article.id: article
+            for article in self.repository.articles(run.options.dataset)
+            if not (article.id in supplied or (source_ids and article.source_id not in source_ids))
+            and allowed_for_profile(article, profile)
+        }
+        if run.options.dataset == "live":
+            stored.update(
+                {
+                    aid: article
+                    for aid, article in supplied.items()
+                    if allowed_for_profile(article, profile, supplied=True)
+                }
+            )
+        now = min(run.created_at, run.options.as_of or run.created_at)
+        return [article for article in stored.values() if article.published_at <= now]
+
+    @staticmethod
+    def _warning(bridge: SSEBridge, code: str, *, stage: str) -> None:
+        bridge.emit(
+            "warning",
+            code=code,
+            message=WARNING_MESSAGES.get(code, "Skipped an invalid article."),
+            stage=stage,
+        )
+
+    def _drive(
+        self,
+        bridge: SSEBridge,
+        pipeline: Pipeline,
+        articles: Sequence[Article],
+        warnings: list[str],
+        has_llm: bool,
+        redact: Callable[[str], str],
+    ) -> tuple[SSEEvent, ...]:
+        run = pipeline.run
+        run_mode = "byok" if has_llm else "local"
+        error = None
+        with closing(pipeline.stream()) as stream:
+            for event in stream:
+                if bridge.stopped():
+                    return ()
+                kind = event["event"]
+                if kind == "run_started":
+                    bridge.emit(
+                        kind,
+                        run_mode=run_mode,
+                        input_articles=len(articles),
+                        nodes=["ingest", *NODE_NAMES],
+                        backend=run.backend,
+                        verification_backend=run.verification_backend,
+                    )
+                    if run.options.translate and not has_llm:
+                        self._warning(bridge, _TRANSLATION_WARNING, stage="finalize")
+                        warnings.append(_TRANSLATION_WARNING)
+                elif kind in {"node_started", "node_finished", "warning"}:
+                    self._emit_progress(bridge, kind, event, redact)
+                elif kind == "error":
+                    error = event["error"]
+                if bridge.stopped():
+                    return ()
+        run.warnings = list(
+            dict.fromkeys(
+                [
+                    *(WARNING_MESSAGES.get(code, code) for code in warnings),
+                    *run.warnings,
+                ]
+            )
+        )
+        done = ("done", {"status": run.status, "duration_ms": run.metrics.get("duration_ms", 0.0)})
+        if run.status == "completed":
+            result = brief_result(run, articles, run_mode=run_mode).model_dump(mode="json")
+            return ("result", _redact_values(result, redact)), done
+        error = error or WorkbenchError("internal_error").envelope()["error"]
+        error = {"code": error["code"], "message": redact(error["message"]), "stage": error.get("stage")}
+        return ("error", {"error": error}), done
+
+    @staticmethod
+    def _emit_progress(bridge: SSEBridge, kind: str, event: dict, redact: Callable[[str], str]) -> None:
+        if kind == "warning":
+            if event["message"].startswith("Vietnamese translation requires an LLM API key"):
+                return
+            bridge.emit(kind, code=event["code"], message=redact(event["message"]), stage=event.get("stage"))
+        else:
+            fields = {"node": event["node"], "round": event.get("round")}
+            if kind == "node_finished":
+                fields.update(
+                    status=event["status"], duration_ms=event["duration_ms"], message=redact(event["message"])
+                )
+            bridge.emit(kind, **fields)
+
+    @staticmethod
+    def _snapshot(run: DigestRun, redact: Callable[[str], str]) -> DigestRun:
+        snapshot = public_run(run)
+        data = snapshot.model_dump()
+        host = snapshot.llm_provider_host
+        if host is not None and host != redact(host):
+            data["llm_provider_host"] = None
+        try:
+            return DigestRun.model_validate(_redact_values(data, redact))
+        except ValidationError:
+            # A redaction can invalidate a typed field. Keep only safe terminal metadata.
+            data.update(items=[], trace=[], warnings=[], usage=[], llm_model=None, llm_provider_host=None)
+            data["profile"] = {"id": "redacted", "name": "Redacted", "interests": ["Redacted"]}
+            data["error"] = redact(run.error) if run.error else None
+            return DigestRun.model_validate(data)
