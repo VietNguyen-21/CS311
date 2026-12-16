@@ -2,6 +2,7 @@
 
 import ipaddress
 import socket
+import unicodedata
 from datetime import UTC, datetime
 
 import pytest
@@ -16,7 +17,7 @@ from veribrief.core.models import (
     RunOptions,
 )
 from veribrief.core.net import resolve_public_host
-from veribrief.core.text import tokens
+from veribrief.core.text import sentences, tokens
 from veribrief.storage import SQLiteRepository
 from veribrief.storage._common import public_snapshot
 
@@ -27,13 +28,15 @@ CONTENT = "The team deployed 120 solar panels at a new microgrid site."
 # ---------------------------------------------------------------- tokens
 
 
-def test_tokens_keep_vietnamese_diacritics():
-    assert tokens("Trí tuệ nhân tạo") == ["trí", "tuệ", "nhân", "tạo"]
-
-
-def test_tokens_accept_decomposed_vietnamese():
-    decomposed = "Trí tuệ công nghệ"
-    assert tokens(decomposed) == ["trí", "tuệ", "công", "nghệ"]
+@pytest.mark.parametrize(
+    ("sample", "expected"),
+    [
+        ("Trí tuệ nhân tạo", ["trí", "tuệ", "nhân", "tạo"]),
+        ("Công nghệ and machine learning", ["công", "nghệ", "machine", "learning"]),
+    ],
+)
+def test_tokens_preserve_vietnamese_in_both_unicode_forms(sample, expected):
+    assert tokens(sample) == tokens(unicodedata.normalize("NFD", sample)) == expected
 
 
 def test_tokens_keep_technical_tokens_intact():
@@ -56,6 +59,17 @@ def test_tokens_ascii_behaviour_unchanged():
         "panels",
     ]
     assert tokens("well-known hello_world") == ["well-known", "hello", "world"]
+    assert tokens("A GPT-4.1 demo for Node.js and UTF-8.") == ["gpt-4.1", "demo", "node.js", "utf-8"]
+
+
+def test_sentences_preserve_zero_based_source_boundaries():
+    text = '  Phiên bản v1.2 chạy tốt. Đã ổn định.  Next release?  "Ready!"\n\n  Last   note. '
+    assert sentences(text) == [
+        "Phiên bản v1.2 chạy tốt. Đã ổn định.",
+        "Next release?",
+        '"Ready!"',
+        "Last note.",
+    ]
 
 
 # ---------------------------------------------------------------- resolve_public_host
@@ -90,6 +104,7 @@ def test_resolve_public_host_returns_public_addresses(monkeypatch):
         "10.0.0.5",
         "172.16.0.5",
         "192.168.1.5",
+        "169.254.1.1",
         "169.254.169.254",
         "224.0.0.1",
         "240.0.0.1",
@@ -102,6 +117,7 @@ def test_resolve_public_host_returns_public_addresses(monkeypatch):
         "::",
         "::ffff:127.0.0.1",
         "::ffff:169.254.169.254",
+        "::ffff:224.0.0.1",
     ],
 )
 def test_resolve_public_host_rejects_non_public_addresses(monkeypatch, address):
@@ -110,9 +126,10 @@ def test_resolve_public_host_rejects_non_public_addresses(monkeypatch, address):
         resolve_public_host("example.org")
 
 
-def test_resolve_public_host_rejects_when_any_address_is_non_public(monkeypatch):
-    _install_getaddrinfo(monkeypatch, ["8.8.8.8", "127.0.0.1"])
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize("addresses", [("8.8.8.8", "10.0.0.5"), ("10.0.0.5", "8.8.8.8")])
+def test_resolve_public_host_rejects_when_any_address_is_non_public(monkeypatch, addresses):
+    _install_getaddrinfo(monkeypatch, addresses)
+    with pytest.raises(ValueError, match="^Host does not resolve to public addresses$"):
         resolve_public_host("example.org")
 
 
