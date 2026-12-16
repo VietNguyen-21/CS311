@@ -157,6 +157,23 @@ test("uploads text and Markdown as named multipart parts with explicit MIME", as
   await expect(page.getByTestId("claim-cl_supported")).toBeVisible();
 });
 
+test("Tab from Upload reaches the visible picker and Enter opens it (FE-17)", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+  const uploadTab = page.getByTestId("tab-upload");
+  await uploadTab.click();
+  await expect(uploadTab).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Chọn tệp từ máy tính" })).toBeFocused();
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.keyboard.press("Enter"),
+  ]);
+  const input = page.getByTestId("upload-file-input");
+  await expect(input).toHaveAccessibleName(/tệp/i);
+  expect(await chooser.element().getAttribute("id")).toBe("upload-file-input");
+});
+
 for (const error of ["byok_required", "pipeline_error"] as const) {
   test(`shows the Vietnamese ${error} banner without rendering a fallback result`, async ({ page }) => {
     await mockHealth(page);

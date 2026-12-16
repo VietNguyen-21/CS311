@@ -320,6 +320,8 @@ export function UploadPanel({
           multiple
           accept=".txt,.md,text/plain,text/markdown"
           onChange={handleInputChange}
+          aria-label="Tệp .txt hoặc .md"
+          tabIndex={-1}
           className="sr-only"
         />
 
