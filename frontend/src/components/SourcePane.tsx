@@ -36,9 +36,25 @@ export function SourcePane({
   fallbackQuotesByArticle,
 }: SourcePaneProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const tablistRef = useRef<HTMLDivElement>(null);
 
   const activeSource =
     sources.find((item) => item.article_id === selectedArticleId) ?? sources[0] ?? null;
+
+  useEffect(() => {
+    const list = tablistRef.current;
+    const activeTabEl = list?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (!list || !activeTabEl) {
+      return;
+    }
+    const elTop = activeTabEl.offsetTop;
+    const elBottom = elTop + activeTabEl.offsetHeight;
+    if (elTop < list.scrollTop) {
+      list.scrollTop = elTop;
+    } else if (elBottom > list.scrollTop + list.clientHeight) {
+      list.scrollTop = elBottom - list.clientHeight;
+    }
+  }, [activeSource?.article_id]);
 
   useEffect(() => {
     if (!activeCitation || !activeSource) {
@@ -91,7 +107,7 @@ export function SourcePane({
       className="flex flex-col rounded-lg border border-border bg-surface lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]"
     >
       {/* Header + source selector */}
-      <div className="border-b border-border px-4 py-3.5">
+      <div className="shrink-0 border-b border-border px-4 py-3.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <BookOpen className="h-4 w-4 text-accent" aria-hidden="true" />
@@ -104,9 +120,10 @@ export function SourcePane({
 
         {sources.length > 1 && (
           <div
+            ref={tablistRef}
             role="tablist"
             aria-label="Chọn bài viết nguồn"
-            className="mt-2.5 flex flex-wrap gap-1.5"
+            className="relative mt-2.5 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto p-0.5 pr-1 sm:max-h-24"
           >
             {sources.map((src, index) => {
               const selected = src.article_id === activeSource.article_id;
@@ -126,16 +143,16 @@ export function SourcePane({
                       }
                     })
                   }
-                  className={`inline-flex min-h-[44px] min-w-[44px] max-w-full items-center gap-1.5 rounded border px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[36px] sm:py-1 ${
+                  className={`inline-flex min-h-[44px] min-w-[44px] max-w-full items-center gap-1.5 overflow-hidden rounded border px-2.5 py-1.5 text-xs font-medium transition-colors duration-150 sm:min-h-[36px] sm:py-1 ${
                     selected
                       ? "border-accent bg-accent-soft text-accent"
                       : "border-border bg-bg text-ink-muted hover:text-ink"
                   }`}
                 >
-                  <span className="max-w-[160px] truncate">
+                  <span className="min-w-0 max-w-[140px] truncate sm:max-w-[160px]">
                     {src.title || src.source || src.article_id}
                   </span>
-                  <span className="font-mono text-[11px]" translate="no">
+                  <span className="shrink-0 font-mono text-[11px]" translate="no">
                     {src.article_id}
                   </span>
                 </button>
@@ -149,7 +166,7 @@ export function SourcePane({
       <div
         ref={containerRef}
         data-testid={`source-${activeSource.article_id}`}
-        className="flex-1 overflow-y-auto px-4 py-4"
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-4"
       >
         <div className="space-y-2 border-b border-border pb-3.5">
           <div className="flex flex-wrap items-center gap-2">
