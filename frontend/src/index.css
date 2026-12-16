@@ -58,7 +58,7 @@
   --ease-calm: cubic-bezier(0.22, 1, 0.36, 1);
   --dur-calm: 420ms;
   --dur-soft: 360ms;
-  --dur-scenic: 720ms;
+  --dur-scenic: 480ms;
 
   --font-body: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
   --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
@@ -429,7 +429,7 @@ html[data-mode="dev"] .brand-mark {
   opacity: 0;
   transform: scale(0.92);
   pointer-events: none;
-  transition: opacity 280ms var(--ease-calm), transform 280ms var(--ease-calm);
+  transition: opacity var(--dur-soft) var(--ease-calm), transform var(--dur-soft) var(--ease-calm);
 }
 
 .app-shell.rail-collapsed .brand-trigger:hover .brand-expand-chevron,
@@ -447,7 +447,7 @@ html[data-mode="dev"] .brand-mark {
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
-  transition: opacity 260ms var(--ease-calm);
+  transition: opacity var(--dur-soft) var(--ease-calm);
 }
 
 .app-shell.rail-collapsed .brand-meta {
@@ -484,10 +484,10 @@ html[data-mode="dev"] .brand-mark {
   place-items: center;
   opacity: 1;
   transition:
-    opacity 240ms var(--ease-calm),
-    transform 320ms var(--ease-calm),
-    color 240ms var(--ease-calm),
-    background-color 240ms var(--ease-calm);
+    opacity var(--dur-soft) var(--ease-calm),
+    transform var(--dur-soft) var(--ease-calm),
+    color var(--dur-soft) var(--ease-calm),
+    background-color var(--dur-soft) var(--ease-calm);
 }
 
 .rail-collapse-btn:hover {
@@ -527,8 +527,7 @@ html[data-mode="dev"] .brand-mark {
   transform: translate3d(0, 8px, 0);
   transition:
     transform var(--dur-calm) var(--ease-calm),
-    height var(--dur-calm) var(--ease-calm),
-    opacity 320ms var(--ease-calm),
+    opacity var(--dur-soft) var(--ease-calm),
     background-color var(--dur-calm) var(--ease-calm),
     border-color var(--dur-calm) var(--ease-calm);
 }
@@ -553,7 +552,7 @@ html[data-mode="dev"] .brand-mark {
   font-size: 13.5px;
   font-weight: 500;
   text-align: left;
-  transition: color 300ms var(--ease-calm), background-color 300ms var(--ease-calm);
+  transition: color var(--dur-soft) var(--ease-calm), background-color var(--dur-soft) var(--ease-calm);
 }
 
 .rail-item:hover {
@@ -585,7 +584,7 @@ html[data-mode="dev"] .brand-mark {
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
-  transition: opacity 240ms var(--ease-calm);
+  transition: opacity var(--dur-soft) var(--ease-calm);
 }
 
 .app-shell.rail-collapsed .rail-label-wrap {
@@ -623,7 +622,7 @@ html[data-mode="dev"] .brand-mark {
   pointer-events: none;
   opacity: 0;
   z-index: 60;
-  transition: opacity 220ms var(--ease-calm), transform 220ms var(--ease-calm);
+  transition: opacity var(--dur-soft) var(--ease-calm), transform var(--dur-soft) var(--ease-calm);
 }
 
 .app-shell.rail-collapsed .rail-item:hover .rail-tooltip,
@@ -658,9 +657,9 @@ html[data-mode="dev"] .brand-mark {
   font-weight: 500;
   text-align: left;
   transition:
-    background-color 300ms var(--ease-calm),
-    border-color 300ms var(--ease-calm),
-    color 300ms var(--ease-calm);
+    background-color var(--dur-soft) var(--ease-calm),
+    border-color var(--dur-soft) var(--ease-calm),
+    color var(--dur-soft) var(--ease-calm);
 }
 
 .rail-util-btn:hover {
@@ -727,7 +726,7 @@ html[data-mode="dev"] .brand-mark {
   border-radius: 12px;
   background: transparent;
   text-align: left;
-  transition: background-color 300ms var(--ease-calm), border-color 300ms var(--ease-calm);
+  transition: background-color var(--dur-soft) var(--ease-calm), border-color var(--dur-soft) var(--ease-calm);
 }
 
 .scenic-row:hover {
@@ -817,7 +816,7 @@ html[data-theme="dark"] .sky-night { opacity: 1; }
   inset: 0;
   opacity: 1;
   transform: translate3d(0, 0, 0);
-  transition: opacity 520ms var(--ease-calm), transform 620ms var(--ease-calm);
+  transition: opacity 440ms var(--ease-calm), transform var(--dur-scenic) var(--ease-calm);
 }
 
 html[data-theme="dark"] .scenic-clouds {
@@ -830,7 +829,7 @@ html[data-theme="dark"] .scenic-clouds {
   inset: 0;
   opacity: 0;
   transform: translate3d(6px, -6px, 0);
-  transition: opacity 580ms var(--ease-calm), transform 620ms var(--ease-calm);
+  transition: opacity 440ms var(--ease-calm), transform var(--dur-scenic) var(--ease-calm);
 }
 
 html[data-theme="dark"] .scenic-stars {
@@ -932,7 +931,7 @@ html[data-theme="dark"] .scenic-moon {
   overflow: hidden;
   white-space: nowrap;
   opacity: 1;
-  transition: opacity 240ms var(--ease-calm);
+  transition: opacity var(--dur-soft) var(--ease-calm);
 }
 
 .app-shell.rail-collapsed .scenic-label-wrap {
@@ -948,7 +947,6 @@ html[data-theme="dark"] .scenic-moon {
   min-width: 0;
   margin-left: calc(var(--rail-w) + 32px);
   padding: 16px 32px 56px 0;
-  transition: margin-left var(--dur-calm) var(--ease-calm);
 }
 
 .app-shell.rail-collapsed .main-column {
@@ -1115,6 +1113,7 @@ html[data-mode="dev"] .btn-primary {
   position: relative;
   display: inline-flex;
   align-items: center;
+  align-self: flex-start;
   padding: 4px;
   border-radius: var(--radius-pill);
   background: var(--glass-bg-subtle);
@@ -1139,13 +1138,14 @@ html[data-mode="dev"] .btn-primary {
   z-index: 1;
   transition:
     transform var(--dur-calm) var(--ease-calm),
-    width var(--dur-calm) var(--ease-calm),
+    opacity var(--dur-soft) var(--ease-calm),
     background-color var(--dur-calm) var(--ease-calm);
 }
 
 .subtab-btn {
   position: relative;
   z-index: 2;
+  flex: 0 0 auto;
   min-height: 34px;
   padding: 6px 15px;
   border: none;
@@ -1155,7 +1155,7 @@ html[data-mode="dev"] .btn-primary {
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
-  transition: color 300ms var(--ease-calm);
+  transition: color var(--dur-soft) var(--ease-calm);
 }
 
 .subtab-btn:hover {
@@ -1236,7 +1236,7 @@ html[data-mode="dev"] .btn-primary {
   color: var(--ink);
   font-size: 13px;
   font-weight: 500;
-  transition: border-color 280ms var(--ease-calm);
+  transition: border-color var(--dur-soft) var(--ease-calm);
 }
 
 .glass-textarea {
@@ -1297,9 +1297,9 @@ html[data-mode="dev"] .btn-primary {
   font-size: 12.5px;
   font-weight: 600;
   transition:
-    background-color 280ms var(--ease-calm),
-    border-color 280ms var(--ease-calm),
-    color 280ms var(--ease-calm);
+    background-color var(--dur-soft) var(--ease-calm),
+    border-color var(--dur-soft) var(--ease-calm),
+    color var(--dur-soft) var(--ease-calm);
 }
 
 .chips-toggle-btn:hover {
@@ -1320,7 +1320,6 @@ html[data-mode="dev"] .btn-primary {
 .chips-collapse-box {
   margin-top: 12px;
   overflow: clip;
-  transition: height var(--dur-calm) var(--ease-calm);
 }
 
 .filter-anchor {
@@ -1341,9 +1340,9 @@ html[data-mode="dev"] .btn-primary {
   font-size: 12.5px;
   font-weight: 600;
   transition:
-    background-color 280ms var(--ease-calm),
-    border-color 280ms var(--ease-calm),
-    color 280ms var(--ease-calm);
+    background-color var(--dur-soft) var(--ease-calm),
+    border-color var(--dur-soft) var(--ease-calm),
+    color var(--dur-soft) var(--ease-calm);
 }
 
 .filter-trigger-btn:hover,
@@ -1415,9 +1414,9 @@ html[data-mode="dev"] .filter-trigger-btn.exclude-trigger .filter-count-pill {
   pointer-events: none;
   visibility: hidden;
   transition:
-    opacity 300ms var(--ease-calm),
-    transform 320ms var(--ease-calm),
-    visibility 300ms var(--ease-calm);
+    opacity var(--dur-soft) var(--ease-calm),
+    transform var(--dur-calm) var(--ease-calm),
+    visibility var(--dur-soft) var(--ease-calm);
 }
 
 html[data-theme="dark"] .filter-popover {
@@ -1476,9 +1475,9 @@ html[data-theme="dark"] .filter-popover {
   cursor: pointer;
   user-select: none;
   transition:
-    background-color 240ms var(--ease-calm),
-    border-color 240ms var(--ease-calm),
-    color 240ms var(--ease-calm);
+    background-color var(--dur-soft) var(--ease-calm),
+    border-color var(--dur-soft) var(--ease-calm),
+    color var(--dur-soft) var(--ease-calm);
 }
 
 .preset-check-pill:hover {
@@ -1549,7 +1548,7 @@ html[data-theme="dark"] .filter-popover {
   display: flex;
   gap: 8px;
   align-items: center;
-  animation: toastIn 260ms var(--ease-calm);
+  animation: toastIn var(--dur-soft) var(--ease-calm);
 }
 
 .other-input-wrap .glass-input {
@@ -1586,6 +1585,16 @@ html[data-theme="dark"] .filter-popover {
   color: var(--accent-ink);
   min-width: 0;
   max-width: 100%;
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity var(--dur-calm) var(--ease-calm),
+    transform var(--dur-calm) var(--ease-calm);
+}
+
+.topic-chip[inert] {
+  opacity: 0;
+  transform: translate3d(0, 6px, 0);
 }
 
 .topic-chip-label {
@@ -1612,7 +1621,7 @@ html[data-theme="dark"] .filter-popover {
   border-radius: 50%;
   color: inherit;
   opacity: 0.78;
-  transition: opacity 200ms var(--ease-calm), background-color 200ms var(--ease-calm);
+  transition: opacity var(--dur-soft) var(--ease-calm), background-color var(--dur-soft) var(--ease-calm);
 }
 
 .topic-chip-remove:hover {
@@ -1629,7 +1638,6 @@ html[data-theme="dark"] .filter-popover {
   flex-direction: column;
   gap: 12px;
   overflow: hidden;
-  transition: padding 380ms var(--ease-calm);
 }
 
 .sse-panel.collapsed {
@@ -1723,7 +1731,6 @@ html[data-theme="dark"] .filter-popover {
 
 .sse-node-ms {
   font-size: 10.5px;
-  opacity: 0.85;
   flex-shrink: 0;
 }
 
@@ -1748,7 +1755,10 @@ html[data-theme="dark"] .filter-popover {
 
 .sse-node.skipped,
 .sse-node.cancelled {
-  opacity: 0.72;
+  background: var(--glass-bg-subtle);
+  border-style: dashed;
+  border-color: var(--hairline-strong);
+  color: var(--ink-muted);
 }
 
 .warnings-list {
@@ -2054,10 +2064,10 @@ html[data-theme="dark"] .filter-popover {
   font-size: 12px;
   font-weight: 600;
   transition:
-    background-color 320ms var(--ease-calm),
-    color 320ms var(--ease-calm),
-    border-color 320ms var(--ease-calm),
-    transform 320ms var(--ease-calm);
+    background-color var(--dur-soft) var(--ease-calm),
+    color var(--dur-soft) var(--ease-calm),
+    border-color var(--dur-soft) var(--ease-calm),
+    transform var(--dur-soft) var(--ease-calm);
 }
 
 .cite-pill:hover {
@@ -2110,7 +2120,7 @@ html[data-mode="dev"] .cite-pill.contra-cite.active {
   font-size: 13px;
   font-weight: 600;
   text-align: left;
-  transition: background-color 320ms var(--ease-calm);
+  transition: background-color var(--dur-soft) var(--ease-calm);
 }
 
 .contra-chevron {
@@ -2209,7 +2219,7 @@ html[data-mode="dev"] .cite-pill.contra-cite.active {
   max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background-color 320ms var(--ease-calm), border-color 320ms var(--ease-calm), color 320ms var(--ease-calm);
+  transition: background-color var(--dur-soft) var(--ease-calm), border-color var(--dur-soft) var(--ease-calm), color var(--dur-soft) var(--ease-calm);
 }
 
 .source-tab.active {
@@ -2418,7 +2428,7 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   border-radius: 999px;
   border: 1px solid var(--hairline-strong);
   background: var(--hairline);
-  transition: background-color 340ms var(--ease-calm), border-color 340ms var(--ease-calm);
+  transition: background-color var(--dur-soft) var(--ease-calm), border-color var(--dur-soft) var(--ease-calm);
 }
 
 .switch-track::after {
@@ -2650,7 +2660,7 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink-secondary);
-  transition: background-color 280ms var(--ease-calm), border-color 280ms var(--ease-calm), color 280ms var(--ease-calm);
+  transition: background-color var(--dur-soft) var(--ease-calm), border-color var(--dur-soft) var(--ease-calm), color var(--dur-soft) var(--ease-calm);
 }
 
 .annot-btn.sel-correct {
@@ -2710,7 +2720,7 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   border: 1px dashed var(--hairline-strong);
   background: var(--glass-bg-subtle);
   text-align: center;
-  transition: border-color 240ms var(--ease-calm), background-color 240ms var(--ease-calm);
+  transition: border-color var(--dur-soft) var(--ease-calm), background-color var(--dur-soft) var(--ease-calm);
 }
 
 .dev-dropzone.dragging {
@@ -2801,7 +2811,7 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   gap: 12px;
   text-align: left;
   width: 100%;
-  transition: border-color 340ms var(--ease-calm), background-color 340ms var(--ease-calm);
+  transition: border-color var(--dur-soft) var(--ease-calm), background-color var(--dur-soft) var(--ease-calm);
 }
 
 .engine-option.selected {
@@ -3136,24 +3146,8 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
    17. PREFERS-REDUCED-MOTION ACCESSIBILITY
    ========================================================================= */
 @media (prefers-reduced-motion: reduce) {
-  .ambient-dots,
-  .ambient-orb,
-  .sse-pulse.running,
-  .scenic-stars .star-twinkle,
-  .scenic-pill.anim-to-night .sky-dusk,
-  .scenic-pill.anim-to-day .sky-dusk,
-  .scenic-pill.anim-to-night .scenic-sun,
-  .scenic-pill.anim-to-day .scenic-sun,
-  .scenic-pill.anim-to-night .scenic-moon,
-  .scenic-pill.anim-to-day .scenic-moon,
-  .sentence-row.cite-pulse,
-  .view-section,
-  .modal-card,
-  .toast-pill {
-    animation: none !important;
-  }
-
   *, *::before, *::after {
+    animation: none !important;
     transition: none !important;
     scroll-behavior: auto !important;
   }
