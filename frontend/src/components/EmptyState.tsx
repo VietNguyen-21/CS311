@@ -24,7 +24,7 @@ export function FirstLoadEmptyState({
       <div className="article-meta-row">
         <span className="meta-badge verified">
           <ShieldCheck size={13} aria-hidden="true" />
-          <span>Kiểm chứng câu gốc 0-based</span>
+          <span>Đối chiếu nguyên văn câu nguồn</span>
         </span>
         <span className="meta-badge ttl">
           {activeSourcesCount} nguồn công nghệ đang bật
@@ -36,9 +36,9 @@ export function FirstLoadEmptyState({
       </h2>
 
       <p className="feed-desc" style={{ maxWidth: "66ch" }}>
-        VeriBrief thu thập trực tiếp từ các nguồn RSS, arXiv và GitHub bạn đang theo dõi qua
-        SafeFetcher, đối chiếu từng nhận định với chỉ mục câu gốc 0-based và tự động chặn các câu
-        mâu thuẫn trước khi xuất bản.
+        VeriBrief thu thập trực tiếp từ các nguồn RSS, arXiv và GitHub bạn đang theo dõi, đối chiếu
+        từng nhận định với nguyên văn câu nguồn và tự động chặn thông tin mâu thuẫn trước khi xuất
+        bản.
       </p>
 
       <div className="source-tag-group">

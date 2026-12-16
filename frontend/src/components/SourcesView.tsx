@@ -103,8 +103,9 @@ export function SourcesView({
         <div>
           <h2 className="source-doc-title">Theo dõi thêm RSS / Trang tin công nghệ</h2>
           <p className="feed-desc">
-            VeriBrief thu thập trực tiếp qua SafeFetcher (kiểm tra SSRF, tuân thủ robots.txt, tối đa{" "}
-            {MAX_WEB_SOURCES} nguồn bật mỗi lần tổng hợp). URL dạng feed tự động gán loại{" "}
+            VeriBrief thu thập trực tiếp các nguồn công khai an toàn qua SafeFetcher (chặn địa chỉ
+            nội bộ, tuân thủ robots.txt, tối đa {MAX_WEB_SOURCES} nguồn bật mỗi lần tổng hợp). URL
+            dạng feed tự động gán loại{" "}
             <span style={{ fontFamily: "var(--font-mono)" }}>rss</span>, trang bài viết gán{" "}
             <span style={{ fontFamily: "var(--font-mono)" }}>web</span>.
           </p>

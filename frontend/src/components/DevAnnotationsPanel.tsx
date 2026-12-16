@@ -80,7 +80,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
         data-testid="dev-annotations-panel"
         aria-label="Gán nhãn nhận định nhà phát triển"
       >
-        <h3 className="dev-section-title">Claim Verification Annotations (/api/dev/annotations)</h3>
+        <h3 className="dev-section-title">Gán nhãn kiểm chứng nhận định (/api/dev/annotations)</h3>
         <p className="feed-desc">
           Chưa có lượt chạy nào hoàn tất để gán nhãn. Hãy chạy một bản tin ở tab “Đầu vào thử
           nghiệm” hoặc “Bản tin hôm nay” rồi quay lại đây.
@@ -134,15 +134,15 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
     >
       <div className="article-meta-row">
         <div>
-          <h3 className="dev-section-title">Claim Verification Annotations</h3>
+          <h3 className="dev-section-title">Gán nhãn kiểm chứng nhận định</h3>
           <span className="feed-domain" translate="no">
             run_id: {result.run_id}
           </span>
         </div>
         <div className="source-tag-group">
-          <span className="meta-badge verified">correct: {counts.correct}</span>
-          <span className="meta-badge">unsure: {counts.unsure}</span>
-          <span className="meta-badge contradicted">incorrect: {counts.incorrect}</span>
+          <span className="meta-badge verified">Đúng (correct): {counts.correct}</span>
+          <span className="meta-badge">Chưa chắc (unsure): {counts.unsure}</span>
+          <span className="meta-badge contradicted">Sai (incorrect): {counts.incorrect}</span>
         </div>
       </div>
 

@@ -34,11 +34,11 @@ const NODE_TOGGLES: ReadonlyArray<{
   key: "verify" | "deduplicate" | "history" | "routing" | "multi_agent";
   label: string;
 }> = [
-  { key: "verify", label: "node.verifier (Evidence Gate 0-based)" },
-  { key: "deduplicate", label: "node.deduplicate (Cosine + BGE rank)" },
-  { key: "history", label: "node.history (what_changed delta)" },
-  { key: "routing", label: "node.routing (adaptive retry)" },
-  { key: "multi_agent", label: "node.multi_agent (experimental)" },
+  { key: "verify", label: "verify — Cổng kiểm chứng bằng chứng" },
+  { key: "deduplicate", label: "deduplicate — Khử trùng lặp & xếp hạng" },
+  { key: "history", label: "history — Bối cảnh thay đổi (what_changed)" },
+  { key: "routing", label: "routing — Điều hướng thử lại thích ứng" },
+  { key: "multi_agent", label: "multi_agent — Đa tác tử thử nghiệm" },
 ];
 
 export function DevStudio({
@@ -91,9 +91,9 @@ export function DevStudio({
     >
       <div className="glass-surface dev-banner">
         <div>
-          <div className="topbar-eyebrow">ENGINEERING CONSOLE · SEPARATED FROM USER WORKSPACE</div>
+          <div className="topbar-eyebrow">BẢNG ĐIỀU KHIỂN KỸ SƯ · TÁCH BIỆT KHỎI GIAO DIỆN NGƯỜI DÙNG</div>
           <h2 className="source-doc-title">
-            VeriBrief Dev Studio — Pipeline Overrides, Annotations &amp; ADLC
+            VeriBrief Dev Studio — Ghi đè tham số, Gán nhãn &amp; ADLC
           </h2>
         </div>
         <button
@@ -115,11 +115,11 @@ export function DevStudio({
         value={subTab}
         onChange={setSubTab}
         items={[
-          { id: "overrides", label: "Pipeline Overrides", testId: "dev-tab-overrides" },
+          { id: "overrides", label: "Ghi đè tham số", testId: "dev-tab-overrides" },
           { id: "inputs", label: "Đầu vào thử nghiệm", testId: "dev-tab-inputs" },
-          { id: "annotations", label: "Claim Annotations", testId: "dev-tab-annotations" },
-          { id: "trace", label: "Trace & Latency", testId: "dev-tab-trace" },
-          { id: "adlc", label: "ADLC Dashboard", testId: "dev-tab-adlc" },
+          { id: "annotations", label: "Gán nhãn nhận định", testId: "dev-tab-annotations" },
+          { id: "trace", label: "Trace & Độ trễ", testId: "dev-tab-trace" },
+          { id: "adlc", label: "Bảng đo ADLC", testId: "dev-tab-adlc" },
         ]}
       />
 
@@ -128,7 +128,7 @@ export function DevStudio({
         <div className="dev-grid-2" data-testid="dev-overrides-panel">
           <div className="glass-surface dev-panel">
             <div className="article-meta-row">
-              <h3 className="dev-section-title">Runtime &amp; Ablation Parameters</h3>
+              <h3 className="dev-section-title">Tham số thực thi &amp; Thử nghiệm mô-đun</h3>
               <button
                 type="button"
                 role="switch"
@@ -181,7 +181,7 @@ export function DevStudio({
               </div>
 
               <div className="dev-field">
-                <label htmlFor="dev-dataset">dataset (isolated)</label>
+                <label htmlFor="dev-dataset">dataset (tách biệt dữ liệu)</label>
                 <select
                   id="dev-dataset"
                   data-testid="dev-dataset-select"
@@ -197,7 +197,7 @@ export function DevStudio({
               </div>
 
               <div className="dev-field">
-                <label htmlFor="dev-as-of">as_of (UTC, exclude published_at &gt; as_of)</label>
+                <label htmlFor="dev-as-of">as_of (UTC, loại bài có published_at &gt; as_of)</label>
                 <input
                   id="dev-as-of"
                   data-testid="dev-as-of-input"
@@ -250,7 +250,7 @@ export function DevStudio({
           </div>
 
           <div className="glass-surface dev-panel">
-            <h3 className="dev-section-title">LangGraph Node Toggles</h3>
+            <h3 className="dev-section-title">Bật/tắt các nút LangGraph</h3>
             <div className="toggle-list">
               {NODE_TOGGLES.map((item) => (
                 <div key={item.key} className="toggle-row">
@@ -293,7 +293,7 @@ export function DevStudio({
         <div data-testid="dev-trace-panel">
           {!activeResult ? (
             <div className="glass-surface dev-panel">
-              <h3 className="dev-section-title">Trace &amp; Latency Inspector</h3>
+              <h3 className="dev-section-title">Trình kiểm tra Trace &amp; Độ trễ</h3>
               <p className="feed-desc">
                 Chưa có trace thực thi nào trong phiên này. Hãy chạy một lượt tổng hợp để xem độ
                 trễ từng nút LangGraph và bản trace đã ẩn danh khóa API.
@@ -303,7 +303,7 @@ export function DevStudio({
             <div className="dev-grid-2">
               <div className="glass-surface dev-panel">
                 <h3 className="dev-section-title">
-                  Node Latency Waterfall ({formatDurationMs(totalTraceMs) || "0 ms"})
+                  Biểu đồ độ trễ từng nút ({formatDurationMs(totalTraceMs) || "0 ms"})
                 </h3>
                 <div className="trace-table">
                   {traceRows.map((row, idx) => {
@@ -327,7 +327,7 @@ export function DevStudio({
               </div>
 
               <div className="glass-surface dev-panel">
-                <h3 className="dev-section-title">Redacted Execution Trace</h3>
+                <h3 className="dev-section-title">Nhật ký thực thi đã ẩn danh khóa API</h3>
                 <pre className="redacted-box" data-testid="dev-trace-pre">
                   {redactedTraceText}
                 </pre>

@@ -71,13 +71,13 @@ export function SourcePane({
       <aside
         className="glass-surface source-pane"
         data-testid="source-pane"
-        aria-label="Khung đối chiếu câu gốc 0-based"
+        aria-label="Khung đối chiếu câu nguồn"
       >
         <div className="source-pane-head">
           <h2 className="source-doc-title">Chưa có bài nguồn đang chọn</h2>
           <div className="source-doc-meta">
             <BookOpen size={14} aria-hidden="true" />
-            <span>Tổng hợp bản tin để đối chiếu câu gốc 0-based</span>
+            <span>Tổng hợp bản tin để đối chiếu nguyên văn câu nguồn</span>
           </div>
         </div>
       </aside>
@@ -94,7 +94,7 @@ export function SourcePane({
     <aside
       className="glass-surface source-pane"
       data-testid="source-pane"
-      aria-label="Khung đối chiếu câu gốc 0-based"
+      aria-label="Khung đối chiếu câu nguồn"
     >
       <div className="source-pane-head">
         {sources.length > 0 && (

@@ -154,7 +154,7 @@ export function DigestItemCard({
       {/* Bối cảnh thay đổi (what_changed / background) */}
       {hasContextChange && (
         <div className="what-changed" data-testid={`what-changed-${item.id}`}>
-          <div className="what-changed-label">Bối cảnh thay đổi (what_changed)</div>
+          <div className="what-changed-label">Bối cảnh thay đổi</div>
           {item.what_changed.trim().length > 0 && (
             <p className="what-changed-text">
               <SafeHighlight text={item.what_changed} keywords={item.matched_keywords} />
@@ -187,7 +187,7 @@ export function DigestItemCard({
         {publishedClaims.length === 0 ? (
           <div className="claim-item">
             <p className="claim-text" style={{ color: "var(--ink-secondary)" }}>
-              Bị giữ lại — không có nhận định nào vượt qua cổng kiểm chứng câu gốc 0-based.
+              Đã giữ lại — chưa có nhận định nào khớp đủ bằng chứng từ câu nguồn.
             </p>
           </div>
         ) : (
@@ -297,7 +297,7 @@ export function DigestItemCard({
                         <blockquote className="contra-quote">“{ev.quote}”</blockquote>
                         <div className="claim-foot">
                           <span className="feed-domain">
-                            Trạng thái: contradicted · Không xuất bản
+                            Mâu thuẫn với nguồn gốc · Không xuất bản
                           </span>
                           <CitationPill
                             claim={claim}

@@ -507,7 +507,7 @@ it("keeps ADLC aggregates and individual durations, with version buttons as the 
   click("dev-toggle-verify");
   await submit("dev-quick-run-btn");
   click("dev-tab-adlc");
-  expect(screen.getByText("Avg Latency: 235 ms")).toBeTruthy();
+  expect(screen.getByText("Độ trễ trung bình: 235 ms")).toBeTruthy();
   expect(screen.getByTestId("adlc-run-run_adlc_0").textContent).toContain("120 ms");
   expect(screen.getByTestId("adlc-run-run_adlc_1").textContent).toContain("350 ms");
   expect(screen.queryByTestId("adlc-run-run_adlc_2")).toBeNull();
@@ -518,7 +518,7 @@ it("keeps ADLC aggregates and individual durations, with version buttons as the 
   expect(alternate.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(alternate);
   expect(alternate.getAttribute("aria-pressed")).toBe("true");
-  expect(screen.getByText("Avg Latency: 80 ms")).toBeTruthy();
+  expect(screen.getByText("Độ trễ trung bình: 80 ms")).toBeTruthy();
   expect(screen.getByTestId("adlc-run-run_adlc_2").textContent).toContain("80 ms");
 });
 
@@ -605,3 +605,78 @@ it.each(["model", "api-key", "base-url", "mode"] as const)(
     expect(screen.getByTestId("byok-probe-status").textContent).toContain("current-probe");
   },
 );
+
+it("expands the collapsed rail when activating engine, theme, or Dev Studio icons (FE-35)", async () => {
+  mockApi(true);
+  render(<App />);
+  await screen.findByTestId("dev-studio-btn");
+  const shell = screen.getByTestId("app-shell");
+
+  click("rail-collapse-btn");
+  expect(shell.className).toContain("rail-collapsed");
+  click("rail-engine-btn");
+  expect(shell.className).not.toContain("rail-collapsed");
+  expect(screen.getByTestId("byok-modal")).toBeTruthy();
+  click("byok-close-btn");
+
+  click("rail-collapse-btn");
+  expect(shell.className).toContain("rail-collapsed");
+  click("theme-switch-btn");
+  expect(shell.className).not.toContain("rail-collapsed");
+  expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+
+  click("rail-collapse-btn");
+  expect(shell.className).toContain("rail-collapsed");
+  click("dev-studio-btn");
+  expect(shell.className).not.toContain("rail-collapsed");
+  expect(screen.getByTestId("dev-studio-workspace")).toBeTruthy();
+});
+
+it("uses natural Vietnamese headings and explanations without SSRF or 0-based jargon in User UI and Dev Studio (FE-36)", async () => {
+  mockApi(true);
+  render(<App />);
+  await screen.findByTestId("dev-studio-btn");
+
+  for (const nav of ["rail-nav-brief", "rail-nav-sources", "rail-nav-profile"] as const) {
+    click(nav);
+    const eyebrow = screen.getByTestId("topbar-eyebrow").textContent ?? "";
+    const title = screen.getByTestId("topbar-title").textContent ?? "";
+    expect(eyebrow).not.toMatch(/SSRF|0-based/i);
+    expect(title).not.toMatch(/SSRF|0-based/i);
+  }
+  click("rail-nav-brief");
+  expect(screen.getByTestId("empty-state").textContent ?? "").not.toMatch(/0-based|SSRF/i);
+
+  await openDev();
+  const forbiddenEnglish = [
+    /ENGINEERING CONSOLE/i,
+    /SEPARATED FROM USER WORKSPACE/i,
+    /Runtime & Ablation Parameters/i,
+    /LangGraph Node Toggles/i,
+    /Trace & Latency Inspector/i,
+    /Node Latency Waterfall/i,
+    /Redacted Execution Trace/i,
+    /Claim Verification Annotations/i,
+    /ADLC \/ SDLC Evaluation Dashboard/i,
+    /Supported vs Contradicted Ratio/i,
+    /Average Latency Across Runs/i,
+    /Mean pipeline latency/i,
+    /Avg Latency:/i,
+    /Dev Only — Paste/i,
+  ];
+  const checkClean = (text: string) => {
+    for (const pattern of forbiddenEnglish) {
+      expect(text).not.toMatch(pattern);
+    }
+  };
+
+  checkClean(screen.getByTestId("topbar-eyebrow").textContent ?? "");
+  checkClean(screen.getByTestId("topbar-title").textContent ?? "");
+  checkClean(screen.getByTestId("dev-studio-workspace").textContent ?? "");
+
+  await submit("dev-quick-run-btn");
+  for (const tab of ["dev-tab-overrides", "dev-tab-inputs", "dev-tab-annotations", "dev-tab-trace", "dev-tab-adlc"] as const) {
+    click(tab);
+    checkClean(screen.getByTestId("dev-studio-workspace").textContent ?? "");
+  }
+});

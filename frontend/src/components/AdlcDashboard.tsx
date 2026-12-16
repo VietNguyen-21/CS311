@@ -21,7 +21,7 @@ export function AdlcDashboard({
     >
       {adlcData.series.length === 0 ? (
         <div className="glass-surface dev-panel" data-testid="dev-adlc-empty">
-          <h3 className="dev-section-title">ADLC / SDLC Evaluation Dashboard</h3>
+          <h3 className="dev-section-title">Bảng đánh giá ADLC / SDLC</h3>
           <p className="feed-desc">
             Chưa có dữ liệu chạy thực tế trong phiên này. Biểu đồ tỉ lệ nhận định được xác minh
             (supported) so với mâu thuẫn (contradicted) và độ trễ trung bình sẽ tự động cập
@@ -54,14 +54,14 @@ export function AdlcDashboard({
               </div>
               <div className="source-tag-group">
                 <span className="meta-badge verified">
-                  Supported: {selectedSeries.supported} (
+                  Được hỗ trợ (supported): {selectedSeries.supported} (
                   {Math.round(selectedSeries.supported_ratio * 100)}%)
                 </span>
                 <span className="meta-badge contradicted">
-                  Contradicted: {selectedSeries.contradicted}
+                  Mâu thuẫn (contradicted): {selectedSeries.contradicted}
                 </span>
                 <span className="meta-badge ttl">
-                  Avg Latency: {selectedSeries.avg_latency_ms} ms
+                  Độ trễ trung bình: {selectedSeries.avg_latency_ms} ms
                 </span>
               </div>
             </div>
@@ -83,15 +83,15 @@ export function AdlcDashboard({
 
           <div className="dev-grid-2">
             <div className="glass-surface dev-panel">
-              <h3 className="dev-section-title">Supported vs Contradicted Ratio (%)</h3>
+              <h3 className="dev-section-title">Tỉ lệ nhận định được hỗ trợ và mâu thuẫn (%)</h3>
               <div className="chart-legend">
                 <span>
                   <span className="legend-dot" style={{ background: "#34D399" }} />
-                  Supported
+                  Được hỗ trợ (supported)
                 </span>
                 <span>
                   <span className="legend-dot" style={{ background: "#FB7185" }} />
-                  Contradicted
+                  Mâu thuẫn (contradicted)
                 </span>
               </div>
               <div className="chart-svg-wrap">
@@ -183,11 +183,11 @@ export function AdlcDashboard({
             </div>
 
             <div className="glass-surface dev-panel">
-              <h3 className="dev-section-title">Average Latency Across Runs (ms)</h3>
+              <h3 className="dev-section-title">Độ trễ trung bình qua các lượt chạy (ms)</h3>
               <div className="chart-legend">
                 <span>
                   <span className="legend-dot" style={{ background: "#818CF8" }} />
-                  Mean pipeline latency (ms)
+                  Độ trễ trung bình mỗi lượt (ms)
                 </span>
               </div>
               <div className="chart-svg-wrap">

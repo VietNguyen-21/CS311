@@ -117,7 +117,7 @@ export function InputComposer({
     >
       <div className="article-meta-row">
         <div>
-          <h3 className="dev-section-title">Đầu vào thử nghiệm (Dev Only — Paste / Upload / URL)</h3>
+          <h3 className="dev-section-title">Đầu vào thử nghiệm (Chỉ dành cho Dev — Dán / Tải tệp / URL)</h3>
           <p className="feed-desc">
             Kiểm thử trực tiếp pipeline với văn bản dán, tệp .txt/.md hoặc danh sách URL mà không
             ảnh hưởng tới giao diện người dùng cuối.
@@ -231,7 +231,7 @@ export function InputComposer({
             onChange={(event) => patchDraft({ outputLanguage: event.target.value as OutputLanguage })}
           >
             <option value="vi">vi (Tiếng Việt)</option>
-            <option value="en">en (English)</option>
+            <option value="en">en (Tiếng Anh)</option>
           </select>
         </div>
       </div>
