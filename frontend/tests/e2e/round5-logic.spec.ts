@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { pasteText } from "../fixtures.ts";
+import { makeResult, pasteText } from "../fixtures.ts";
 import { expandStepper, gotoWorkbench, mockHealth, mockResult, openByok, openDevInputs, railClick, usePageChecks } from "./workbench.ts";
 
 usePageChecks(test);
@@ -97,6 +97,86 @@ test("rejects a partial publication date and accepts blank and complete dates (F
   await expect(page.getByTestId("export-download-json")).toBeEnabled();
   expect(posts).toHaveLength(3);
   expect(posts[2]).toMatchObject({ inputs: [{ articles: [{ published_at: publishedAt }] }] });
+});
+
+test("locks the annotation draft during save and refresh (FE-50)", async ({ page }) => {
+  await mockHealth(page, true);
+  await mockResult(page);
+  const result = makeResult();
+  const row = {
+    id: "ann_fixture", run_id: result.run_id, claim_id: result.items[0].claims[0].id,
+    label: "incorrect", note: "Kiểm tra nhãn", created_at: result.created_at,
+  };
+  let releasePost!: () => void;
+  let releaseRefresh!: () => void;
+  const postGate = new Promise<void>((resolve) => { releasePost = resolve; });
+  const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  let lists = 0;
+  await page.route("**/api/dev/annotations**", async (route) => {
+    if (route.request().method() === "POST") {
+      await postGate;
+      await route.fulfill({ status: 201, json: row });
+    } else if (++lists === 1) {
+      await route.fulfill({ json: [] });
+    } else {
+      await refreshGate;
+      await route.fulfill({ json: [row] });
+    }
+  });
+
+  await page.goto("/");
+  await railClick(page, "dev-studio-btn");
+  await page.getByTestId("dev-quick-run-btn").click();
+  await expect(page.getByTestId("export-download-json")).toBeEnabled();
+  await page.getByTestId("dev-tab-annotations").click();
+  const claim = page.getByTestId("dev-ann-claim-select");
+  const label = page.getByTestId("dev-ann-label-select");
+  const note = page.getByTestId("dev-ann-note-input");
+  const shortcuts = ["correct", "incorrect", "unsure"].map((choice) => page.getByTestId(`dev-ann-quick-${choice}`));
+  const save = page.getByTestId("dev-ann-save-btn");
+  const controls = [claim, label, note, ...shortcuts, save];
+  const expectLockedDraft = async () => {
+    for (const control of controls) await expect(control).toBeDisabled();
+    await claim.press("End");
+    await label.press("Home");
+    await shortcuts[2].press("Space");
+    await note.press("KeyX");
+    await expect(claim).toHaveValue(row.claim_id);
+    await expect(label).toHaveValue(row.label);
+    await expect(note).toHaveValue(row.note);
+    await expect(page.getByText("Đã lưu nhãn đánh giá vào máy chủ.")).toHaveCount(0);
+  };
+
+  await expect(save).toBeEnabled();
+  await label.selectOption(row.label);
+  await note.fill(row.note);
+  try {
+    const [posted] = await Promise.all([
+      page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/dev/annotations")),
+      save.click(),
+    ]);
+    expect(posted.postDataJSON()).toEqual({ run_id: row.run_id, claim_id: row.claim_id, label: row.label, note: row.note });
+    await expectLockedDraft();
+
+    const refreshing = page.waitForRequest((request) => request.url().includes("/api/dev/annotations?"));
+    releasePost();
+    await refreshing;
+    await expectLockedDraft();
+  } finally {
+    releasePost();
+    releaseRefresh();
+  }
+
+  await expect(page.getByText("Đã lưu nhãn đánh giá vào máy chủ.")).toBeVisible();
+  await expect(page.getByTestId("dev-annotations-panel")).toContainText("Nhãn đã lưu (1)");
+  for (const control of controls) await expect(control).toBeEnabled();
+  await expect(note).toHaveValue("");
+  await claim.selectOption({ index: 1 });
+  await expect(claim).not.toHaveValue(row.claim_id);
+  await shortcuts[2].click();
+  await expect(label).toHaveValue("unsure");
+  await note.fill("Ghi chú mới");
+  await expect(note).toHaveValue("Ghi chú mới");
 });
 
 for (const theme of ["light", "dark"] as const) {

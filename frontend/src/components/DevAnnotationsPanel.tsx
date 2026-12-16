@@ -157,6 +157,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
                 id="dev-ann-claim"
                 data-testid="dev-ann-claim-select"
                 className="glass-select"
+                disabled={saving}
                 value={selectedClaimId}
                 onChange={(event) => setSelectedClaimId(event.target.value)}
               >
@@ -174,6 +175,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
                 id="dev-ann-label"
                 data-testid="dev-ann-label-select"
                 className="glass-select"
+                disabled={saving}
                 value={label}
                 onChange={(event) => setLabel(event.target.value as AnnotationLabel)}
               >
@@ -191,6 +193,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
                 type="button"
                 data-testid={`dev-ann-quick-${choice}`}
                 className={`annot-btn${label === choice ? ` sel-${choice}` : ""}`}
+                disabled={saving}
                 onClick={() => setLabel(choice)}
               >
                 {choice}
@@ -201,6 +204,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
               data-testid="dev-ann-note-input"
               type="text"
               className="glass-input"
+              disabled={saving}
               style={{ flex: 1, minWidth: "200px" }}
               value={note}
               onChange={(event) => setNote(event.target.value)}
