@@ -82,11 +82,17 @@ Core model deltas this requires (added to `core/models.py` by the implementing t
 ```python
 ContentKind = Literal["full_text", "abstract", "feed_summary", "release_notes", "demo"]
 
+class Article(Record):                 # existing fields +
+    origin_type: Literal["upload", "paste", "web"] = "web"
+    is_pinned: bool = False
+    source_id: str | None = None
+    language: str | None = None
+
 class ProfileFilters(Record):
-    source_ids: list[str] = []        # Source.id allow-list on Article.metadata["source_id"]; stored corpus only,
+    source_ids: list[str] = []        # Source.id allow-list on Article.source_id; stored corpus only,
                                       # articles supplied in the request always pass
     content_kinds: list[ContentKind] = []
-    languages: list[str] = []         # matched on Article.metadata["language"]; untagged articles pass
+    languages: list[str] = []         # matched on Article.language; untagged articles pass
 
 class Profile(Record):                 # existing fields +
     filters: ProfileFilters = ProfileFilters()
@@ -130,8 +136,10 @@ class DigestRun(Record):               # existing fields +
 ```
 
 `ContentKind` is the existing `Article.content_kind` literal, hoisted to a name. `ingestion` turns
-`(Source.kind, Source.locator)` into the HTTPS fetch URL and tags stored-source articles with
-`metadata["source_id"]`.
+`(Source.kind, Source.locator)` into the HTTPS fetch URL and tags stored-source articles with the typed
+`Article.source_id` field. The `articles` table in `0001_init.sql` has dedicated `origin_type` and
+`is_pinned` columns; it has no `source_id` / `language` columns, so the SQL adapters persist those two
+typed fields inside the stored `articles.metadata` JSON and restore them on load (no migration change).
 
 ### 1.3 Owner scoping — constructor-bound
 
@@ -174,7 +182,7 @@ and `veribrief.core`, so the import adds no driver or cycle. Concrete adapters s
 - On upsert: `expires_at = article.fetched_at + retention` (re-upsert refreshes it because `fetched_at` moves).
   Demo rows (`is_demo=True`) always get `expires_at = NULL` (DB check `articles_demo_no_expiry`).
 - `is_pinned` rows are never purged; SQL adapters also keep rows referenced by `collection_articles`. `is_pinned` is
-  set from `Article.metadata["pinned"] is True` on upsert and is never cleared by a later upsert.
+  the typed `Article.is_pinned` field on upsert and is never cleared by a later upsert.
 - Read-time: `articles()` hides `published_at > now` and expired non-pinned rows even before a purge runs.
   `Pipeline.load` additionally applies `options.as_of`.
 - Dataset isolation: `dataset` is derived from `is_demo` (`generated always ... stored` in Postgres). Reads always
@@ -189,7 +197,7 @@ and `veribrief.core`, so the import adds no driver or cycle. Concrete adapters s
 
 ## 3. `origin_type` storage rule
 
-`origin_type` comes from `Article.metadata["origin_type"]` (default `"web"`) until `Article` gains a typed field.
+`origin_type` is the typed `Article.origin_type` field (default `"web"`).
 
 | `origin_type` | `Article.url` / `Evidence.url` | `canonical_url` col | Uniqueness key (upsert conflict target) | `Article.id` |
 |---|---|---|---|---|
@@ -410,10 +418,13 @@ All tests: no network, no keys, only in-memory objects or `tmp_path`; fixed `clo
 
 ---
 
-## 8. Open questions
+## 8. Resolved questions
 
-1. Should `Article` gain typed `origin_type` / `is_pinned` / `source_id` / `language` fields instead of `metadata`
-   keys (touches `core/models.py`)?
-2. Do personalized (user-owned) sources get refreshed by cron, or only on demand when the user runs a brief?
-   This spec assumes cron refreshes shared sources only.
-3. JWT verification method for §5 (Supabase JWKS vs `SUPABASE_JWT_SECRET`) belongs in `docs/API_CONTRACT.md`.
+1. **Typed `Article` fields.** `Article` gains `origin_type: Literal["upload", "paste", "web"] = "web"`,
+   `is_pinned: bool = False`, `source_id: str | None = None` and `language: str | None = None` (§1.2).
+   Storage reads origin and pinning from these typed fields, not from `metadata` keys.
+2. **Cron refresh scope.** `/api/cron/refresh` refreshes shared sources only (`owner_id IS NULL`) and runs
+   `purge_expired(now)` for all owners. User-owned sources are refreshed on demand when that user runs a brief,
+   not by cron.
+3. **JWT verification (Wave 2).** Supabase JWKS with an in-memory cache — issuer, audience, `kid` lookup and
+   refresh-on-unknown-`kid` are specified in `docs/API_CONTRACT.md` §9.

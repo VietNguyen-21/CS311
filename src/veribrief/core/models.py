@@ -43,6 +43,10 @@ class Article(Record):
     content: str = Field(min_length=30)
     content_kind: ContentKind = "full_text"
     is_demo: bool = False
+    origin_type: Literal["upload", "paste", "web"] = "web"
+    is_pinned: bool = False
+    source_id: str | None = None
+    language: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -127,6 +131,9 @@ class DigestItem(Record):
     summary: str = ""
     initial_claims: list[Claim] = Field(default_factory=list)
     claims: list[Claim] = Field(default_factory=list)
+    contradicted_claims: list[Claim] = Field(default_factory=list)
+    match_tier: Literal["in_profile", "filter_fill"] = "in_profile"
+    matched_keywords: list[str] = Field(default_factory=list)
     background: list[dict[str, Any]] = Field(default_factory=list)
     what_changed: str = ""
     translation: str = ""
@@ -199,3 +206,17 @@ class DigestRun(Record):
     metrics: dict[str, Any] = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
+
+
+def public_run(run: DigestRun) -> DigestRun:
+    """Pure public projection of a run: drop decisions/initial_claims, clear
+    summaries/claims per status/verify. Phase 3 services calls this before
+    saving; storage adapters add only the snapshot URL check on top."""
+    snapshot = run.model_copy(deep=True, update={"decisions": []})
+    for item in snapshot.items:
+        if snapshot.status != "completed" or not snapshot.options.verify:
+            item.summary = ""
+        if snapshot.status != "completed":
+            item.claims = []
+        item.initial_claims = []
+    return snapshot

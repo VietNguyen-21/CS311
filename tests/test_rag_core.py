@@ -59,7 +59,7 @@ def corpus() -> list[Article]:
         make_article("orion-copy", "Orion solar microgrid report", f"{LEAD} {FOLLOW_UP}"),
         make_article(
             "solar-sales",
-            "Solar retail prices",
+            "Solar microgrid retail prices",
             "Several retailers lowered the price of rooftop solar panels.",
         ),
         make_article(
@@ -328,7 +328,7 @@ def test_decision_backends_contracts(corpus, profile, monkeypatch):
         return httpx.Response(
             200,
             json={
-                "model": "jev-test",
+                "model": "jev-provider-model",
                 "answers": {"decision": out},
                 "usage": {"input_tokens": 40, "output_tokens": 2},
             },

@@ -34,4 +34,4 @@ def run_rag(
     if credentials is None:
         uses_api = opts.mode in {"auto", "live"} or opts.backend in {"llm", "jev"}
         credentials = Credentials.from_env() if uses_api else Credentials()
-    return Pipeline(articles, profile, opts, credentials, session=session).execute()
+    return Pipeline(articles, profile, opts, credentials, session=session).execute(include_diagnostics=True)

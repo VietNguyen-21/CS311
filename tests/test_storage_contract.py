@@ -360,14 +360,14 @@ def test_web_and_synthetic_origins_have_distinct_keys_and_valid_evidence(repo_fa
     repo = repo_factory()
     web = article("web", url="https://EXAMPLE.org/solar?utm_source=test#top")
     web_canonical = web.model_copy(update={"url": "https://example.org/solar"})
-    paste = article("paste", metadata={"origin_type": "paste"})
-    paste_again = article("paste-again", content=f"  {CONTENT}  ", metadata={"origin_type": "paste"})
-    upload = article("upload", metadata={"origin_type": "upload"})
+    paste = article("paste", origin_type="paste")
+    paste_again = article("paste-again", content=f"  {CONTENT}  ", origin_type="paste")
+    upload = article("upload", origin_type="upload")
     assert repo.upsert_articles([web, web_canonical, paste, paste_again, upload]) == 3
     assert repo.upsert_articles([web_canonical, paste, upload]) == 0
     assert len(repo.articles("live")) == 3
     for stored in repo.articles("live"):
-        origin = stored.metadata.get("origin_type", "web")
+        origin = stored.origin_type
         if origin != "web":
             assert stored.id == stable_id(origin + "\n" + normalize(CONTENT), "a_")
             assert stored.url == f"veribrief://{origin}/{stored.id}"
@@ -407,13 +407,13 @@ def test_retention_default_override_no_expiry_and_demo(repo_factory):
 
 def test_reupsert_refreshes_expiry_and_preserves_pin(repo_factory):
     old = article("old", fetched_at=NOW - 2 * HOUR)
-    pinned = article("pin", fetched_at=NOW - 2 * HOUR, metadata={"pinned": True})
+    pinned = article("pin", fetched_at=NOW - 2 * HOUR, is_pinned=True)
     stale = article("stale", fetched_at=NOW - HOUR)
     repo = repo_factory([old, pinned, stale], retention=HOUR)
     assert [a.id for a in repo.articles()] == ["pin"]
     assert (
         repo.upsert_articles(
-            [old.model_copy(update={"fetched_at": NOW}), pinned.model_copy(update={"metadata": {}})]
+            [old.model_copy(update={"fetched_at": NOW}), pinned.model_copy(update={"is_pinned": False})]
         )
         == 0
     )
@@ -468,7 +468,7 @@ def test_purge_scopes_and_counts_article_rows_only(repo_factory):
         for label, owner in [("shared", None), ("one", OWNER_A), ("two", OWNER_B)]
     ] + [
         article("visible"),
-        article("pinned", fetched_at=NOW - HOUR, metadata={"pinned": True, "owner_id": OWNER_B}),
+        article("pinned", fetched_at=NOW - HOUR, is_pinned=True, metadata={"owner_id": OWNER_B}),
     ]
     owned = repo_factory(rows, owner_id=OWNER_A, retention=HOUR)
     system = repo_factory(rows, retention=HOUR)

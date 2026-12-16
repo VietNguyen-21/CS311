@@ -92,7 +92,7 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
 | `title` | given title → filename (upload) → first sentence truncated to 120 chars | extracted page title |
 | `source` | `"Pasted text"` / original filename (basename only) | hostname |
 | `published_at` | given value, else request receipt time | extracted date, else fetch time |
-| `metadata.origin_type` | `"paste"` / `"upload"` | `"web"` |
+| `origin_type` (typed `Article.origin_type`) | `"paste"` / `"upload"` | `"web"` |
 
 - Identical content within one request collapses to one article (`Pipeline.load` rejects duplicate ids).
 - `published_at > now` → excluded by `load` (existing invariant) and reported as a `warning`.
@@ -257,9 +257,9 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
 | `interests` | list[str] | yes | 1–30 items, each 1–100 chars |
 | `excluded_topics` | list[str] | no | ≤ 30 items, each 1–100 chars |
 | `description` | str | no | ≤ 1000 chars |
-| `filters.source_ids` | list[str] | no | Allow-list of `Source.id`, matched on `Article.metadata["source_id"]`; applies only to stored corpus articles — articles supplied in the request (paste/upload/ad-hoc web) always pass; empty = all |
+| `filters.source_ids` | list[str] | no | Allow-list of `Source.id`, matched on the typed `Article.source_id` field; applies only to stored corpus articles — articles supplied in the request (paste/upload/ad-hoc web) always pass; empty = all |
 | `filters.content_kinds` | list[`Article.content_kind`] | no | `demo` rejected; empty = all |
-| `filters.languages` | list[str] | no | Matched on `Article.metadata["language"]`; untagged articles pass; empty = all |
+| `filters.languages` | list[str] | no | Matched on the typed `Article.language` field; untagged articles pass; empty = all |
 
 `filters` is the persisted `ProfileFilters` (`docs/STORAGE_DESIGN.md`). `services.Workbench` applies it as a
 pre-filter before retrieval; `days` and output `language` are request options (§3.1).
@@ -309,9 +309,10 @@ Auth none. Response `200`:
 ### `GET|POST /api/cron/refresh` (**Wave 2**)
 Vercel Cron issues `GET`; `POST` is accepted for manual triggers. Header `Authorization: Bearer <CRON_SECRET>` compared
 with `hmac.compare_digest`; missing/wrong → `401 unauthorized` (same body either way). No body. This is the only
-route that uses the privileged (RLS-bypassing) DB connection. Fetches enabled shared sources via `SafeFetcher`,
-upserts `web` articles with each source's `retention_hours`, then purges expired non-pinned articles of all owners
-(`docs/STORAGE_DESIGN.md` §1.2).
+route that uses the privileged (RLS-bypassing) DB connection. Fetches enabled shared sources only
+(`owner_id IS NULL`) via `SafeFetcher`, upserts `web` articles with each source's `retention_hours`, then purges
+expired non-pinned articles of all owners (`docs/STORAGE_DESIGN.md` §1.2). User-owned sources are not refreshed
+by cron; they are refreshed on demand when that user runs a brief.
 
 ```json
 {"fetched": 42, "inserted": 17, "updated": 25, "purged": 9,
@@ -352,6 +353,11 @@ CLI (all via `services.Workbench`; names are contract-level):
 - **Auth:** `Authorization: Bearer <Supabase access token (JWT)>`, verified against Supabase JWKS. Repository calls run
   with the user's JWT so RLS (`owner_id = auth.uid()`) applies. RLS-bypassing connections
   (`SUPABASE_SERVICE_ROLE_KEY` or table owner) are used **only** by `/api/cron/refresh`.
+  **JWT verification (binding):** tokens are verified with Supabase JWKS — fetch the project JWKS, look up the signing
+  key by the token header `kid`, verify the RS256 signature, and require `iss` to be the Supabase project issuer
+  (`https://<project-ref>.supabase.co/auth/v1`) and `aud` to be `authenticated` (plus a valid `exp`). The JWKS is
+  cached in memory; on an unknown `kid` the cache is refreshed once and the lookup retried before rejecting with
+  `401 unauthorized`. No shared-secret (`SUPABASE_JWT_SECRET`) fallback.
   Anonymous briefs (§3) keep working without auth on a per-request `MemoryRepository`; nothing from them is written
   to Postgres or added to history.
 - **Persistence:** an authenticated run is stored once at its terminal state as `services.public_run(run)` (strips
@@ -442,7 +448,6 @@ sequenceDiagram
 
 ## 12. Open Questions
 
-1. `origin_type` lives in `Article.metadata["origin_type"]` until `Article` gains a typed field (STORAGE_DESIGN §8).
-2. `RunOptions.mode`/`DigestRun.mode` value `"demo"` for the Local path is a confusing legacy name; renaming is out of
+1. `RunOptions.mode`/`DigestRun.mode` value `"demo"` for the Local path is a confusing legacy name; renaming is out of
    scope here (API exposes `run_mode`).
-3. Retention TTL in Wave 1 runs only through `veribrief refresh` (CLI) since cron is Wave 2 — confirm acceptable.
+2. Retention TTL in Wave 1 runs only through `veribrief refresh` (CLI) since cron is Wave 2 — confirm acceptable.

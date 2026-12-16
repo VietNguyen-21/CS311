@@ -114,6 +114,7 @@ class MemoryRepository:
                 article.id = previous.article.id
             expires_at = _expires_at(article, retention)
             pinned = pinned or (previous is not None and previous.pinned)
+            article.is_pinned = pinned
             rows[key] = _ArticleRow(article, expires_at, pinned)
             ids[article.id] = key
         self._articles[owner] = rows

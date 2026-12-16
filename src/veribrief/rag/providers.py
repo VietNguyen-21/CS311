@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import time
+from collections.abc import Mapping
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel
@@ -13,10 +17,60 @@ from veribrief.core.config import Credentials
 from veribrief.core.models import Usage
 
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
+_REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
+
+
+class _RequestURLFilter(logging.Filter):
+    @staticmethod
+    def _origin(value: str) -> str:
+        try:
+            url = urlsplit(value)
+            host = url.hostname
+        except ValueError:
+            host = None
+        if not host:
+            return "[REDACTED URL]"
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{url.scheme}://{host}"
+
+    def _sanitize_arg(self, value: Any) -> Any:
+        if isinstance(value, httpx.URL) or (isinstance(value, str) and _REQUEST_URL.match(value)):
+            return self._origin(str(value))
+        return value
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, Mapping):
+            record.args = {key: self._sanitize_arg(value) for key, value in record.args.items()}
+        elif record.args:
+            record.args = tuple(self._sanitize_arg(value) for value in record.args)
+        message = record.getMessage()
+        redacted = _REQUEST_URL.sub(lambda match: self._origin(match[0]), message)
+        if redacted != message:
+            record.msg, record.args = redacted, ()
+        return True
+
+
+_request_url_filter = _RequestURLFilter()
+# Parent logger filters do not handle records emitted by httpcore's child loggers.
+for _logger_name in (
+    "httpx", "httpcore", "httpcore.connection", "httpcore.http11", "httpcore.http2",
+    "httpcore.proxy", "httpcore.socks",
+):
+    logging.getLogger(_logger_name).addFilter(_request_url_filter)
 
 
 class ProviderError(RuntimeError):
     """Safe error text; never include HTTP response bodies or authorization values."""
+
+
+def _usage_counts(data: dict, input_key: str, output_key: str) -> tuple[int | None, int | None]:
+    usage = data.get("usage", {})
+    if not isinstance(usage, dict) or any(
+        type(usage[key]) is not int or usage[key] < 0 for key in (input_key, output_key) if key in usage
+    ):
+        raise ProviderError("API returned invalid usage metadata")
+    return usage.get(input_key), usage.get(output_key)
 
 
 class ProviderSession:
@@ -31,6 +85,24 @@ class ProviderSession:
 
     def close(self):
         self.client.close()
+
+    def _reject_secret_echo(self, value: Any) -> None:
+        c = self.credentials
+        path = urlsplit(c.llm_base_url).path
+        secrets = (c.llm_api_key.get_secret_value(), c.jev_api_key.get_secret_value(), c.llm_base_url)
+        if path not in {"", "/", "/v1"}:
+            secrets += (path,)
+
+        pending = [value]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, str) and any(secret and secret in current for secret in secrets):
+                raise ProviderError("API response contained confidential data")
+            if isinstance(current, dict):
+                pending.extend(current)
+                pending.extend(current.values())
+            elif isinstance(current, list):
+                pending.extend(current)
 
     def _post(self, url: str, key: str, payload: dict) -> dict:
         if self.calls >= self.credentials.max_calls:
@@ -49,17 +121,19 @@ class ProviderSession:
             if response.status_code in {429, 500, 502, 503, 504, 529} and attempt < 2:
                 time.sleep(0.3 * 2**attempt)
                 continue
-            if response.status_code >= 300:
+            if not response.is_success:
                 raise ProviderError(
                     f"API returned HTTP {response.status_code}; check key, endpoint and model"
                 )
+            self._reject_secret_echo(response.text)
             try:
                 data = response.json()
+                self._reject_secret_echo(data)
                 if not isinstance(data, dict):
                     raise ValueError
-                return data
             except (ValueError, TypeError):
                 raise ProviderError("API returned invalid JSON") from None
+            return data
         raise ProviderError("API retry limit reached")
 
     def structured(
@@ -90,8 +164,17 @@ class ProviderSession:
             "max_tokens": 3500,
         }
         response = self._post(c.llm_base_url + "/chat/completions", c.llm_api_key.get_secret_value(), payload)
-        usage = response.get("usage", {})
-        inp, out = usage.get("prompt_tokens"), usage.get("completion_tokens")
+        try:
+            choice = response["choices"][0]
+            if choice.get("finish_reason") == "length":
+                raise ValueError
+            content = choice["message"]["content"]
+            # Inspect all decoded fields before the schema can discard or coerce any of them.
+            self._reject_secret_echo(json.loads(content))
+            parsed = schema.model_validate_json(content)
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            raise ProviderError("Model output failed schema validation; nothing was published") from None
+        inp, out = _usage_counts(response, "prompt_tokens", "completion_tokens")
         cost = None
         # Larger model has a distinct price: leave unknown instead of applying the small model tariff.
         if (
@@ -106,29 +189,19 @@ class ProviderSession:
             Usage(
                 stage=stage,
                 provider="openai-compatible",
-                model=response.get("model", model),
+                model=model,
                 input_tokens=inp,
                 output_tokens=out,
                 cost_usd=cost,
                 duration_ms=(time.perf_counter() - started) * 1000,
             )
         )
-        try:
-            text = response["choices"][0]["message"]["content"]
-            if response["choices"][0].get("finish_reason") == "length":
-                raise ValueError("truncated")
-            parsed = schema.model_validate_json(text)
-        except (KeyError, IndexError, TypeError, ValueError):
-            raise ProviderError(
-                f"{stage}: model output failed schema validation; nothing was published"
-            ) from None
         self.responses.append(
             {
                 "stage": stage,
                 "provider": "openai-compatible",
-                "model": response.get("model", model),
-                "output": parsed.model_dump(mode="json"),
-                "usage": usage,
+                "model": model,
+                "usage": {"prompt_tokens": inp, "completion_tokens": out},
             }
         )
         return parsed
@@ -149,13 +222,12 @@ class ProviderSession:
                 raise TypeError
         except (KeyError, TypeError):
             raise ProviderError("Jev returned an invalid answer envelope") from None
-        usage = response.get("usage", {})
-        inp, out = usage.get("input_tokens"), usage.get("output_tokens")
+        inp, out = _usage_counts(response, "input_tokens", "output_tokens")
         self.usage.append(
             Usage(
                 stage=stage,
                 provider="typesafe",
-                model=response.get("model", c.jev_model),
+                model=c.jev_model,
                 input_tokens=inp,
                 output_tokens=out,
                 cost_usd=(
@@ -170,9 +242,8 @@ class ProviderSession:
             {
                 "stage": stage,
                 "provider": "typesafe",
-                "model": response.get("model", c.jev_model),
-                "output": answer,
-                "usage": usage,
+                "model": c.jev_model,
+                "usage": {"input_tokens": inp, "output_tokens": out},
             }
         )
         return answer
