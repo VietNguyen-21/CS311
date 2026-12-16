@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import type { BriefStreamFrame } from "../../src/api/types.ts";
 import { parseSseStream } from "../../src/api/sse.ts";
+import { formatDurationMs } from "../../src/lib/messages.ts";
 import { citation, expectActiveSentence, fillPaste } from "./workbench.ts";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -77,6 +78,15 @@ test("real Local paste SSE completes and all displayed citations match their sou
   const result = frames.find((frame) => frame.event === "result")?.data;
   if (!result) throw new Error("Completed SSE stream did not contain a result");
   expect(result).toMatchObject({ run_mode: "local", verified: true });
+  const ingestIndex = frames.findIndex((frame) => frame.event === "node_finished" && frame.data.node === "ingest");
+  expect(ingestIndex).toBeGreaterThanOrEqual(0);
+  expect(ingestIndex).toBeLessThan(frames.findIndex((frame) => frame.event === "run_started"));
+  const ingest = frames[ingestIndex];
+  if (ingest.event !== "node_finished") throw new Error("Missing ingest duration");
+  const ingestStep = page.getByTestId("step-ingest");
+  await expect(ingestStep).toHaveAttribute("data-status", "ok");
+  await expect(ingestStep.getByText(`· ${formatDurationMs(ingest.data.duration_ms)}`, { exact: true })).toBeVisible();
+  await expect(page.getByTestId("step-editor")).toHaveAttribute("data-status", "skipped");
 
   let checked = 0;
   for (const item of result.items) {

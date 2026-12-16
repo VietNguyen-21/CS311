@@ -216,7 +216,7 @@ type FixtureFrame = {
   ];
 }[BriefStreamFrame["event"]];
 
-function encodeFrames(frames: FixtureFrame[]): string {
+export function encodeFrames(frames: FixtureFrame[]): string {
   return ": ping\n\n" + frames.map(([event, data], seq) =>
     `id: ${seq}\nevent: ${event}\ndata: ${JSON.stringify({ ...data, run_id: runId, seq, ts: timestamp })}\n\n`,
   ).join("");

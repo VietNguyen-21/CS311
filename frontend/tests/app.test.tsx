@@ -1,17 +1,18 @@
+import { File as NodeFile } from "node:buffer";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.tsx";
 import type { BriefRequest } from "../src/api/types.ts";
-import { health, pasteText, successfulSse } from "./fixtures.ts";
+import { encodeFrames, health, makeResult, pasteText, runningSse, successfulSse } from "./fixtures.ts";
 
-function mockApi(devMode = false) {
+function mockApi(devMode = false, stream = () => new Response(successfulSse())) {
   const runs = vi.fn<(init: RequestInit) => void>();
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/health") return Response.json(health(devMode));
     if (url.startsWith("/api/dev/annotations?")) return Response.json([]);
     if (url === "/api/briefs/stream" && init) {
       runs(init);
-      return new Response(successfulSse(), { headers: { "Content-Type": "text/event-stream" } });
+      return stream();
     }
     throw new Error(`Unexpected fetch: ${url}`);
   });
@@ -82,7 +83,93 @@ it("sends the in-memory BYOK values only until Xóa khóa is used", async () => 
   )).toEqual([]);
 });
 
+it("keeps the BYOK key out of the HTML attribute throughout the drawer lifecycle", () => {
+  mockApi();
+  const marker = "fixture-key-for-test-only";
+  render(<App />);
+  const open = () => fireEvent.click(screen.getByTestId("byok-open-btn"));
+  const input = () => screen.getByLabelText("API Key", { exact: true }) as HTMLInputElement;
+  open();
+  const originalInput = input();
+  fireEvent.change(originalInput, { target: { value: marker } });
+  expect(originalInput.hasAttribute("value")).toBe(false);
+  fireEvent.click(screen.getByTestId("byok-save-btn"));
+  expect(originalInput.value === "").toBe(true);
+  open();
+  expect(input().value === marker).toBe(true);
+  expect(input().hasAttribute("value")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Hiện API Key" }));
+  expect(input().value === marker).toBe(true);
+  expect(input().hasAttribute("value")).toBe(false);
+  fireEvent.click(screen.getByTestId("byok-clear-btn"));
+  expect(input().value === "").toBe(true);
+  expect(input().hasAttribute("value")).toBe(false);
+});
+
+it.each([false, true])("reports premature SSE EOF (result present: %s)", async (withResult) => {
+  mockApi(false, () => new Response(runningSse() + (withResult ? encodeFrames([["result", makeResult()]]) : "")));
+  render(<App />);
+  fillPaste();
+  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
+  expect(screen.queryByTestId("export-copy-md")).toBeNull();
+  expect(screen.getByTestId("step-verifier").dataset.status).toBe("failed");
+});
+
+it.each(["failed", "cancelled"] as const)("preserves %s done despite trailing result and second done", async (status) => {
+  mockApi(false, () => new Response(runningSse() + encodeFrames([
+    ["done", { status, duration_ms: 30 }],
+    ["result", makeResult()],
+    ["done", { status: "completed", duration_ms: 40 }],
+  ])));
+  render(<App />);
+  fillPaste();
+  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  await screen.findByTestId(status === "failed" ? "error-banner" : "cancelled-banner");
+  expect(screen.queryByTestId("export-copy-md")).toBeNull();
+  expect(screen.getByTestId("step-verifier").dataset.status).not.toBe("running");
+});
+
+it("rejects completed done when the only result follows it", async () => {
+  mockApi(false, () => new Response(encodeFrames([
+    ["done", { status: "completed", duration_ms: 30 }],
+    ["result", makeResult()],
+  ])));
+  render(<App />);
+  fillPaste();
+  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
+  expect(screen.queryByTestId("export-copy-md")).toBeNull();
+});
+
+it("ends active steps when the stream transport fails", async () => {
+  let disconnect!: () => void;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(runningSse()));
+      disconnect = () => controller.error(new TypeError("Connection lost"));
+    },
+  });
+  mockApi(false, () => new Response(body));
+  render(<App />);
+  fillPaste();
+  fireEvent.click(screen.getByTestId("run-brief-btn"));
+  await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
+  disconnect();
+  await screen.findByTestId("error-banner");
+  expect(screen.getByTestId("step-verifier").dataset.status).toBe("failed");
+});
+
 describe("upload", () => {
+  beforeEach(async () => {
+    // Response uses Node's web APIs in jsdom. Use matching native multipart inputs.
+    const form = await new Response("", {
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    }).formData();
+    vi.stubGlobal("FormData", form.constructor);
+    vi.stubGlobal("File", NodeFile);
+  });
+
   function selectFiles(files: File[]) {
     fireEvent.click(screen.getByTestId("tab-upload"));
     fireEvent.change(screen.getByTestId("upload-file-input"), { target: { files } });
@@ -98,9 +185,7 @@ describe("upload", () => {
     await submit();
 
     const [request] = runs.mock.calls[0];
-    expect(new Headers(request.headers).has("Content-Type")).toBe(false);
-    expect(request.body).toBeInstanceOf(FormData);
-    const form = request.body as FormData;
+    const form = await new Response(request.body, { headers: request.headers }).formData();
     const payload = JSON.parse(String(form.get("request"))) as BriefRequest;
     const fields = payload.inputs.map((input) => {
       if (input.origin_type !== "upload") throw new Error("Expected an upload input");
@@ -120,7 +205,7 @@ describe("upload", () => {
   it.each([
     { name: "wrong extension", files: [new File([pasteText], "brief.pdf")],
       message: /không đúng định dạng \(\.txt hoặc \.md\)/ },
-    { name: "larger than 1 MB", files: [new File([new Uint8Array(1_048_577)], "large.md")],
+    { name: "larger than 1 MB", files: [new File([new Uint8Array(1_000_001)], "large.md")],
       message: /vượt quá giới hạn 1 MB mỗi tệp/ },
   ])("rejects a file with $name before fetch", async ({ files, message }) => {
     const { runs } = mockApi();
@@ -132,14 +217,32 @@ describe("upload", () => {
     await screen.findByText(/Vui lòng chọn ít nhất/);
   });
 
+  it("accepts a file of exactly 1,000,000 bytes", async () => {
+    const { runs } = mockApi();
+    render(<App />);
+    selectFiles([new File([new Uint8Array(1_000_000)], "large.md")]);
+    await submit();
+    expect(runs).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains when multipart overhead brings the whole request over 4 MB", async () => {
+    const { runs } = mockApi();
+    render(<App />);
+    selectFiles(Array.from({ length: 4 }, (_, i) => new File([new Uint8Array(1_000_000)], `tệp-${i}.txt`)));
+    fireEvent.click(screen.getByTestId("run-brief-btn"));
+    expect((await screen.findByTestId("error-banner")).textContent).toContain("4 MB toàn yêu cầu");
+    expect(runs).not.toHaveBeenCalled();
+  });
+
   it("rejects the eleventh file and uploads only the ten accepted files", async () => {
     const { runs } = mockApi();
     render(<App />);
     selectFiles(Array.from({ length: 11 }, (_, index) => new File([pasteText], `brief-${index}.txt`)));
     expect(screen.getByText("Chỉ được tải tối đa 10 tệp trong một lần chạy.")).toBeTruthy();
     await submit();
-    const form = runs.mock.calls[0][0].body as FormData;
-    const files = [...form.values()].filter((entry): entry is File => entry instanceof File);
+    const [request] = runs.mock.calls[0];
+    const form = await new Response(request.body, { headers: request.headers }).formData();
+    const files = [...form.values()].filter((entry): entry is File => typeof entry !== "string");
     expect(files).toHaveLength(10);
     expect(files.map(({ name }) => name)).not.toContain("brief-10.txt");
   });

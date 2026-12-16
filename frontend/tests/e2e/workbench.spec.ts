@@ -219,6 +219,9 @@ test("Hủy closes an open SSE connection and shows a neutral state", async ({ p
     await page.getByTestId("step-verifier").scrollIntoViewIfNeeded();
     await capture(page, "running");
     await cancelRun(page);
+    const stepper = page.getByTestId("pipeline-stepper");
+    await expect(stepper.locator('[data-status="running"], .animate-spin')).toHaveCount(0);
+    await expect(stepper).not.toContainText(/đang chạy/i);
     await expect(page.getByTestId("error-banner")).toHaveCount(0);
     await expect(page.getByTestId("export-copy-md")).toHaveCount(0);
     await expect(page.getByTestId("run-brief-btn")).toBeEnabled();
@@ -325,6 +328,30 @@ test("BYOK modal traps focus as a native modal dialog and restores focus to the 
   await page.keyboard.press("Escape");
   await expect(modal).toHaveCount(0);
   await expect(webByokBtn).toBeFocused();
+});
+
+test("BYOK key stays out of the HTML attribute in the production build (FE-01)", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+  const marker = "fixture-key-for-test-only";
+  const opener = page.getByTestId("byok-open-btn");
+  const key = page.locator("#byok-api-key");
+  const hasValueAttribute = () => key.evaluate((input) => input.hasAttribute("value"));
+  const hasMarker = () => key.evaluate((input: HTMLInputElement, expected) => input.value === expected, marker);
+
+  await opener.click();
+  await key.pressSequentially(marker);
+  expect(await hasValueAttribute()).toBe(false);
+  await page.getByTestId("byok-save-btn").click();
+  await opener.click();
+  expect(await hasMarker()).toBe(true);
+  expect(await hasValueAttribute()).toBe(false);
+  await page.getByRole("button", { name: "Hiện API Key" }).click();
+  expect(await hasMarker()).toBe(true);
+  expect(await hasValueAttribute()).toBe(false);
+  await page.getByTestId("byok-clear-btn").click();
+  expect(await key.evaluate((input: HTMLInputElement) => input.value === "")).toBe(true);
+  expect(await hasValueAttribute()).toBe(false);
 });
 
 test("120-character unbroken tokens wrap inside their own containers without clipping (FE-11)", async ({ page }) => {
