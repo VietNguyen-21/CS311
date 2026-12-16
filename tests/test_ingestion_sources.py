@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ipaddress
+import xml.etree.ElementTree as ET
 from datetime import UTC, datetime
 
 import httpx
@@ -395,3 +396,155 @@ def test_at_most_fifty_articles_per_source():
     assert result.articles[0].url == "https://news.example/story-0"
     assert result.articles[-1].url == "https://news.example/story-49"
     assert result.warnings == []
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "<!DOCTYPE rss><rss><channel/></rss>".encode("utf-16"),
+        b'<?xml version="1.0" encoding="unknown"?><rss><channel/></rss>',
+        b'<?xml version="1.0" encoding="iso-8859-1"?><rss><channel/></rss>',
+        b"<rss>\x00<channel/></rss>",
+        b"<rss>\xff<channel/></rss>",
+        b"<!doctype rss><rss><channel/></rss>",
+        b'<!  EnTiTy sample "plain"><rss><channel/></rss>',
+    ],
+    ids=["utf16", "unknown", "latin1", "nul", "bad-utf8", "doctype", "spaced-entity"],
+)
+def test_xml_is_validated_before_elementtree(monkeypatch, payload):
+    original = ET.fromstring
+    calls = []
+
+    def spy(xml):
+        calls.append(xml)
+        return original(xml)
+
+    monkeypatch.setattr(ET, "fromstring", spy)
+    result = fetch_with(feed_handler(payload), make_source("rss", "https://origin.example/feed.xml"))
+    assert calls == []
+    assert result.articles == []
+    assert result.warnings == [{"code": "feed_rejected", "index": 0}]
+
+
+def test_elementtree_receives_the_validated_utf8_text_without_bom(monkeypatch):
+    original = ET.fromstring
+    calls = []
+
+    def spy(xml):
+        calls.append(xml)
+        return original(xml)
+
+    monkeypatch.setattr(ET, "fromstring", spy)
+    feed = rss_feed(rss_item("Tiếng Việt", "https://news.example/first"))
+    result = fetch_with(
+        feed_handler(b"\xef\xbb\xbf" + feed), make_source("rss", "https://origin.example/feed.xml")
+    )
+    assert calls == [feed.decode()]
+    assert [article.title for article in result.articles] == ["Tiếng Việt"]
+
+
+def test_arxiv_uses_valid_abstract_link_then_abstract_id_and_skips_pdf_only_entries():
+    def entry(title, links, id_url=""):
+        return (
+            f"<entry><title>{title}</title><id>{id_url}</id>{links}"
+            f"<published>2026-12-10T02:00:00Z</published><summary>{BODY}</summary></entry>"
+        )
+
+    pdf = '<link rel="related" href="https://arxiv.org/pdf/2601.00001"/>'
+    offsite = '<link href="https://other.example/abs/2601.00001"/>'
+    abstract_link = '<link href="https://arxiv.org/abs/2601.00003"/>'
+    id_url = "https://arxiv.org/abs/2601.00001"
+    feed = (
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        + entry("ID fallback", pdf + offsite, id_url)
+        + entry("PDF only", pdf)
+        + entry("Link priority", pdf + abstract_link, "https://arxiv.org/abs/2601.00002")
+        + "</feed>"
+    ).encode()
+    result = fetch_with(
+        feed_handler(feed, "application/atom+xml", path="/api/query"), make_source("arxiv", "cs.CL")
+    )
+    expected = [id_url, "https://arxiv.org/abs/2601.00003"]
+    assert [article.title for article in result.articles] == ["ID fallback", "Link priority"]
+    assert [(article.url, article.id) for article in result.articles] == [
+        (url, stable_id(url, "a_")) for url in expected
+    ]
+
+
+def test_atom_xhtml_preserves_visible_text_and_extracts_html_titles():
+    feed = (
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        '<entry><title type="html">&lt;b&gt;Rich title&lt;/b&gt;</title>'
+        '<link href="https://news.example/rich"/><updated>2026-12-15T07:00:00Z</updated>'
+        '<summary type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">'
+        f"<nav>Boilerplate</nav><p>{BODY} <b>Inline emphasis.</b></p><script>Hidden text</script>"
+        "</div></summary></entry>"
+        '<entry><title type="text">The literal &lt;b&gt; label</title>'
+        '<link href="https://news.example/plain"/><updated>2026-12-15T07:00:00Z</updated>'
+        f'<summary type="text">{BODY} The literal &lt;b&gt; label remains.</summary></entry></feed>'
+    ).encode()
+    result = fetch_with(
+        feed_handler(feed, "application/atom+xml"), make_source("rss", "https://origin.example/feed.xml")
+    )
+    rich, plain = result.articles
+    assert (rich.title, rich.content) == ("Rich title", f"{BODY} Inline emphasis.")
+    assert (plain.title, plain.content) == ("The literal <b> label", f"{BODY} The literal <b> label remains.")
+
+
+@pytest.mark.parametrize("kind", ["atom", "rss"])
+def test_unconvertible_feed_dates_do_not_stop_later_entries(kind):
+    if kind == "atom":
+        feed = (
+            '<feed xmlns="http://www.w3.org/2005/Atom">'
+            '<entry><title>Bad date</title><link href="https://news.example/bad"/>'
+            f"<updated>0001-01-01T00:00:00+01:00</updated><summary>{BODY}</summary></entry>"
+            '<entry><title>Valid</title><link href="https://news.example/valid"/>'
+            f"<updated>2026-12-15T07:00:00Z</updated><summary>{BODY}</summary></entry></feed>"
+        ).encode()
+    else:
+        feed = rss_feed(
+            rss_item("Bad date", "https://news.example/bad", date="Fri, 31 Dec 9999 23:59:59 -0100")
+            + rss_item("Valid", "https://news.example/valid")
+        )
+    result = fetch_with(feed_handler(feed), make_source("rss", "https://origin.example/feed.xml"))
+    assert [(article.title, article.published_at) for article in result.articles] == [
+        ("Valid", RSS_PUBLISHED)
+    ]
+    assert result.warnings == []
+
+
+@pytest.mark.parametrize("first_fails", [True, False])
+def test_empty_releases_validators_do_not_prevent_next_readme_refresh(first_fails):
+    readme_versions = []
+
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.url.path.endswith("/releases"):
+            if "If-None-Match" in request.headers:
+                return httpx.Response(304)
+            return httpx.Response(
+                200,
+                json=[],
+                headers={"ETag": '"empty"', "Last-Modified": RSS_DATE, "Content-Type": "application/json"},
+            )
+        assert request.url.path.endswith("/readme")
+        assert "If-None-Match" not in request.headers and "If-Modified-Since" not in request.headers
+        readme_versions.append(f"{BODY} Version {len(readme_versions) + 1}.")
+        if first_fails and len(readme_versions) == 1:
+            return httpx.Response(500)
+        return httpx.Response(200, text=readme_versions[-1], headers={"Content-Type": "text/plain"})
+
+    source = make_source("github", "octo/hello")
+    with fetcher_for(route) as fetcher:
+        first = fetch_source(fetcher, source, now=NOW)
+        refreshed = fetch_source(fetcher, source, now=NOW, etag=first.etag, last_modified=first.last_modified)
+    assert (first.etag, first.last_modified, refreshed.etag, refreshed.last_modified) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    assert not refreshed.not_modified
+    assert len(readme_versions) == 2
+    assert refreshed.articles[0].content == readme_versions[1]

@@ -3,7 +3,9 @@ from __future__ import annotations
 import gzip
 import ipaddress
 import socket
+import tracemalloc
 from datetime import UTC, datetime, timedelta
+from time import perf_counter
 
 import httpx
 import pytest
@@ -432,3 +434,188 @@ def test_supported_claim_passes_evidence_gate_for_synthetic_paste_url():
     claim = Claim(id="cl_1", text=evidence.quote, verdict="supported", evidence=[evidence])
     assert evidence.url.startswith("veribrief://paste/")
     assert validate_evidence(claim, {article.id: article})
+
+
+@pytest.mark.parametrize("path", ["/folder/../story", "/start"])
+def test_robots_uses_effective_path_for_direct_and_redirected_urls(path):
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return text_response("User-agent: *\nDisallow: /story")
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"Location": "https://origin.example/folder/../story"})
+        pytest.fail("The transport received a disallowed path")
+
+    with fetcher_for(route) as fetcher:
+        with pytest.raises(FetchError) as error:
+            fetcher.fetch(f"https://origin.example{path}")
+    assert error.value.code == "robots_disallowed"
+
+
+def test_effective_web_url_and_identity_agree_for_aliases_and_redirects():
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"Location": "https://origin.example/folder/../story"})
+        assert request.url.path == "/story"
+        return text_response()
+
+    paths = ["/folder/../story", "/start", "/story"]
+    with fetcher_for(route) as fetcher:
+        articles, warnings = from_web(fetcher, [f"https://origin.example{path}" for path in paths], now=NOW)
+    assert warnings == []
+    assert [(article.url, article.id) for article in articles] == [(URL, stable_id(URL, "a_"))]
+
+
+def test_relative_redirect_resolves_against_effective_path():
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if request.url.path == "/":
+            return httpx.Response(302, headers={"Location": "story"})
+        assert request.url.path == "/story"
+        return text_response()
+
+    with fetcher_for(route) as fetcher:
+        assert fetcher.fetch("https://origin.example/folder/..").url == URL
+
+
+@pytest.mark.parametrize("robots", [False, True], ids=["article", "robots"])
+def test_gzip_overflow_stays_near_byte_budget_and_closes_early(robots):
+    cap = 2_000_000
+    compressed = gzip.compress(b"a" * 3_000_000)
+    stream = RecordingStream([compressed, b"unread"])
+
+    def route(request):
+        if not robots and request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        assert request.url.path == ("/robots.txt" if robots else "/story")
+        return httpx.Response(
+            200, headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"}, stream=stream
+        )
+
+    with fetcher_for(route, max_bytes=cap) as fetcher:
+        tracemalloc.start()
+        try:
+            with pytest.raises(FetchError) as error:
+                fetcher.fetch(URL)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+    assert error.value.code == ("robots_disallowed" if robots else "fetch_failed")
+    assert stream.closed and stream.seen == 1
+    assert peak < cap + 256_000
+
+
+@pytest.mark.parametrize(
+    "kind", ["raw_overflow", "truncated", "trailing", "negative_length", "bad_length", "deflate"]
+)
+def test_rejects_incomplete_or_invalid_gzip_and_invalid_wire_bounds(kind):
+    compressed = gzip.compress(b"a")
+    encoding = "gzip"
+    chunks = [compressed]
+    length = None
+    if kind == "raw_overflow":
+        large_wire = gzip.compress(b"a" * 64, compresslevel=0)
+        chunks = [large_wire[:64], large_wire[64:]]
+    elif kind == "truncated":
+        chunks = [compressed[:-1]]
+    elif kind == "trailing":
+        chunks = [compressed + b"tail"]
+    elif kind == "negative_length":
+        length = "-1"
+    elif kind == "bad_length":
+        length = "+21"
+    else:
+        encoding = "deflate"
+    headers = {"Content-Type": "text/plain", "Content-Encoding": encoding}
+    if length is not None:
+        headers["Content-Length"] = length
+    stream = RecordingStream(chunks)
+
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, headers=headers, stream=stream)
+
+    with fetcher_for(route, max_bytes=64) as fetcher:
+        with pytest.raises(FetchError) as error:
+            fetcher.fetch(URL)
+    assert error.value.code == "fetch_failed"
+    assert stream.closed
+
+
+def test_split_gzip_stream_at_decoded_limit_is_accepted():
+    content = TEXT.encode() * 4
+    compressed = gzip.compress(content)
+    stream = RecordingStream([compressed[i : i + 3] for i in range(0, len(compressed), 3)])
+
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        assert request.headers["Accept-Encoding"] == "gzip, identity"
+        return httpx.Response(
+            200, headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"}, stream=stream
+        )
+
+    with fetcher_for(route, max_bytes=len(content)) as fetcher:
+        assert fetcher.fetch(URL).content == content
+
+
+@pytest.mark.parametrize("section", ["article", "header"])
+def test_extractor_work_stays_bounded_with_deep_nesting(section):
+    depth = 20_000
+    elements = ["<br>"] if section == "article" else ["<time></time>"] * depth
+    html = f"<{section}>" * depth + "".join(elements) + f"</{section}>" * depth + "<body>Visible</body>"
+    if section == "article":
+        html = html.replace("<br>", "<br>Visible", 1)
+    start = perf_counter()
+    result = extract_html(html)
+    assert result.text == "Visible"
+    assert perf_counter() - start < 3.0
+
+
+def test_web_uses_fetch_time_when_html_date_cannot_be_converted_to_utc():
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        html = f'<article><time datetime="0001-01-01T00:00:00+01:00">{TEXT}</time></article>'
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    with fetcher_for(route) as fetcher:
+        articles, warnings = from_web(fetcher, [URL], now=NOW)
+    assert warnings == []
+    assert articles[0].published_at == NOW
+
+
+def test_conditional_validators_stop_at_origin_change_and_never_reach_robots():
+    tag = '"opaque"'
+    modified = "Tue, 15 Dec 2026 00:00:00 GMT"
+    seen = []
+
+    def route(request):
+        host, path = request.headers["Host"], request.url.path
+        seen.append(
+            (host, path, request.headers.get("If-None-Match"), request.headers.get("If-Modified-Since"))
+        )
+        if path == "/robots.txt":
+            return httpx.Response(404)
+        if path == "/story":
+            return httpx.Response(302, headers={"Location": "https://origin.example:443/same"})
+        if path == "/same":
+            return httpx.Response(302, headers={"Location": "https://other.example/return"})
+        if path == "/return":
+            return httpx.Response(302, headers={"Location": "https://origin.example/final"})
+        return text_response()
+
+    with fetcher_for(route) as fetcher:
+        assert fetcher.fetch(URL, etag=tag, last_modified=modified).status_code == 200
+    assert seen == [
+        ("origin.example", "/robots.txt", None, None),
+        ("origin.example", "/story", tag, modified),
+        ("origin.example:443", "/same", tag, modified),
+        ("other.example", "/robots.txt", None, None),
+        ("other.example", "/return", None, None),
+        ("origin.example", "/final", None, None),
+    ]

@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+import zlib
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from ipaddress import IPv4Address, IPv6Address, ip_address
@@ -33,6 +34,10 @@ _CONTENT_TYPES = (
     "application/json",
 )
 _DEFAULT_ACCEPT = ", ".join(_CONTENT_TYPES)
+_VALIDATORS = {"If-None-Match", "If-Modified-Since"}
+_GZIP_WBITS = 16 + zlib.MAX_WBITS
+# Small input slices also bound short-lived output from a single zlib call.
+_GZIP_INPUT_SLICE = 64
 _Resolver = Callable[[str], Iterable[IPv4Address | IPv6Address | str]]
 
 
@@ -59,10 +64,7 @@ class _Target:
     pinned_url: httpx.URL
     host: str
     authority: str
-
-    @property
-    def origin(self) -> str:
-        return f"{self.pinned_url.scheme}://{self.authority}"
+    origin: str
 
 
 class SafeFetcher:
@@ -128,7 +130,9 @@ class SafeFetcher:
             authority = f"[{host}]" if ":" in host else host
             if port is not None:
                 authority = f"{authority}:{port}"
-            return _Target(canonical, original.copy_with(host=str(ip)), host, authority)
+            effective_url = f"{original.scheme}://{authority}{original.raw_path.decode('ascii')}"
+            origin = f"{original.scheme}://{original.netloc.decode('ascii')}"
+            return _Target(effective_url, original.copy_with(host=str(ip)), host, authority, origin)
         except Exception:
             raise FetchError("fetch_blocked") from None
 
@@ -148,9 +152,13 @@ class SafeFetcher:
         return parser
 
     def _fetch(self, url: str, headers: dict[str, str], *, robots: bool = False) -> FetchResult:
+        previous_origin = None
         try:
             for _ in range(self._max_redirects + 1):
                 target = self._pin(url)
+                if previous_origin is not None and previous_origin != target.origin:
+                    headers = {name: value for name, value in headers.items() if name not in _VALIDATORS}
+                previous_origin = target.origin
                 if not robots and not self._robots_policy(target.origin).can_fetch(
                     self._user_agent, target.url
                 ):
@@ -162,7 +170,7 @@ class SafeFetcher:
                         **headers,
                         "Host": target.authority,
                         "User-Agent": self._user_agent,
-                        "Accept-Encoding": "gzip",
+                        "Accept-Encoding": "gzip, identity",
                     },
                     extensions={"sni_hostname": target.host},
                 ) as response:
@@ -173,7 +181,7 @@ class SafeFetcher:
                             raise FetchError("fetch_blocked") from None
                         continue
                     return self._result(target.url, response, robots=robots)
-        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError, zlib.error):
             raise FetchError("fetch_failed") from None
         raise FetchError("fetch_failed")
 
@@ -198,13 +206,47 @@ class SafeFetcher:
         )
 
     def _read(self, response: httpx.Response) -> bytes:
-        if int(response.headers.get("Content-Length", 0)) > self._max_bytes:
+        length = response.headers.get("Content-Length")
+        if length is not None and (
+            not length.isascii() or not length.isdecimal() or int(length) > self._max_bytes
+        ):
             raise FetchError("fetch_failed")
-        if response.headers.get("Content-Encoding", "identity").strip().lower() not in {"gzip", "identity"}:
+        encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
+        if encoding not in {"gzip", "identity"}:
             raise FetchError("fetch_failed")
-        content = bytearray()
-        for chunk in response.iter_bytes():
-            if len(content) + len(chunk) > self._max_bytes:
+        if response.is_stream_consumed:
+            # Injected transports can supply a buffered identity response.
+            if encoding != "identity" or len(response.content) > self._max_bytes:
                 raise FetchError("fetch_failed")
-            content.extend(chunk)
-        return bytes(content)
+            return response.content
+        chunks = self._wire_chunks(response)
+        return self._gunzip(chunks) if encoding == "gzip" else b"".join(chunks)
+
+    def _wire_chunks(self, response: httpx.Response) -> Iterator[bytes]:
+        total = 0
+        for chunk in response.iter_raw():
+            total += len(chunk)
+            if total > self._max_bytes:
+                raise FetchError("fetch_failed")
+            yield chunk
+
+    def _gunzip(self, chunks: Iterable[bytes]) -> bytes:
+        decoder = zlib.decompressobj(_GZIP_WBITS)
+        content: list[bytes] = []
+        remaining = self._max_bytes
+        for chunk in chunks:
+            for offset in range(0, len(chunk), _GZIP_INPUT_SLICE):
+                pending = chunk[offset : offset + _GZIP_INPUT_SLICE]
+                while pending:
+                    if decoder.eof:
+                        decoder = zlib.decompressobj(_GZIP_WBITS)
+                    decoded = decoder.decompress(pending, max_length=remaining + 1)
+                    if len(decoded) > remaining:
+                        raise FetchError("fetch_failed")
+                    if decoded:
+                        content.append(decoded)
+                        remaining -= len(decoded)
+                    pending = decoder.unused_data
+        if not decoder.eof:
+            raise FetchError("fetch_failed")
+        return b"".join(content)

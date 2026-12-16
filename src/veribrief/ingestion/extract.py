@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 
 from veribrief.core.text import normalize
@@ -65,8 +66,8 @@ def _aware_date(value: str | None) -> datetime | None:
     if value:
         try:
             timestamp = datetime.fromisoformat(value.strip())
-            return timestamp if timestamp.utcoffset() is not None else None
-        except ValueError:
+            return timestamp.astimezone(UTC) if timestamp.utcoffset() is not None else None
+        except (ValueError, OverflowError):
             pass
     return None
 
@@ -75,7 +76,9 @@ class _Extractor(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._omitted: list[str] = []
+        self._inert_depth = 0
         self._active: list[str] = []
+        self._active_counts = dict.fromkeys(_REGIONS, 0)
         self._parts: dict[str, list[str | None]] = {"fragment": []}
         self._in_head = False
         self._in_title = False
@@ -90,12 +93,14 @@ class _Extractor(HTMLParser):
             if not self._omitted:
                 self._append(None)
             self._omitted.append(tag)
+            self._inert_depth += int(tag in _INERT)
         if self._omitted:
-            if tag == "time" and _INERT.isdisjoint(self._omitted):
+            if tag == "time" and self._inert_depth == 0:
                 self._metadata(tag, dict(attrs))
             return
         if tag in _REGIONS:
             self._active.append(tag)
+            self._active_counts[tag] += 1
             self._parts.setdefault(tag, [])
         if tag in _BLOCKS:
             self._append(None)
@@ -121,6 +126,7 @@ class _Extractor(HTMLParser):
         if self._omitted:
             if tag == self._omitted[-1]:
                 self._omitted.pop()
+                self._inert_depth -= int(tag in _INERT)
             return
         if tag == "title":
             self._in_title = False
@@ -130,6 +136,7 @@ class _Extractor(HTMLParser):
             self._append(None)
         if self._active and tag == self._active[-1]:
             self._active.pop()
+            self._active_counts[tag] -= 1
 
     def handle_data(self, data: str) -> None:
         if self._omitted:
@@ -148,8 +155,9 @@ class _Extractor(HTMLParser):
 
     def _append(self, part: str | None) -> None:
         self._parts["fragment"].append(part)
-        for tag in set(self._active):
-            self._parts[tag].append(part)
+        for tag, count in self._active_counts.items():
+            if count:
+                self._parts[tag].append(part)
 
     def result(self) -> ExtractedText:
         region = next((tag for tag in _REGIONS if tag in self._parts), "fragment")
@@ -179,6 +187,29 @@ def extract_html(html: str) -> ExtractedText:
     parser.feed(html)
     parser.close()
     return parser.result()
+
+
+def extract_xhtml(element: ET.Element) -> str:
+    """Walk a parsed feed fragment through the HTML extraction rules."""
+    parser = _Extractor()
+    stack = [(element, iter(element))]
+    if element.text:
+        parser.handle_data(element.text)
+    while stack:
+        parent, children = stack[-1]
+        child = next(children, None)
+        if child is None:
+            stack.pop()
+            if stack:
+                parser.handle_endtag(parent.tag.rsplit("}", 1)[-1].lower())
+                if parent.tail:
+                    parser.handle_data(parent.tail)
+            continue
+        parser.handle_starttag(child.tag.rsplit("}", 1)[-1].lower(), list(child.attrib.items()))
+        if child.text:
+            parser.handle_data(child.text)
+        stack.append((child, iter(child)))
+    return parser.result().text
 
 
 def normalize_lines(text: str) -> str:

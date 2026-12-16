@@ -9,7 +9,7 @@ from typing import Literal, NotRequired, TypedDict
 from urllib.parse import urlsplit
 
 from veribrief.core.models import Article, stable_id
-from veribrief.core.text import canonical_url, normalize, sentences
+from veribrief.core.text import normalize, sentences
 
 from .extract import extract_document, normalize_lines
 from .fetcher import FetchError, FetchResult, SafeFetcher
@@ -145,7 +145,7 @@ def from_web(fetcher: SafeFetcher, urls: Sequence[str], *, now: datetime) -> _No
 
 def article_from_fetch(result: FetchResult, *, now: datetime) -> Article:
     """Normalize a fetched web result, including when the caller handles validators."""
-    url = canonical_url(result.url)
+    url = result.url
     hostname = urlsplit(url).hostname or ""
     extracted = extract_document(result.content, result.content_type)
     _check_article(normalize(extracted.text), extracted.published_at, now)
