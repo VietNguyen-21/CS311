@@ -1,0 +1,433 @@
+"""Shared repository queries, written with SQLite placeholders and schema names."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
+from datetime import datetime, timedelta
+from typing import Any, Literal, Protocol
+from uuid import UUID, uuid4
+
+from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source
+from veribrief.core.text import canonical_url
+from veribrief.storage._common import (
+    _SOURCE_ID_CONFLICT,
+    _article_key,
+    _article_metadata,
+    _content_hash,
+    _expires_at,
+    _new_feedback,
+    _retention_delta,
+    _run_key,
+    _run_metrics,
+)
+from veribrief.storage._sql_corpus import (
+    ARTICLE_FIELDS,
+    delete_expired_articles,
+    select_articles,
+    upsert_article,
+)
+
+_OWNED = "(owner_id = ? or (owner_id is null and ?))"
+_INSERT_SOURCE = """insert into main.sources
+    (id, owner_id, kind, locator, retention_hours, name, enabled, created_at)"""
+
+
+class _Cursor(Protocol):
+    @property
+    def rowcount(self) -> int: ...
+
+    def fetchone(self) -> tuple | None: ...
+    def fetchall(self) -> Sequence[tuple]: ...
+
+
+_Execute = Callable[[str, tuple], _Cursor]
+
+
+class _SQLRepository(ABC):
+    _conflict_owner = "owner_id"
+    _article_position = "article_id"
+    _stores_dataset = False
+    _feedback_order = "created_at, id"
+    _feedback_error: type[Exception] = ValueError
+    _profile_requires_owner = False
+
+    def __init__(self, owner_id: UUID | None, retention: timedelta | None, clock: Callable[[], datetime]):
+        if retention is not None and retention <= timedelta(0):
+            raise ValueError("Retention must be positive")
+        self._owner_id = str(owner_id) if owner_id is not None else None
+        self._owner_params = (self._owner_id, self._owner_id is None)
+        self._retention = retention
+        self._clock = clock
+
+    @abstractmethod
+    def _transaction(
+        self, *, write: bool = False, corpus: bool = False
+    ) -> AbstractContextManager[_Execute]: ...
+
+    @staticmethod
+    @abstractmethod
+    def _time(value: datetime | None) -> datetime | str | None: ...
+
+    @staticmethod
+    @abstractmethod
+    def _encode_json(value: Any) -> Any: ...
+
+    @staticmethod
+    @abstractmethod
+    def _decode_json(value: Any) -> Any: ...
+
+    def _encode_array(self, value: list[str]) -> Any:
+        return self._encode_json(value)
+
+    def _decode_array(self, value: Any) -> list[str]:
+        return self._decode_json(value)
+
+    def articles(self, dataset: str | None = None) -> list[Article]:
+        with self._transaction(corpus=True) as execute:
+            now = self._time(self._clock())
+            params = (self._owner_id, now, now) + ((dataset,) if dataset is not None else ())
+            rows = execute(
+                select_articles(self._article_position, filter_dataset=dataset is not None), params
+            ).fetchall()
+            return [
+                Article(
+                    **dict(zip(ARTICLE_FIELDS, row[:-1], strict=True)), metadata=self._decode_json(row[-1])
+                )
+                for row in rows
+            ]
+
+    def upsert_articles(self, articles: Sequence[Article], retention_hours: int | None = None) -> int:
+        with self._transaction(write=True) as execute:
+            retention = _retention_delta(self._retention, retention_hours)
+            return sum(self._upsert_article(execute, article, retention) for article in articles)
+
+    def _upsert_article(self, execute: _Execute, article: Article, retention: timedelta | None) -> bool:
+        owner, origin, pinned = _article_metadata(article, self._owner_id)
+        article = article.model_copy(deep=True)
+        article.metadata.pop("owner_id", None)
+        _, key = _article_key(article, origin)
+        web = origin == "web"
+        url, content_hash = (key, _content_hash(article.content)) if web else (None, key)
+        previous = execute(
+            f"""select origin_type, canonical_url, content_hash from main.articles
+                where {_OWNED} and article_id = ?""",
+            (owner, owner is None, article.id),
+        ).fetchone()
+        if previous and (previous[0], previous[1] if previous[0] == "web" else previous[2]) != (origin, key):
+            raise ValueError("Article IDs must be unique within the corpus")
+
+        uid = str(uuid4())
+        dataset = "demo" if article.is_demo else "live"
+        dataset_params = (dataset,) if self._stores_dataset else ()
+        row = execute(
+            upsert_article(self._conflict_owner, web=web, stores_dataset=self._stores_dataset),
+            (
+                uid,
+                owner,
+                article.id,
+                origin,
+                article.url,
+                url,
+                content_hash,
+                article.title,
+                article.source,
+                self._time(article.published_at),
+                self._time(article.fetched_at),
+                article.content,
+                article.content_kind,
+                article.is_demo,
+                self._encode_json(article.model_dump(mode="json", include={"metadata"})["metadata"]),
+                self._time(_expires_at(article, retention)),
+                pinned,
+                *dataset_params,
+            ),
+        ).fetchone()
+        # Updating an existing origin preserves its UID and article ID for collection and citation references.
+        return row is not None and str(row[0]) == uid
+
+    def purge_expired(self, now: datetime) -> int:
+        with self._transaction(write=True) as execute:
+            time = self._time(now)
+            owned = "and owner_id = ?" if self._owner_id is not None else ""
+            params = (time, self._owner_id) if self._owner_id is not None else (time,)
+            deleted = execute(
+                delete_expired_articles(owner_bound=self._owner_id is not None), params
+            ).rowcount
+            execute(f"delete from main.crawl_cache where expires_at <= ? {owned}", params)
+            return deleted
+
+    def list_profiles(self) -> list[Profile]:
+        with self._transaction() as execute:
+            rows = execute(
+                f"""select id, name, interests, excluded_topics, description, filters
+                    from main.profiles where {_OWNED} order by created_at, id""",
+                self._owner_params,
+            ).fetchall()
+            return [
+                Profile(
+                    id=id_,
+                    name=name,
+                    interests=self._decode_array(interests),
+                    excluded_topics=self._decode_array(excluded),
+                    description=description,
+                    filters=self._decode_json(filters),
+                )
+                for id_, name, interests, excluded, description, filters in rows
+            ]
+
+    def upsert_profile(self, profile: Profile) -> None:
+        self._check_profile_write()
+        with self._transaction(write=True) as execute:
+            now = self._time(self._clock())
+            execute(
+                f"""insert into main.profiles (uid, owner_id, id, name, interests, excluded_topics,
+                                         description, filters, created_at, updated_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    on conflict ({self._conflict_owner}, id) do update set
+                        name = excluded.name, interests = excluded.interests, excluded_topics = excluded.excluded_topics,
+                        description = excluded.description, filters = excluded.filters, updated_at = excluded.updated_at""",
+                (
+                    str(uuid4()),
+                    self._owner_id,
+                    profile.id,
+                    profile.name,
+                    self._encode_array(profile.interests),
+                    self._encode_array(profile.excluded_topics),
+                    profile.description,
+                    self._encode_json(profile.filters.model_dump(mode="json")),
+                    now,
+                    now,
+                ),
+            )
+
+    def delete_profile(self, profile_id: str) -> bool:
+        self._check_profile_write()
+        with self._transaction(write=True) as execute:
+            return (
+                execute(
+                    f"delete from main.profiles where {_OWNED} and id = ?", (*self._owner_params, profile_id)
+                ).rowcount
+                > 0
+            )
+
+    def _check_profile_write(self) -> None:
+        if self._profile_requires_owner and self._owner_id is None:
+            raise PermissionError("Postgres profile writes require a user owner")
+
+    def list_sources(self) -> list[Source]:
+        with self._transaction() as execute:
+            rows = execute(
+                """select id, kind, locator, retention_hours, name, enabled, owner_id is null
+                   from main.sources where owner_id is null or owner_id = ? order by created_at, id""",
+                (self._owner_id,),
+            ).fetchall()
+            return [
+                Source(
+                    id=str(id_),
+                    kind=kind,
+                    locator=locator,
+                    retention_hours=retention,
+                    name=name,
+                    enabled=enabled,
+                    shared=shared,
+                )
+                for id_, kind, locator, retention, name, enabled, shared in rows
+            ]
+
+    def upsert_source(self, source: Source) -> None:
+        with self._transaction(write=True) as execute:
+            self._save_source_by_locator(execute, source, self._source_params(source))
+
+    def _source_params(self, source: Source) -> tuple:
+        return (
+            source.id,
+            self._owner_id,
+            source.kind,
+            source.locator,
+            source.retention_hours,
+            source.name,
+            source.enabled,
+            self._time(self._clock()),
+        )
+
+    def _save_source_by_locator(self, execute: _Execute, source: Source, values: tuple) -> None:
+        saved = execute(
+            f"""{_INSERT_SOURCE}
+                select ?, ?, ?, ?, ?, ?, ?, ?
+                where not exists (select 1 from main.sources where id = ?
+                                  and (not coalesce({_OWNED}, false) or kind <> ? or locator <> ?))
+                on conflict ({self._conflict_owner}, kind, locator) do update set
+                    retention_hours = excluded.retention_hours, name = excluded.name, enabled = excluded.enabled""",
+            (*values, source.id, *self._owner_params, source.kind, source.locator),
+        ).rowcount
+        if not saved:
+            raise ValueError(_SOURCE_ID_CONFLICT)
+
+    def delete_source(self, source_id: str) -> bool:
+        with self._transaction(write=True) as execute:
+            return (
+                execute(
+                    f"delete from main.sources where {_OWNED} and id = ?", (*self._owner_params, source_id)
+                ).rowcount
+                > 0
+            )
+
+    def get_crawl(self, url: str) -> CrawlEntry | None:
+        with self._transaction() as execute:
+            row = execute(
+                f"""select url, status_code, etag, last_modified, content_hash, fetched_at, expires_at
+                    from main.crawl_cache where {_OWNED} and url = ?""",
+                (*self._owner_params, canonical_url(url)),
+            ).fetchone()
+            fields = (
+                "url",
+                "status_code",
+                "etag",
+                "last_modified",
+                "content_hash",
+                "fetched_at",
+                "expires_at",
+            )
+            return CrawlEntry(**dict(zip(fields, row, strict=True))) if row is not None else None
+
+    def put_crawl(self, entry: CrawlEntry) -> None:
+        with self._transaction(write=True) as execute:
+            execute(
+                f"""insert into main.crawl_cache (id, owner_id, url, status_code, etag, last_modified,
+                                              content_hash, fetched_at, expires_at)
+                    values (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    on conflict ({self._conflict_owner}, url) do update set
+                        status_code = excluded.status_code, etag = excluded.etag, last_modified = excluded.last_modified,
+                        content_hash = excluded.content_hash, fetched_at = excluded.fetched_at,
+                        expires_at = excluded.expires_at""",
+                (
+                    str(uuid4()),
+                    self._owner_id,
+                    canonical_url(entry.url),
+                    entry.status_code,
+                    entry.etag,
+                    entry.last_modified,
+                    entry.content_hash,
+                    self._time(entry.fetched_at),
+                    self._time(entry.expires_at),
+                ),
+            )
+
+    def add_feedback(self, run_id: str, claim_id: str, label: str, note: str | None = None) -> str:
+        with self._transaction(write=True) as execute:
+            entry = _new_feedback(run_id, claim_id, label, note, self._clock())
+            owned = "owner_id is null" if self._owner_id is None else "owner_id = ?"
+            owner_params = () if self._owner_id is None else (self._owner_id,)
+            inserted = execute(
+                f"""insert into main.feedback (id, owner_id, run_id, claim_id, label, note, created_at)
+                    select ?, ?, ?, ?, ?, ?, ?
+                    where exists (select 1 from main.runs where run_id = ? and {owned})""",
+                (
+                    entry.id,
+                    self._owner_id,
+                    entry.run_id,
+                    entry.claim_id,
+                    entry.label,
+                    entry.note,
+                    self._time(entry.created_at),
+                    run_id,
+                    *owner_params,
+                ),
+            ).rowcount
+            if not inserted:
+                raise self._feedback_error("Feedback requires an existing run")
+            return entry.id
+
+    def list_feedback(self, run_id: str) -> list[Feedback]:
+        with self._transaction() as execute:
+            rows = execute(
+                f"""select id, run_id, claim_id, label, note, created_at from main.feedback
+                    where {_OWNED} and run_id = ? order by {self._feedback_order}""",
+                (*self._owner_params, run_id),
+            ).fetchall()
+            return [
+                Feedback(id=str(id_), run_id=run, claim_id=claim, label=label, note=note, created_at=created)
+                for id_, run, claim, label, note, created in rows
+            ]
+
+    def _save_run(self, execute: _Execute, snapshot: DigestRun) -> None:
+        created_at, run_id = _run_key(snapshot)
+        saved = execute(
+            """insert into main.runs (run_id, owner_id, created_at, status, mode, backend, verification_backend,
+                                         prompt_version, pipeline_version, llm_provider_host, llm_model,
+                                         supported_count, contradicted_count, duration_ms, payload)
+                   values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   on conflict (run_id) do update set
+                       created_at = excluded.created_at, status = excluded.status, mode = excluded.mode,
+                       backend = excluded.backend, verification_backend = excluded.verification_backend,
+                       prompt_version = excluded.prompt_version, pipeline_version = excluded.pipeline_version,
+                       llm_provider_host = excluded.llm_provider_host, llm_model = excluded.llm_model,
+                       supported_count = excluded.supported_count, contradicted_count = excluded.contradicted_count,
+                       duration_ms = excluded.duration_ms, payload = excluded.payload
+                   where runs.owner_id = excluded.owner_id
+                         or (runs.owner_id is null and excluded.owner_id is null)""",
+            (
+                run_id,
+                self._owner_id,
+                self._time(created_at),
+                snapshot.status,
+                snapshot.mode,
+                snapshot.backend,
+                snapshot.verification_backend,
+                snapshot.prompt_version,
+                snapshot.pipeline_version,
+                snapshot.llm_provider_host,
+                snapshot.llm_model,
+                *_run_metrics(snapshot),
+                self._encode_json(snapshot.model_dump(mode="json")),
+            ),
+        ).rowcount
+        if not saved:
+            raise ValueError("Run IDs must be unique")
+
+    def get_run(self, run_id: str) -> DigestRun | None:
+        with self._transaction() as execute:
+            row = execute(
+                f"select payload from main.runs where {_OWNED} and run_id = ?", (*self._owner_params, run_id)
+            ).fetchone()
+            return DigestRun.model_validate(self._decode_json(row[0])) if row is not None else None
+
+    def list_runs(self, limit: int, cursor: tuple[datetime, str] | None = None) -> list[DigestRun]:
+        with self._transaction() as execute:
+            after = "and (created_at, run_id) < (?, ?)" if cursor is not None else ""
+            key = (self._time(cursor[0]), cursor[1]) if cursor is not None else ()
+            rows = execute(
+                f"""select payload from main.runs where {_OWNED} {after}
+                    order by created_at desc, run_id desc limit ?""",
+                (*self._owner_params, *key, max(0, limit)),
+            ).fetchall()
+            return [DigestRun.model_validate(self._decode_json(payload)) for (payload,) in rows]
+
+    def adlc_metrics(
+        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
+    ) -> list[dict]:
+        with self._transaction() as execute:
+            if group_by not in ("prompt_version", "pipeline_version"):
+                raise ValueError("Group by prompt_version or pipeline_version")
+            rows = execute(
+                f"""select case when ? then prompt_version else pipeline_version end as version,
+                           count(*), sum(supported_count), sum(contradicted_count),
+                           coalesce(1.0 * sum(supported_count) / nullif(sum(supported_count + contradicted_count), 0), 0),
+                           avg(duration_ms)
+                    from main.runs where {_OWNED} and created_at >= ? and created_at < ?
+                    group by 1 order by 1""",
+                (group_by == "prompt_version", *self._owner_params, self._time(start), self._time(end)),
+            ).fetchall()
+            return [
+                dict(
+                    version=version,
+                    runs=runs,
+                    supported=supported,
+                    contradicted=contradicted,
+                    supported_ratio=float(ratio),
+                    avg_latency_ms=latency,
+                )
+                for version, runs, supported, contradicted, ratio, latency in rows
+            ]

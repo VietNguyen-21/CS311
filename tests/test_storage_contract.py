@@ -1,8 +1,11 @@
+import sqlite3
 import subprocess
 import sys
 from asyncio import CancelledError
+from contextlib import ExitStack, closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
+from itertools import count
 from uuid import UUID
 
 import pytest
@@ -25,7 +28,8 @@ from veribrief.core.models import (
 from veribrief.core.text import normalize, sentences
 from veribrief.rag.decisions import validate_evidence
 from veribrief.rag.pipeline import Pipeline
-from veribrief.storage import MemoryRepository, Repository
+from veribrief.storage import MemoryRepository, Repository, SQLiteRepository
+from veribrief.storage._common import public_snapshot
 
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -66,6 +70,124 @@ def digest(run_id: str, **updates) -> DigestRun:
         "pipeline_version": "0.1.0",
     }
     return DigestRun.model_validate(data | updates)
+
+
+SYNTHETIC_URL = "veribrief://paste/a_example"
+SNAPSHOT_URL_ERROR = "Run snapshots require a bare provider hostname and URLs without userinfo"
+_SNAPSHOT_URLS = [
+    ("password", "https://u:p@h/x", False),
+    ("username", "https://u@h/x", False),
+    ("one-slash", "https:/u:p@h/x", False),
+    ("three-slashes", "https:///u:p@h/x", False),
+    ("network-path", "//u:p@h/x", False),
+    ("leading-control", "\x01https://u:p@h/x", False),
+    ("embedded-tab", "https:\t//u:p@h/x", False),
+    ("path-space", "https://h/a b", False),
+    ("backslash", r"https://h\x", False),
+    ("ftp", "ftp://h/x", False),
+    ("javascript", "javascript:alert(1)", False),
+    ("synthetic-parent-path", "veribrief://paste/../x", False),
+    ("invalid-ipv6", "https://[broken/x", False),
+    ("query-at-sign", "https://example.org/a?b=c@d", True),
+    ("uppercase-scheme", "HTTPS://Example.org/x", True),
+    ("synthetic-paste", "veribrief://paste/a_x", True),
+    ("synthetic-upload", "veribrief://upload/a_y", True),
+]
+_SNAPSHOT_FREE_TEXT = [
+    ("url-in-free-text", "https://u:p@h"),
+    ("multiline-label", "HTTPS:\nAdoption rose"),
+    ("todo-comment", "// TODO: ping @bob"),
+]
+SNAPSHOT_URL_CASES = [
+    pytest.param({field: url}, accepted, id=f"{field}-{label}")
+    for field in ("item_url", "evidence_url", "background_url")
+    for label, url, accepted in _SNAPSHOT_URLS
+] + [
+    pytest.param({"provider_host": "https://user:stored-secret@api.example.org"}, False, id="provider-url"),
+    pytest.param({"provider_host": "api.example.org:443"}, False, id="provider-port"),
+    pytest.param({"provider_host": "api.example.org/v1"}, False, id="provider-path"),
+    pytest.param({"provider_host": "user@api.example.org"}, False, id="provider-userinfo"),
+    pytest.param({"background_url": None}, False, id="background-url-not-string"),
+    *(
+        pytest.param(
+            {"claim_text": text, "summary": text, "evidence_quote": text, "metrics": {text: 1}},
+            True,
+            id=label,
+        )
+        for label, text in _SNAPSHOT_FREE_TEXT
+    ),
+]
+
+
+def snapshot_run(
+    *,
+    provider_host="api.example.org",
+    item_url=SYNTHETIC_URL,
+    evidence_url=SYNTHETIC_URL,
+    claim_text=CONTENT,
+    summary="",
+    evidence_quote=CONTENT,
+    background_url="https://example.org/archive/@solar",
+    metrics=None,
+) -> DigestRun:
+    evidence = Evidence(article_id="a_example", sentence_id=0, quote=evidence_quote, url=evidence_url)
+    item = DigestItem(
+        id="item",
+        title="Solar microgrid",
+        article_ids=[evidence.article_id],
+        url=item_url,
+        source="Example News",
+        published_at=NOW,
+        content_kind="full_text",
+        rank_score=1,
+        ranking_reason="match",
+        summary=summary,
+        claims=[Claim(id="claim", text=claim_text, verdict="supported", evidence=[evidence])],
+        background=[{"url": background_url}],
+    )
+    return digest(
+        "snapshot", status="completed", llm_provider_host=provider_host, items=[item], metrics=metrics or {}
+    )
+
+
+def check_snapshot_url_rule(save, run, accepted):
+    if accepted:
+        return save(run)
+    with pytest.raises(ValueError) as error:
+        save(run)
+    assert str(error.value) == SNAPSHOT_URL_ERROR
+    assert error.value.__context__ is None
+
+
+@pytest.mark.parametrize(("fields", "accepted"), SNAPSHOT_URL_CASES)
+def test_public_snapshot_url_rule(fields, accepted):
+    run = snapshot_run(**fields)
+    result = check_snapshot_url_rule(public_snapshot, run, accepted)
+    if accepted:
+        assert result == run
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def repo_factory(request, tmp_path):
+    paths = count()
+    with ExitStack() as stack:
+
+        def make(articles=(), *, owner_id=None, retention=None, database=None):
+            options = {"retention": retention, "clock": clock}
+            if request.param == "memory":
+                return MemoryRepository(articles, owner_id=owner_id, **options)
+            path = tmp_path / (database or f"{next(paths)}.sqlite")
+            if articles and not path.exists():
+                seeds = {}
+                for article in articles:
+                    seed_owner = article.metadata.get("owner_id", owner_id)
+                    seeds.setdefault(seed_owner, []).append(article)
+                for seed_owner, batch in seeds.items():
+                    with SQLiteRepository(path, owner_id=seed_owner, **options) as repository:
+                        repository.upsert_articles(batch)
+            return stack.enter_context(SQLiteRepository(path, owner_id=owner_id, **options))
+
+        yield make
 
 
 @pytest.mark.parametrize("terminal", ["completed", "failed", "cancelled"])
@@ -221,8 +343,9 @@ assert callable(veribrief.run_rag)
     assert result.returncode == 0, result.stderr
 
 
-def test_upsert_is_idempotent_and_updates_article():
-    repo = MemoryRepository(clock=clock)
+def test_upsert_is_idempotent_and_updates_article(repo_factory):
+    repo = repo_factory()
+    assert isinstance(repo, Repository)
     batch = [article("one"), article("two")]
     assert repo.upsert_articles(batch) == 2
     assert repo.upsert_articles(batch) == 0
@@ -233,8 +356,8 @@ def test_upsert_is_idempotent_and_updates_article():
     assert repo.articles() == [updated, batch[1]]
 
 
-def test_web_and_synthetic_origins_have_distinct_keys_and_valid_evidence():
-    repo = MemoryRepository(clock=clock)
+def test_web_and_synthetic_origins_have_distinct_keys_and_valid_evidence(repo_factory):
+    repo = repo_factory()
     web = article("web", url="https://EXAMPLE.org/solar?utm_source=test#top")
     web_canonical = web.model_copy(update={"url": "https://example.org/solar"})
     paste = article("paste", metadata={"origin_type": "paste"})
@@ -254,9 +377,9 @@ def test_web_and_synthetic_origins_have_distinct_keys_and_valid_evidence():
         assert validate_evidence(claim, {stored.id: stored})
 
 
-def test_conflicting_article_id_does_not_partially_write_batch():
+def test_conflicting_article_id_does_not_partially_write_batch(repo_factory):
     existing = article("one")
-    repo = MemoryRepository([existing], clock=clock)
+    repo = repo_factory([existing])
     with pytest.raises(ValueError, match="Article IDs must be unique"):
         repo.upsert_articles(
             [article("two"), existing.model_copy(update={"url": "https://example.org/other"})]
@@ -264,11 +387,11 @@ def test_conflicting_article_id_does_not_partially_write_batch():
     assert repo.articles() == [existing]
 
 
-def test_retention_default_override_no_expiry_and_demo():
+def test_retention_default_override_no_expiry_and_demo(repo_factory):
     row = article("default", fetched_at=NOW - HOUR)
     override = article("override", fetched_at=NOW - HOUR)
     demo = article("demo", is_demo=True, fetched_at=NOW - HOUR)
-    repo = MemoryRepository([row, demo], retention=HOUR, clock=clock)
+    repo = repo_factory([row, demo], retention=HOUR)
     assert repo.upsert_articles([override], retention_hours=3) == 1
     assert [a.id for a in repo.articles()] == ["demo", "override"]
     assert repo.purge_expired(NOW) == 1
@@ -277,16 +400,16 @@ def test_retention_default_override_no_expiry_and_demo():
     assert repo.purge_expired(NOW + 100 * HOUR) == 0
     assert repo.articles() == [demo]
 
-    forever = MemoryRepository([row], clock=clock)
+    forever = repo_factory([row])
     assert forever.purge_expired(NOW + 100 * HOUR) == 0
     assert forever.articles() == [row]
 
 
-def test_reupsert_refreshes_expiry_and_preserves_pin():
+def test_reupsert_refreshes_expiry_and_preserves_pin(repo_factory):
     old = article("old", fetched_at=NOW - 2 * HOUR)
     pinned = article("pin", fetched_at=NOW - 2 * HOUR, metadata={"pinned": True})
     stale = article("stale", fetched_at=NOW - HOUR)
-    repo = MemoryRepository([old, pinned, stale], retention=HOUR, clock=clock)
+    repo = repo_factory([old, pinned, stale], retention=HOUR)
     assert [a.id for a in repo.articles()] == ["pin"]
     assert (
         repo.upsert_articles(
@@ -300,7 +423,7 @@ def test_reupsert_refreshes_expiry_and_preserves_pin():
     assert [a.id for a in repo.articles()] == ["pin"]
 
 
-def test_owner_visibility_shadowing_and_dataset_filter():
+def test_owner_visibility_shadowing_and_dataset_filter(repo_factory):
     rows = [
         article("shared", metadata={"owner_id": None}),
         article("shadowed", title="Shared version", metadata={"owner_id": None}),
@@ -310,25 +433,36 @@ def test_owner_visibility_shadowing_and_dataset_filter():
         article("demo", is_demo=True, metadata={"owner_id": None}),
         article("future", published_at=NOW + HOUR, metadata={"owner_id": None}),
     ]
-    system = MemoryRepository(rows, clock=clock)
+    system = repo_factory(rows, database="visibility.sqlite")
     assert [(a.id, a.title) for a in system.articles("live")] == [
         ("shared", "Solar microgrid"),
         ("shadowed", "Shared version"),
     ]
     assert [a.id for a in system.articles("demo")] == ["demo"]
-    owned = MemoryRepository(rows, owner_id=OWNER_A, clock=clock)
+    owned = repo_factory(rows, owner_id=OWNER_A, database="visibility.sqlite")
     assert sorted((a.id, a.title) for a in owned.articles()) == [
         ("demo", "Solar microgrid"),
         ("private", "Solar microgrid"),
         ("shadowed", "Owned version"),
         ("shared", "Solar microgrid"),
     ]
-    only_a = MemoryRepository(owner_id=OWNER_A, clock=clock)
+    only_a = repo_factory(owner_id=OWNER_A)
     assert only_a.upsert_articles([article("bound", metadata={"owner_id": OWNER_B})]) == 1
     assert [a.id for a in only_a.articles()] == ["bound"]
 
 
-def test_purge_scopes_and_counts_article_rows_only():
+def test_system_upsert_cannot_replace_an_owned_article(repo_factory):
+    private = article("one", title="Private version")
+    owned = repo_factory([private], owner_id=OWNER_A, database="owner.sqlite")
+    system = repo_factory(database="owner.sqlite")
+    shared = private.model_copy(update={"title": "Shared version"})
+    supplied = shared.model_copy(update={"metadata": {"owner_id": OWNER_A}})
+    assert system.upsert_articles([supplied]) == 1
+    assert system.articles() == [shared]
+    assert owned.articles() == [private]
+
+
+def test_purge_scopes_and_counts_article_rows_only(repo_factory):
     rows = [
         article(label, fetched_at=NOW - HOUR, metadata={"owner_id": owner})
         for label, owner in [("shared", None), ("one", OWNER_A), ("two", OWNER_B)]
@@ -336,23 +470,25 @@ def test_purge_scopes_and_counts_article_rows_only():
         article("visible"),
         article("pinned", fetched_at=NOW - HOUR, metadata={"pinned": True, "owner_id": OWNER_B}),
     ]
-    owned = MemoryRepository(rows, owner_id=OWNER_A, retention=HOUR, clock=clock)
-    system = MemoryRepository(rows, retention=HOUR, clock=clock)
+    owned = repo_factory(rows, owner_id=OWNER_A, retention=HOUR)
+    system = repo_factory(rows, retention=HOUR)
     assert {a.id for a in system.articles()} == {"visible"}
     assert owned.purge_expired(NOW) == 1
     assert system.purge_expired(NOW) == 3
     assert owned.purge_expired(NOW) == system.purge_expired(NOW) == 0
 
 
-def test_history_upsert_snapshot_owner_scope_and_keyset_order():
-    owned = MemoryRepository(owner_id=OWNER_A, clock=clock)
-    other = MemoryRepository(owner_id=OWNER_B, clock=clock)
+def test_history_upsert_snapshot_owner_scope_and_keyset_order(repo_factory):
+    owned = repo_factory(owner_id=OWNER_A, database="history.sqlite")
+    other = repo_factory(owner_id=OWNER_B, database="history.sqlite")
     older = digest("z", created_at=NOW - HOUR)
-    first = digest("a")
+    first = digest("a", decisions=[{"writer": "raw draft"}])
     second = digest("b")
     other.save_run(digest("other"))
     for run in (older, first, second):
         owned.save_run(run)
+    assert owned.get_run(first.run_id).decisions == []
+    first.decisions = []
     first.status = "completed"
     assert owned.get_run(first.run_id).status == "running"
     owned.save_run(first)
@@ -364,8 +500,29 @@ def test_history_upsert_snapshot_owner_scope_and_keyset_order():
     assert owned.list_runs(2, cursor=(older.created_at, older.run_id)) == []
 
 
-def test_adlc_groups_by_requested_version_and_half_open_window():
-    repo = MemoryRepository(clock=clock)
+@pytest.mark.parametrize(("fields", "accepted"), SNAPSHOT_URL_CASES)
+@pytest.mark.parametrize("adapter", ["memory", "sqlite"])
+def test_save_run_snapshot_url_rule(tmp_path, adapter, fields, accepted):
+    path = tmp_path / "snapshots.sqlite"
+    options = {"owner_id": OWNER_A, "clock": clock}
+    repository = (
+        SQLiteRepository(path, **options) if adapter == "sqlite" else nullcontext(MemoryRepository(**options))
+    )
+    valid = snapshot_run()
+    candidate = snapshot_run(**fields)
+    expected = candidate if accepted else valid
+    with repository as repo:
+        repo.save_run(valid)
+        check_snapshot_url_rule(repo.save_run, candidate, accepted)
+        assert repo.get_run(valid.run_id) == expected
+    if adapter == "sqlite":
+        with SQLiteRepository(path, **options) as reopened:
+            assert reopened.get_run(valid.run_id) == expected
+            assert reopened.list_runs(limit=10) == [expected]
+
+
+def test_adlc_groups_by_requested_version_and_half_open_window(repo_factory):
+    repo = repo_factory()
     a = article("one")
     item = DigestItem(
         id="item",
@@ -440,10 +597,13 @@ def test_pipeline_counts_only_valid_safe_verifier_contradictions(monkeypatch):
     assert metrics["supported"] == metrics["contradicted"] == 1
 
 
-def test_feedback_is_run_scoped_and_oldest_first():
-    repo = MemoryRepository(clock=clock)
+def test_feedback_is_run_scoped_and_oldest_first(repo_factory):
+    repo = repo_factory(owner_id=OWNER_A, database="feedback.sqlite")
+    other = repo_factory(owner_id=OWNER_B, database="feedback.sqlite")
     repo.save_run(digest("one"))
     repo.save_run(digest("two"))
+    with pytest.raises(ValueError, match="Feedback requires an existing run"):
+        other.add_feedback("one", "claim", "correct")
     first = repo.add_feedback("one", "claim", "correct", "Read the first source")
     repo.add_feedback("two", "claim", "incorrect")
     last = repo.add_feedback("one", "claim", "unsure")
@@ -453,10 +613,11 @@ def test_feedback_is_run_scoped_and_oldest_first():
         (last, "unsure", NOW),
     ]
     assert repo.list_feedback("missing") == []
+    assert other.list_feedback("one") == []
 
 
-def test_profile_source_and_crawl_crud():
-    repo = MemoryRepository(clock=clock)
+def test_profile_source_and_crawl_crud(repo_factory):
+    repo = repo_factory()
     profile = PROFILE.model_copy(
         update={"filters": ProfileFilters(source_ids=["feed"], content_kinds=["abstract"], languages=["en"])}
     )
@@ -485,11 +646,76 @@ def test_profile_source_and_crawl_crud():
     assert repo.get_crawl(crawl.url) is None
 
 
+def test_source_upsert_rejects_a_conflicting_id_without_updating_either_source(repo_factory):
+    repo = repo_factory()
+    first = Source(id=str(OWNER_A), kind="rss", locator="https://example.org/feed-a", name="First")
+    second = Source(id=str(OWNER_B), kind="rss", locator="https://example.org/feed-b", name="Second")
+    repo.upsert_source(first)
+    repo.upsert_source(second)
+    with pytest.raises(ValueError, match="^Source IDs must be unique$"):
+        repo.upsert_source(second.model_copy(update={"id": first.id, "name": "Rejected update"}))
+    assert {row.id: row for row in repo.list_sources()} == {
+        row.id: row.model_copy(update={"shared": True}) for row in (first, second)
+    }
+
+
+def test_sqlite_source_upsert_rejects_an_id_already_bound_to_another_owner(tmp_path):
+    path = tmp_path / "sources.sqlite"
+    first = Source(id=str(OWNER_A), kind="rss", locator="https://example.org/feed", name="Owner A")
+    second = first.model_copy(update={"id": str(OWNER_B), "name": "Owner B"})
+    with (
+        SQLiteRepository(path, owner_id=OWNER_A, clock=clock) as owned,
+        SQLiteRepository(path, owner_id=OWNER_B, clock=clock) as other,
+    ):
+        owned.upsert_source(first)
+        other.upsert_source(second)
+        with pytest.raises(ValueError, match="^Source IDs must be unique$"):
+            other.upsert_source(first)
+        assert owned.list_sources() == [first]
+        assert other.list_sources() == [second]
+
+
 @pytest.mark.parametrize("timestamp", ["fetched_at", "expires_at"])
-def test_crawl_rejects_naive_timestamps_and_allows_article_purge(timestamp):
-    repo = MemoryRepository([article("expired", fetched_at=NOW - HOUR)], retention=HOUR, clock=clock)
+def test_crawl_rejects_naive_timestamps_and_allows_article_purge(timestamp, repo_factory):
+    repo = repo_factory([article("expired", fetched_at=NOW - HOUR)], retention=HOUR)
     data = {"fetched_at": NOW, "expires_at": NOW + HOUR}
     data[timestamp] = data[timestamp].replace(tzinfo=None)
     with pytest.raises(ValidationError, match="A timezone is required"):
         repo.put_crawl(CrawlEntry(url="https://example.org/stale", status_code=200, **data))
     assert repo.purge_expired(NOW) == 1
+
+
+def test_sqlite_purge_is_atomic_and_keeps_articles_in_collections(tmp_path):
+    path = tmp_path / "collections.sqlite"
+    url = "https://example.org/stale"
+    with SQLiteRepository(path, owner_id=OWNER_A, clock=clock, retention=HOUR) as owned:
+        owned.upsert_articles([article(name, fetched_at=NOW - HOUR) for name in ("collected", "expired")])
+        owned.put_crawl(CrawlEntry(url=url, status_code=200, fetched_at=NOW - HOUR, expires_at=NOW))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(
+            "insert into collections (id, owner_id, name) values (?, ?, ?)",
+            ("collection", str(OWNER_A), "Saved articles"),
+        )
+        conn.execute(
+            """insert into collection_articles (collection_id, article_uid)
+               select ?, uid from articles where article_id = ?""",
+            ("collection", "collected"),
+        )
+        conn.execute("""create trigger block_crawl_delete before delete on crawl_cache
+                        begin select raise(abort, 'purge interrupted'); end""")
+    with SQLiteRepository(path, clock=clock) as system:
+        with pytest.raises(sqlite3.IntegrityError, match="purge interrupted"):
+            system.purge_expired(NOW)
+    with closing(sqlite3.connect(path)) as conn, conn:
+        assert conn.execute("select article_id from articles order by article_id").fetchall() == [
+            ("collected",),
+            ("expired",),
+        ]
+        conn.execute("drop trigger block_crawl_delete")
+    with SQLiteRepository(path, clock=clock) as system:
+        assert system.purge_expired(NOW) == 1
+    with SQLiteRepository(path, owner_id=OWNER_A, clock=clock) as owned:
+        assert owned.get_crawl(url) is None
+        assert owned.articles() == []
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("select article_id from articles").fetchall() == [("collected",)]

@@ -1,0 +1,57 @@
+"""Corpus queries shared by both SQL adapters."""
+
+from veribrief.storage._common import _ARTICLE_EXPIRED_SQL
+
+ARTICLE_FIELDS = (
+    "id",
+    "url",
+    "title",
+    "source",
+    "published_at",
+    "fetched_at",
+    "content",
+    "content_kind",
+    "is_demo",
+)
+
+
+def select_articles(position: str, *, filter_dataset: bool) -> str:
+    dataset = "and dataset = ?" if filter_dataset else ""
+    return f"""with visible as (
+        select article_id, url, title, source, published_at, fetched_at, content, content_kind,
+               is_demo, metadata, {position} as position,
+               row_number() over (partition by article_id order by owner_id is null) as priority
+        from main.articles
+        where (owner_id is null or owner_id = ?) and published_at <= ?
+              and not ({_ARTICLE_EXPIRED_SQL}) {dataset}
+    )
+    select article_id, url, title, source, published_at, fetched_at, content, content_kind, is_demo, metadata
+    from visible where priority = 1 order by position"""
+
+
+def upsert_article(conflict_owner: str, *, web: bool, stores_dataset: bool) -> str:
+    conflict = (
+        "canonical_url) where origin_type = 'web'"
+        if web
+        else "origin_type, content_hash) where origin_type in ('paste', 'upload')"
+    )
+    # SQLite binds a derived dataset. Postgres computes it from is_demo in its generated column.
+    dataset_value = "?" if stores_dataset else "default"
+    dataset_update = "excluded.dataset" if stores_dataset else "default"
+    return f"""insert into main.articles (uid, owner_id, article_id, origin_type, url, canonical_url,
+              content_hash, title, source, published_at, fetched_at, content, content_kind, is_demo,
+              metadata, expires_at, is_pinned, dataset)
+        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {dataset_value})
+        on conflict ({conflict_owner}, {conflict} do update set
+            url = excluded.url, content_hash = excluded.content_hash, title = excluded.title,
+            source = excluded.source, published_at = excluded.published_at, fetched_at = excluded.fetched_at,
+            content = excluded.content, content_kind = excluded.content_kind, is_demo = excluded.is_demo,
+            metadata = excluded.metadata, expires_at = excluded.expires_at, dataset = {dataset_update},
+            is_pinned = articles.is_pinned or excluded.is_pinned
+        returning uid"""
+
+
+def delete_expired_articles(*, owner_bound: bool) -> str:
+    owned = "and owner_id = ?" if owner_bound else ""
+    return f"""delete from main.articles where {_ARTICLE_EXPIRED_SQL} {owned}
+        and not exists (select 1 from main.collection_articles where article_uid = articles.uid)"""
