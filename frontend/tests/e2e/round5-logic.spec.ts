@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { mockHealth, openByok, usePageChecks } from "./workbench.ts";
+import { expandStepper, gotoWorkbench, mockHealth, mockResult, openByok, usePageChecks } from "./workbench.ts";
 
 usePageChecks(test);
 
@@ -22,3 +22,32 @@ test("keeps the BYOK draft and restores visible focus after resizing (FE-44)", a
   await page.getByTestId("byok-close-btn").click();
   await expect(fallback).toBeFocused();
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`lays out the complete step labels at 390 px in ${theme} mode (FE-47)`, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== "e2e:mobile", "Measures narrow cards");
+    await mockHealth(page);
+    await mockResult(page);
+    await gotoWorkbench(page, theme);
+    await page.getByTestId("synthesize-btn").click();
+    await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+    await expandStepper(page);
+
+    for (const width of [390, 500, 390]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+      for (const [node, detail] of [["editor", "vòng 1 · 33 ms"], ["verifier", "vòng 2 · 41 ms"]]) {
+        const step = page.getByTestId(`step-${node}`);
+        await expect(step.locator(".sse-node-ms")).toHaveText(detail);
+        if (width !== 390) continue;
+        await expect.poll(() => step.evaluate((card) => {
+          const label = card.querySelector<HTMLElement>(".sse-node-label")!;
+          const meta = card.querySelector<HTMLElement>(".sse-node-ms")!;
+          return label.clientWidth > 0 && label.scrollWidth <= label.clientWidth
+            && meta.getBoundingClientRect().top >= label.getBoundingClientRect().bottom
+            && card.scrollWidth <= card.clientWidth;
+        })).toBe(true);
+      }
+    }
+  });
+}

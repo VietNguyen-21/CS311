@@ -15,6 +15,7 @@ import {
   formatRoundLabel,
 } from "../lib/messages.ts";
 import type { PipelineRunState, StepState } from "../lib/pipelineState.ts";
+import styles from "./PipelineStepper.module.css";
 
 interface PipelineStepperProps {
   state: PipelineRunState;
@@ -153,20 +154,21 @@ export function PipelineStepper({
                         : "chờ";
 
             return (
-              <div
-                key={step.node}
-                data-testid={`step-${step.node}`}
-                data-status={step.status}
-                className={`sse-node ${nodeCls}`}
-                title={`${NODE_LABELS[step.node]}${step.message ? ` — ${step.message}` : ""}`}
-              >
-                <span className="sse-node-left">
-                  <StepIcon status={step.status} />
-                  <span className="sse-node-label" translate="no">
-                    {step.node}
+              <div key={step.node} className={styles.card}>
+                <div
+                  data-testid={`step-${step.node}`}
+                  data-status={step.status}
+                  className={`sse-node ${nodeCls} ${styles.node}`}
+                  title={`${NODE_LABELS[step.node]}${step.message ? ` — ${step.message}` : ""}`}
+                >
+                  <span className="sse-node-left">
+                    <StepIcon status={step.status} />
+                    <span className={`sse-node-label ${styles.label}`} translate="no">
+                      {step.node}
+                    </span>
                   </span>
-                </span>
-                <span className="sse-node-ms">{statusDetail}</span>
+                  <span className={`sse-node-ms ${styles.detail}`}>{statusDetail}</span>
+                </div>
               </div>
             );
           })}
