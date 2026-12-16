@@ -67,7 +67,7 @@ export function DevStudio({
     onDevOptionsChange({ ...devOptions, enabled: true, ...partial });
   };
 
-  const adlcData = computeAdlcSeries(sessionRuns);
+  const adlcData = computeAdlcSeries(sessionRuns.filter((run) => run.source === "dev"));
   const safeAdlcIdx = Math.min(selectedAdlcIdx, Math.max(0, adlcData.series.length - 1));
   const selectedSeries = adlcData.series[safeAdlcIdx] ?? null;
 

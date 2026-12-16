@@ -161,14 +161,17 @@ export function App() {
       }
     };
     window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileRailOpen]);
+
+  useEffect(() => {
     return () => {
-      window.removeEventListener("keydown", handleKeyDown);
       runAbortRef.current?.abort();
       if (themeAnimTimerRef.current !== null) {
         window.clearTimeout(themeAnimTimerRef.current);
       }
     };
-  }, [mobileRailOpen]);
+  }, []);
 
   const handleOpenByok = useCallback((trigger?: HTMLElement | null) => {
     byokOpenerRef.current =

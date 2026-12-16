@@ -27,7 +27,6 @@ export function SlidingTabs<T extends string>({
   testId,
 }: SlidingTabsProps<T>) {
   const barRef = useRef<HTMLDivElement>(null);
-  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const initializedRef = useRef(false);
   const [indicatorStyle, setIndicatorStyle] = useState<{
     x: number;
@@ -38,18 +37,17 @@ export function SlidingTabs<T extends string>({
 
   const syncIndicator = useCallback(
     (immediate: boolean) => {
-      const btn = btnRefs.current[value];
+      const btn = barRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]');
       if (!btn || btn.offsetWidth === 0) {
         return;
       }
-      setIndicatorStyle({
-        x: btn.offsetLeft,
-        w: btn.offsetWidth,
-        visible: true,
-        immediate,
-      });
+      const x = btn.offsetLeft;
+      const w = btn.offsetWidth;
+      setIndicatorStyle((prev) => prev.visible && prev.x === x && prev.w === w
+        ? prev
+        : { x, w, visible: true, immediate });
     },
-    [value],
+    [],
   );
 
   useLayoutEffect(() => {
@@ -58,7 +56,7 @@ export function SlidingTabs<T extends string>({
     if (immediate) {
       initializedRef.current = true;
     }
-  }, [syncIndicator, items]);
+  }, [syncIndicator, items, value]);
 
   useEffect(() => {
     const handleResize = () => syncIndicator(true);
@@ -97,9 +95,6 @@ export function SlidingTabs<T extends string>({
         return (
           <button
             key={item.id}
-            ref={(node) => {
-              btnRefs.current[item.id] = node;
-            }}
             type="button"
             role="tab"
             tabIndex={active ? 0 : -1}

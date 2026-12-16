@@ -1,5 +1,5 @@
 import { Eye, EyeOff, Loader2, PlugZap, Trash2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { ApiError, probeByok } from "../api/client.ts";
 import { isAbortError } from "../api/sse.ts";
@@ -90,6 +90,14 @@ export function ByokModal({
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const keyInputRef = useRef<HTMLInputElement>(null);
+  const bindKeyInput = useCallback((input: HTMLInputElement | null) => {
+    keyInputRef.current = input;
+    if (!input) return;
+    return () => {
+      input.value = "";
+      keyInputRef.current = null;
+    };
+  }, []);
   const probeAbortRef = useRef<AbortController | null>(null);
   const wasOpenRef = useRef(false);
 
@@ -145,10 +153,10 @@ export function ByokModal({
 
   // Synchronize live uncontrolled key input when switching into BYOK tab inside open dialog (FE-01).
   useEffect(() => {
-    if (open && mode === "byok" && keyInputRef.current) {
+    if (open && mode === "byok" && keyInputRef.current && keyInputRef.current.value !== apiKey) {
       keyInputRef.current.value = apiKey;
     }
-  }, [open, mode]);
+  }, [open, mode, apiKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -295,7 +303,7 @@ export function ByokModal({
       }}
       onKeyDown={handleDialogKeyDown}
     >
-      <form className="modal-card" onSubmit={handleSubmit}>
+      <form className="modal modal-card" onSubmit={handleSubmit}>
         <div className="article-meta-row">
           <div>
             <h2 className="source-doc-title" id="byok-modal-title">
@@ -413,7 +421,7 @@ export function ByokModal({
               <div className="byok-key-wrap">
                 {/* FE-01: Strictly uncontrolled input (no value/defaultValue attribute) */}
                 <input
-                  ref={keyInputRef}
+                  ref={bindKeyInput}
                   id="byok-api-key"
                   name="byok-api-key"
                   data-testid="byok-api-key-input"

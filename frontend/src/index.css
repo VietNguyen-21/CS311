@@ -1247,6 +1247,12 @@ html[data-mode="dev"] .btn-primary {
   resize: vertical;
 }
 
+.glass-input::placeholder,
+.glass-textarea::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
 .glass-select:focus,
 .glass-input:focus,
 .glass-textarea:focus {
@@ -2559,6 +2565,7 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
 }
 
 .dev-field label {
@@ -3080,6 +3087,10 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
     padding-bottom: 10px;
   }
 
+  .dev-field > .glass-select {
+    width: 100%;
+  }
+
   .byok-key-wrap .glass-input {
     padding-right: 48px;
   }
@@ -3158,7 +3169,7 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   }
 
   *, *::before, *::after {
-    transition-duration: 0.01ms !important;
+    transition: none !important;
     scroll-behavior: auto !important;
   }
 }
