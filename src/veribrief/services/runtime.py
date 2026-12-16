@@ -1,0 +1,75 @@
+"""Request-scoped service and storage setup for the deployed API."""
+
+import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from datetime import datetime
+from importlib.metadata import version
+
+import httpx
+
+from veribrief.core import config
+from veribrief.core.models import utcnow
+from veribrief.ingestion.fetcher import SafeFetcher
+from veribrief.storage.memory import MemoryRepository
+from veribrief.storage.postgres import SupabasePostgresRepository
+from veribrief.storage.sqlite import SQLiteRepository
+
+from .workbench import Workbench
+
+
+def dev_mode() -> bool:
+    return os.environ.get("VERIBRIEF_DEV_MODE", "").strip().lower() == "true"
+
+
+def _dev_repository(clock: Callable[[], datetime] = utcnow) -> SQLiteRepository:
+    return SQLiteRepository(config.data_directory() / "veribrief.sqlite", clock=clock)
+
+
+@contextmanager
+def brief_session(
+    *,
+    fetcher_factory: Callable[[], SafeFetcher] = SafeFetcher,
+    provider_transport: httpx.BaseTransport | None = None,
+    clock: Callable[[], datetime] = utcnow,
+) -> Iterator[Workbench]:
+    dev = dev_mode()
+    # shortcut: Wave 1 anonymous briefs use their own inputs without seeding from Postgres.
+    scope = _dev_repository(clock) if dev else nullcontext(MemoryRepository(clock=clock))
+    with scope as repository:
+        yield Workbench(
+            repository,
+            dev_mode=dev,
+            deployed=True,
+            fetcher_factory=fetcher_factory,
+            provider_transport=provider_transport,
+            clock=clock,
+            run_timeout_s=float(os.environ.get("VERIBRIEF_RUN_TIMEOUT_S", "55")),
+        )
+
+
+@contextmanager
+def annotation_store() -> Iterator[SQLiteRepository]:
+    with _dev_repository() as repository:
+        yield repository
+
+
+def health() -> dict:
+    dev = dev_mode()
+    url = os.environ.get("DATABASE_URL")
+    backend, status = "memory", "not_configured"
+    if url or dev:
+        backend = "supabase" if url else "sqlite"
+        try:
+            with SupabasePostgresRepository.connect(url, scope="reader") if url else _dev_repository():
+                status = "ok"
+        except Exception:
+            status = "unavailable"
+    return {
+        "status": "degraded" if status == "unavailable" else "ok",
+        "version": version("veribrief"),
+        "dev_mode": dev,
+        "modes": {"local": True, "byok": True, "llm_crawl": "byok_only"},
+        "storage": {"backend": backend, "status": status},
+        "db_configured": bool(url),
+    }

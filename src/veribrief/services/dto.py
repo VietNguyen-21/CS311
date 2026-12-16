@@ -129,6 +129,13 @@ class BriefRequest(Record):
     options: BriefOptions = Field(default_factory=BriefOptions)
 
 
+class AnnotationInput(Record):
+    run_id: str
+    claim_id: str
+    label: Literal["correct", "incorrect", "unsure"]
+    note: str | None = Field(default=None, max_length=2000)
+
+
 class ClaimView(Claim):
     published: bool
 
