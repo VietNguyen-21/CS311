@@ -491,24 +491,22 @@ export function WebPanel({
                 Trích xuất bằng LLM (BYOK)
               </span>
               <span className="mt-0.5 block text-xs text-ink-muted">
-                {hasByok ? (
-                  "Dùng mô hình BYOK để làm sạch nội dung bám sát câu nguồn."
-                ) : (
-                  <>
-                    Cần cấu hình khóa BYOK trước khi bật.{" "}
-                    <button
-                      type="button"
-                      onClick={(event) => onOpenByok(event.currentTarget)}
-                      className="font-medium text-accent underline underline-offset-2 hover:text-accent-hover"
-                    >
-                      Mở cấu hình BYOK
-                    </button>
-                  </>
-                )}
+                {hasByok
+                  ? "Dùng mô hình BYOK để làm sạch nội dung bám sát câu nguồn."
+                  : "Cần cấu hình khóa BYOK trước khi bật."}
               </span>
             </span>
           </label>
         </div>
+        {!hasByok && (
+          <button
+            type="button"
+            onClick={(event) => onOpenByok(event.currentTarget)}
+            className="inline-flex min-h-[44px] items-center rounded px-3.5 text-xs font-medium text-accent underline underline-offset-2 hover:text-accent-hover sm:min-h-0"
+          >
+            Mở cấu hình BYOK
+          </button>
+        )}
       </fieldset>
     </div>
   );
