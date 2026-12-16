@@ -167,6 +167,10 @@ class Workbench:
         except ValueError:
             raise WorkbenchError("option_unavailable") from None
         articles, warnings = prepare_local_inputs(request, uploads, now)
+        # Local inputs are already normalized; an empty result is a pre-stream error.
+        # Web fetches happen during ingest, so their failures still stream warnings first.
+        if not articles and not web_inputs:
+            raise WorkbenchError("no_articles")
         host = httpx.URL(credentials.llm_base_url).raw_host.decode("ascii") if credentials.has_llm else None
         redact = _redactor(credentials)
         run_id = "run_" + uuid4().hex[:16]

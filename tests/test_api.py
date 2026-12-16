@@ -1,0 +1,693 @@
+"""API contract and security tests (P4-03): offline, TestClient only, fake transports."""
+
+import ast
+import json
+import logging
+import time
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from importlib.metadata import version
+from pathlib import Path
+from runpy import run_path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from starlette.requests import Request
+
+import veribrief.core.net as net
+import veribrief.services as services
+import veribrief.services.runtime as runtime
+from veribrief.core.config import Credentials
+from veribrief.ingestion.fetcher import SafeFetcher
+from veribrief.services import Workbench
+
+API_ENTRY = Path(__file__).resolve().parents[1] / "api" / "index.py"
+NOW = datetime(2026, 12, 15, 8, tzinfo=UTC)
+STORY = "RAG evaluation measures whether output is grounded in a source. The benchmark tests citations."
+LEAD = STORY.split(". ")[0] + "."
+FAKE_KEY = "sk-test-" + "x" * 24
+BASE_WITH_TOKEN = "https://llm.example/v1/tok_SECRET"
+CONTRACT_NODES = [
+    "ingest", "load", "retrieve", "deduplicate", "rank", "history",
+    "writer", "claim_extractor", "verifier", "editor", "finalize",
+]
+_REAL_BRIEF_SESSION = services.brief_session
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("VERIBRIEF_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("VERIBRIEF_DEV_MODE", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    return TestClient(run_path(API_ENTRY)["app"], raise_server_exceptions=False)
+
+
+def install_fakes(monkeypatch, *, fetcher_factory=None, provider_transport=None):
+    """Inject fetcher/provider fakes through the services runtime session."""
+    kwargs = {"provider_transport": provider_transport, "clock": lambda: NOW}
+    if fetcher_factory is not None:
+        kwargs["fetcher_factory"] = fetcher_factory
+
+    @contextmanager
+    def fake_session(**_ignored):
+        with _REAL_BRIEF_SESSION(**kwargs) as workbench:
+            yield workbench
+
+    monkeypatch.setattr(services, "brief_session", fake_session)
+
+
+def brief_payload(inputs=None, options=None, profile=None):
+    return {
+        "profile": profile or {"interests": ["RAG evaluation"]},
+        "inputs": inputs or [{"origin_type": "paste", "text": STORY}],
+        "options": options or {},
+    }
+
+
+def paste_payload(text=STORY, options=None):
+    return brief_payload([{"origin_type": "paste", "text": text}], options)
+
+
+def parse_sse(text):
+    events = []
+    for block in text.split("\n\n"):
+        if not block.strip() or block.lstrip().startswith(":"):
+            continue
+        fields = dict(line.split(": ", 1) for line in block.splitlines())
+        payload = json.loads(fields["data"])
+        assert fields["id"] == str(payload["seq"])
+        events.append((fields["event"], payload))
+    return events
+
+
+def assert_error(response, status, code):
+    assert response.status_code == status
+    assert response.headers["content-type"].startswith("application/json")
+    assert not response.text.startswith("event:")
+    body = response.json()
+    assert set(body) == {"error"}
+    error = body["error"]
+    assert set(error) <= {"code", "message", "stage"}
+    assert error["code"] == code
+    assert isinstance(error["message"], str) and error["message"]
+    return error
+
+
+def assert_no_secrets(text, secrets=(FAKE_KEY, BASE_WITH_TOKEN, "tok_SECRET")):
+    for secret in secrets:
+        assert secret not in text
+
+
+def assert_happy_stream(response, *, run_mode="local"):
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["connection"] == "keep-alive"
+    assert response.headers["x-accel-buffering"] == "no"
+    events = parse_sse(response.text)
+    assert [payload["seq"] for _, payload in events] == list(range(len(events)))
+    assert len({payload["run_id"] for _, payload in events}) == 1
+    for _, payload in events:
+        stamp = datetime.fromisoformat(payload["ts"].replace("Z", "+00:00"))
+        assert stamp.tzinfo is not None
+    started = [p for e, p in events if e == "run_started"]
+    assert len(started) == 1
+    assert started[0]["run_mode"] == run_mode
+    assert started[0]["nodes"] == CONTRACT_NODES
+    assert started[0]["input_articles"] == 1
+
+    def collapsed(kind):
+        names = [p["node"] for e, p in events if e == kind]
+        assert names[0] == "ingest"
+        out = []
+        for name in names:
+            if not out or out[-1] != name:
+                out.append(name)
+        return out
+
+    finished = collapsed("node_finished")
+    assert finished == [name for name in CONTRACT_NODES if name in finished]
+    assert finished[-1] == "finalize"
+    assert collapsed("node_started") == finished or set(collapsed("node_started")) <= set(finished)
+    results = [p for e, p in events if e == "result"]
+    assert len(results) == 1
+    assert events[-2][0] == "result" and events[-1][0] == "done"
+    assert events[-1][1]["status"] == "completed"
+    result = results[0]
+    assert result["status"] == "completed" and result["run_mode"] == run_mode
+    assert "initial_claims" not in response.text and '"decisions"' not in response.text
+    sources = {s["article_id"]: s for s in result["sources"]}
+    for item in result["items"]:
+        assert "initial_claims" not in item
+        for claim in item["claims"] + item["contradicted_claims"]:
+            for evidence in claim["evidence"]:
+                source = sources[evidence["article_id"]]
+                sentence = source["source_sentences"][evidence["sentence_id"]]
+                assert sentence["sentence_id"] == evidence["sentence_id"]
+                assert sentence["text"] == evidence["quote"]
+                assert evidence["url"] == source["url"]
+    return events, result, started[0]
+
+
+def fetcher_factory(handler):
+    return lambda: SafeFetcher(  # noqa: E731 - factory shape expected by Workbench
+        transport=httpx.MockTransport(handler), resolver=lambda host: ["8.8.8.8"]
+    )
+
+
+def llm_success_handler(seen):
+    def handler(request):
+        seen.append(request)
+        inner = json.loads(json.loads(request.content)["messages"][1]["content"])
+        schema, data = inner["output_schema"]["title"], inner["data"]
+        if schema == "RankedOutput":
+            out = {"scores": [{"article_id": a["id"], "score": 0.9, "reason": "Relevant"} for a in data["articles"]]}
+        elif schema == "PairOutput":
+            out = {"same_event": False, "reason": "Different event"}
+        elif schema == "ClaimOutput":
+            out = {"claims": [LEAD]}
+        elif schema == "VerificationOutput":
+            out = {"decisions": [
+                {"claim_id": c["id"], "verdict": "supported", "confidence": 0.9, "reason": "Explicit",
+                 "evidence": [{"article_id": data["sources"][0]["article_id"], "sentence_id": 0}]}
+                for c in data["claims"]]}
+        elif schema == "BatchOutput":
+            out = {"items": [{"article_id": data["articles"][0]["article_id"], "summary": LEAD}]}
+        elif schema == "TranslationOutput":
+            out = {"translation": LEAD}
+        else:
+            out = {"summary": LEAD}
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": json.dumps(out)}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 20, "completion_tokens": 10},
+        })
+
+    return handler
+
+
+def post_upload(client, inputs, files):
+    return client.post(
+        "/api/briefs/stream", data={"request": json.dumps(brief_payload(inputs))}, files=files
+    )
+
+
+def patch_public_dns(monkeypatch):
+    monkeypatch.setattr(net, "resolve_public_host", lambda host: ["93.184.216.34"])
+
+
+# 1. Stream happy paths -------------------------------------------------------
+
+
+def test_paste_text_stream(client):
+    _, result, _ = assert_happy_stream(client.post("/api/briefs/stream", json=paste_payload()))
+    assert result["items"] and result["sources"][0]["origin_type"] == "paste"
+    assert result["sources"][0]["source_sentences"][0]["text"] == LEAD
+
+
+def test_paste_articles_stream(client):
+    payload = brief_payload([{"origin_type": "paste", "articles": [{
+        "title": "Eval note", "content": STORY, "published_at": "2026-12-15T07:00:00Z"}]}])
+    _, result, _ = assert_happy_stream(client.post("/api/briefs/stream", json=payload))
+    assert result["sources"][0]["title"] == "Eval note"
+    assert result["sources"][0]["origin_type"] == "paste"
+
+
+def test_web_fetch_stream(client, monkeypatch):
+    def handler(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, text=STORY, headers={"Content-Type": "text/plain"})
+
+    install_fakes(monkeypatch, fetcher_factory=fetcher_factory(handler))
+    payload = brief_payload([{"origin_type": "web", "urls": ["https://example.com/story"], "crawl": "fetch"}])
+    _, result, _ = assert_happy_stream(client.post("/api/briefs/stream", json=payload))
+    assert result["sources"][0]["origin_type"] == "web"
+    assert result["sources"][0]["url"].startswith("https://example.com/story")
+
+
+@pytest.mark.parametrize(
+    ("filename", "mime", "data"),
+    [
+        ("note.md", "text/markdown", STORY.encode()),
+        ("note.txt", "text/plain", STORY.encode()),
+        ("note.txt", "text/plain", b"\xef\xbb\xbf" + STORY.encode()),
+    ],
+    ids=["md", "txt", "bom-txt"],
+)
+def test_upload_stream(client, filename, mime, data):
+    response = post_upload(
+        client, [{"origin_type": "upload", "file_field": "note"}], {"note": (filename, data, mime)}
+    )
+    _, result, _ = assert_happy_stream(response)
+    source = result["sources"][0]
+    assert source["origin_type"] == "upload" and source["title"] == filename
+    assert source["source_sentences"][0]["text"] == LEAD
+    assert "\ufeff" not in response.text
+
+
+# 2. Disconnect abort ---------------------------------------------------------
+
+
+def test_disconnect_saves_cancelled_run(client, monkeypatch):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    calls = {"count": 0}
+
+    async def disconnected(self):
+        calls["count"] += 1
+        return calls["count"] > 2
+
+    monkeypatch.setattr(Request, "is_disconnected", disconnected)
+    started_at = time.monotonic()
+    response = client.post("/api/briefs/stream", json=paste_payload())
+    assert time.monotonic() - started_at < 10
+    events = parse_sse(response.text)
+    assert [event for event, _ in events] == ["node_started", "node_finished"]
+    assert events[0][1]["node"] == events[1][1]["node"] == "ingest"
+    run_id = events[0][1]["run_id"]
+    with services.annotation_store() as repository:
+        run = repository.get_run(run_id)
+    assert run is not None and run.status == "cancelled"
+
+
+# 3. §1 errors as plain JSON before the first SSE byte ------------------------
+
+
+def test_byok_required_for_llm_crawl(client):
+    payload = brief_payload([{"origin_type": "web", "urls": ["https://example.com/story"], "crawl": "llm"}])
+    assert_error(client.post("/api/briefs/stream", json=payload), 400, "byok_required")
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"X-LLM-Base-URL": "https://llm.example/v1"},
+        {"X-LLM-Model": "test-model"},
+        {"X-LLM-Api-Key": "short"},
+        {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": "http://llm.example/v1"},
+        {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": "https://user@llm.example/v1"},
+    ],
+    ids=["base-no-key", "model-no-key", "key-too-short", "http-nonlocal", "userinfo"],
+)
+def test_invalid_llm_endpoint_headers(client, headers):
+    assert_error(
+        client.post("/api/briefs/stream", json=paste_payload(), headers=headers),
+        400, "invalid_llm_endpoint",
+    )
+
+
+@pytest.mark.parametrize("ip", ["127.0.0.1", "10.0.0.1", "169.254.169.254"])
+def test_invalid_llm_endpoint_deployed_dns(client, monkeypatch, ip):
+    def fake_resolve(host):
+        raise ValueError("Host does not resolve to public addresses")
+
+    monkeypatch.setattr(net, "resolve_public_host", fake_resolve)
+    headers = {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": "https://llm.example/v1"}
+    assert_error(client.post("/api/briefs/stream", json=paste_payload(), headers=headers),
+                 400, "invalid_llm_endpoint")
+
+
+@pytest.mark.parametrize("options", [{"verify": False}, {"backend": "local"}, {"dataset": "demo"}],
+                           ids=["verify", "backend", "dataset"])
+def test_option_not_allowed_when_dev_off(client, options):
+    assert_error(client.post("/api/briefs/stream", json=paste_payload(options=options)),
+                 400, "option_not_allowed")
+
+
+def test_option_unavailable_sentence_transformer_deployed(client, monkeypatch):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    error = assert_error(
+        client.post("/api/briefs/stream", json=paste_payload(options={"embedding": "sentence_transformer"})),
+        400, "option_unavailable",
+    )
+    assert "not installed" in error["message"]
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("GET", "/api/nope"), ("GET", "/api/briefs/stream"), ("POST", "/api/health"), ("DELETE", "/api/health")],
+)
+def test_not_found_routes(client, method, path):
+    assert_error(client.request(method, path), 404, "not_found")
+
+
+def test_payload_too_large_body_with_content_length(client):
+    assert_error(
+        client.post("/api/briefs/stream", content=b"x" * 4_000_001,
+                    headers={"Content-Type": "application/json", "Content-Length": "4000001"}),
+        413, "payload_too_large",
+    )
+
+
+def test_payload_too_large_body_without_content_length(client):
+    def chunks():
+        for _ in range(5):
+            yield b"x" * 1_000_000
+
+    assert_error(
+        client.post("/api/briefs/stream", content=chunks(), headers={"Content-Type": "application/json"}),
+        413, "payload_too_large",
+    )
+
+
+def test_payload_too_large_file(client):
+    files = {"note": ("note.txt", b"x" * 1_000_001, "text/plain")}
+    assert_error(
+        post_upload(client, [{"origin_type": "upload", "file_field": "note"}], files),
+        413, "payload_too_large",
+    )
+
+
+def test_payload_too_large_eleven_files(client):
+    files = [(f"f{i}", (f"f{i}.txt", STORY.encode(), "text/plain")) for i in range(11)]
+    assert_error(
+        post_upload(client, [{"origin_type": "upload", "file_field": "f0"}], files),
+        413, "payload_too_large",
+    )
+
+
+def test_unsupported_media_type_request(client):
+    assert_error(
+        client.post("/api/briefs/stream", content=STORY, headers={"Content-Type": "text/plain"}),
+        415, "unsupported_media_type",
+    )
+
+
+@pytest.mark.parametrize(
+    ("filename", "mime"), [("note.pdf", "text/plain"), ("note.txt", "application/octet-stream")]
+)
+def test_unsupported_media_type_upload(client, filename, mime):
+    files = {"note": (filename, STORY.encode(), mime)}
+    assert_error(
+        post_upload(client, [{"origin_type": "upload", "file_field": "note"}], files),
+        415, "unsupported_media_type",
+    )
+
+
+def test_invalid_request_malformed_json(client):
+    assert_error(
+        client.post("/api/briefs/stream", content=b"{not json", headers={"Content-Type": "application/json"}),
+        422, "invalid_request",
+    )
+
+
+def test_invalid_request_unknown_field(client):
+    payload = paste_payload()
+    payload["bogus"] = 1
+    assert_error(client.post("/api/briefs/stream", json=payload), 422, "invalid_request")
+
+
+def test_invalid_request_naive_datetime(client):
+    payload = brief_payload([{"origin_type": "paste", "articles": [
+        {"content": STORY, "published_at": "2026-12-15T07:00:00"}]}])
+    error = assert_error(client.post("/api/briefs/stream", json=payload), 422, "invalid_request")
+    assert "published_at" in error["message"]
+
+
+@pytest.mark.parametrize("length", ["-1", "+2", "2_0"])
+def test_invalid_request_bad_content_length(client, length):
+    body = json.dumps(paste_payload()).encode()
+    assert_error(
+        client.post("/api/briefs/stream", content=body,
+                    headers={"Content-Type": "application/json", "Content-Length": length}),
+        422, "invalid_request",
+    )
+
+
+def test_invalid_request_missing_request_part(client):
+    response = client.post(
+        "/api/briefs/stream", files={"note": ("note.txt", STORY.encode(), "text/plain")}
+    )
+    assert_error(response, 422, "invalid_request")
+
+
+def test_invalid_request_file_field_without_matching_part(client):
+    files = {"other": ("note.txt", STORY.encode(), "text/plain")}
+    assert_error(
+        post_upload(client, [{"origin_type": "upload", "file_field": "note"}], files),
+        422, "invalid_request",
+    )
+
+
+def test_invalid_encoding_upload(client):
+    files = {"note": ("note.txt", b"\xff\xfe" + b"x" * 40, "text/plain")}
+    assert_error(
+        post_upload(client, [{"origin_type": "upload", "file_field": "note"}], files),
+        422, "invalid_encoding",
+    )
+
+
+@pytest.mark.parametrize(
+    "inputs",
+    [
+        [{"origin_type": "paste", "text": "short"}],
+        [{"origin_type": "paste", "articles": [{"content": "tiny"}]}],
+    ],
+    ids=["text", "articles"],
+)
+def test_no_articles_all_inputs_too_short(client, inputs):
+    assert_error(client.post("/api/briefs/stream", json=brief_payload(inputs)), 422, "no_articles")
+
+
+# 4. invalid_request message hygiene ------------------------------------------
+
+
+def test_invalid_request_never_echoes_secret_name_or_value(client):
+    secret_name = "sk-live-SECRET"
+    secret_value = "sk-live-SECRET-value-123456"
+
+    top = paste_payload()
+    top[secret_name] = 1
+    response = client.post("/api/briefs/stream", json=top)
+    assert_error(response, 422, "invalid_request")
+    assert secret_name not in response.text and secret_value not in response.text
+
+    nested = brief_payload(profile={"interests": ["RAG evaluation"], secret_name: 1})
+    response = client.post("/api/briefs/stream", json=nested)
+    error = assert_error(response, 422, "invalid_request")
+    assert "profile" in error["message"]
+    assert secret_name not in response.text
+
+    bad_value = paste_payload(options={"top_k": secret_value})
+    response = client.post("/api/briefs/stream", json=bad_value)
+    error = assert_error(response, 422, "invalid_request")
+    assert "options.top_k" in error["message"]
+    assert secret_value not in response.text and secret_name not in response.text
+
+
+# 5. Dev mode ------------------------------------------------------------------
+
+
+def test_dev_mode_unverified_run_and_annotations(client, monkeypatch):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    _, result, _ = assert_happy_stream(
+        client.post("/api/briefs/stream", json=paste_payload(options={"verify": False}))
+    )
+    assert result["verified"] is False and result["export_markdown"] == ""
+    assert result["items"]
+    for item in result["items"]:
+        assert item["status"] == "unverified" and item["summary"] == ""
+        assert item["claims"] and all(not claim["published"] for claim in item["claims"])
+    run_id = result["run_id"]
+    claim_id = result["items"][0]["claims"][0]["id"]
+
+    empty = client.get("/api/dev/annotations", params={"run_id": run_id})
+    assert empty.status_code == 200 and empty.json() == []
+
+    created = client.post("/api/dev/annotations", json={
+        "run_id": run_id, "claim_id": claim_id, "label": "correct", "note": "Looks right"})
+    assert created.status_code == 201
+    assert set(created.json()) == {"id"} and created.json()["id"]
+
+    listed = client.get("/api/dev/annotations", params={"run_id": run_id})
+    assert listed.status_code == 200
+    (entry,) = listed.json()
+    assert entry["id"] == created.json()["id"]
+    assert entry["run_id"] == run_id and entry["claim_id"] == claim_id
+    assert entry["label"] == "correct" and entry["note"] == "Looks right"
+
+    assert_error(client.get("/api/dev/annotations", params={"run_id": "run_missing"}), 404, "not_found")
+    assert_error(client.post("/api/dev/annotations", json={
+        "run_id": "run_missing", "claim_id": claim_id, "label": "correct"}), 404, "not_found")
+    assert_error(client.post("/api/dev/annotations", json={
+        "run_id": run_id, "claim_id": claim_id, "label": "bogus"}), 422, "invalid_request")
+
+
+def test_dev_routes_are_404_when_dev_off(client):
+    responses = [
+        client.get("/api/dev/annotations", params={"run_id": "run_x"}),
+        client.post("/api/dev/annotations", json={
+            "run_id": "run_x", "claim_id": "cl_x", "label": "correct"}),
+        client.get("/api/dev/anything"),
+    ]
+    unknown = client.get("/api/unknown")
+    for response in responses:
+        assert_error(response, 404, "not_found")
+        assert response.json() == unknown.json()
+
+
+# 6. BYOK redaction ------------------------------------------------------------
+
+
+def _saved_run_json(run_id):
+    with services.annotation_store() as repository:
+        run = repository.get_run(run_id)
+    assert run is not None
+    return run.model_dump_json()
+
+
+def test_byok_provider_failure_redacts_secrets(client, monkeypatch, caplog, tmp_path):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    patch_public_dns(monkeypatch)
+
+    def handler(request):
+        return httpx.Response(400, json={"error": f"{FAKE_KEY} {BASE_WITH_TOKEN} upstream-secret-body"})
+
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    headers = {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": BASE_WITH_TOKEN, "X-LLM-Model": "test-model"}
+    with caplog.at_level(logging.DEBUG):
+        response = client.post("/api/briefs/stream", json=paste_payload(), headers=headers)
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    started = next(p for e, p in events if e == "run_started")
+    assert started["run_mode"] == "byok" and started["backend"] == "llm"
+    assert [e for e, _ in events].count("result") == 0
+    error = next(p["error"] for e, p in events if e == "error")
+    assert set(error) == {"code", "message", "stage"} and error["code"] == "provider_error"
+    assert events[-1][0] == "done" and events[-1][1]["status"] == "failed"
+    assert_no_secrets(response.text)
+    assert_no_secrets(response.text, ("upstream-secret-body",))
+    assert_no_secrets(caplog.text)
+    assert_no_secrets(_saved_run_json(started["run_id"]))
+    db_bytes = (tmp_path / "veribrief.sqlite").read_bytes()
+    for secret in (FAKE_KEY, "tok_SECRET"):
+        assert secret.encode() not in db_bytes
+
+
+def test_byok_success_redacts_secrets(client, monkeypatch, caplog, tmp_path):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    patch_public_dns(monkeypatch)
+    seen = []
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(llm_success_handler(seen)))
+    headers = {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": BASE_WITH_TOKEN, "X-LLM-Model": "test-model"}
+    with caplog.at_level(logging.DEBUG):
+        response = client.post("/api/briefs/stream", json=paste_payload(), headers=headers)
+    _, result, started = assert_happy_stream(response, run_mode="byok")
+    assert seen and all(r.headers["authorization"] == f"Bearer {FAKE_KEY}" for r in seen)
+    assert all("/v1/tok_SECRET/chat/completions" in str(r.url) for r in seen)
+    assert_no_secrets(response.text)
+    assert_no_secrets(caplog.text)
+    assert_no_secrets(_saved_run_json(result["run_id"]))
+    db_bytes = (tmp_path / "veribrief.sqlite").read_bytes()
+    for secret in (FAKE_KEY, "tok_SECRET"):
+        assert secret.encode() not in db_bytes
+    assert started["backend"] == "llm"
+
+
+def test_local_mode_ignores_server_env_key(client, monkeypatch):
+    server_key = "sk-server-environment-secret-123456"
+    monkeypatch.setenv("LLM_API_KEY", server_key)
+
+    def from_env(cls):
+        pytest.fail("Local mode read environment credentials")
+
+    monkeypatch.setattr(Credentials, "from_env", classmethod(from_env))
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(400, json={"error": "unexpected provider call"})
+
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    response = client.post("/api/briefs/stream", json=paste_payload())
+    _, _, started = assert_happy_stream(response, run_mode="local")
+    assert started["backend"] == "local" and calls == []
+    assert server_key not in response.text
+
+
+# 7. Health --------------------------------------------------------------------
+
+
+def assert_health(response, *, dev_mode, backend, storage_status, db_configured):
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"status", "version", "dev_mode", "modes", "storage", "db_configured"}
+    assert body["version"] == version("veribrief") and body["dev_mode"] is dev_mode
+    assert body["modes"] == {"local": True, "byok": True, "llm_crawl": "byok_only"}
+    assert set(body["storage"]) == {"backend", "status"}
+    assert body["storage"] == {"backend": backend, "status": storage_status}
+    assert body["db_configured"] is db_configured
+    assert body["status"] == ("degraded" if storage_status == "unavailable" else "ok")
+    return body
+
+
+def test_health_memory_not_configured(client):
+    assert_health(client.get("/api/health"), dev_mode=False, backend="memory",
+                  storage_status="not_configured", db_configured=False)
+
+
+def test_health_sqlite_when_dev_on(client, monkeypatch):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    assert_health(client.get("/api/health"), dev_mode=True, backend="sqlite",
+                  storage_status="ok", db_configured=False)
+
+
+def test_health_supabase_bad_port_unavailable(client, monkeypatch):
+    dsn = "postgresql://user:fake-pw-secret@db.example.test:5432/db_secret"
+    monkeypatch.setenv("DATABASE_URL", dsn)
+    response = client.get("/api/health")
+    assert_health(response, dev_mode=False, backend="supabase",
+                  storage_status="unavailable", db_configured=True)
+    for secret in (dsn, "db.example.test", "fake-pw-secret", "db_secret"):
+        assert secret not in response.text
+
+
+def test_health_supabase_6543_connect_failure(client, monkeypatch):
+    dsn = "postgresql://user:fake-pw-secret@db.example.test:6543/db_secret"
+    monkeypatch.setenv("DATABASE_URL", dsn)
+
+    @contextmanager
+    def boom(cls, url, *, scope):
+        raise RuntimeError(f"connect failed for {url} fake-pw-secret")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(runtime.SupabasePostgresRepository, "connect", classmethod(boom))
+    response = client.get("/api/health")
+    assert_health(response, dev_mode=False, backend="supabase",
+                  storage_status="unavailable", db_configured=True)
+    for secret in (dsn, "db.example.test", "fake-pw-secret", "db_secret"):
+        assert secret not in response.text
+
+
+# 8. 500 hygiene ---------------------------------------------------------------
+
+
+def test_internal_error_returns_fixed_message_only(client, monkeypatch):
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("secret sk-test-LEAKED /etc/passwd Traceback")
+
+    monkeypatch.setattr(Workbench, "stream_brief", boom)
+    response = client.post("/api/briefs/stream", json=paste_payload())
+    assert_error(response, 500, "internal_error")
+    assert response.json() == {"error": {"code": "internal_error",
+                                          "message": "The brief could not be generated."}}
+    for secret in ("sk-test-LEAKED", "/etc/passwd", "Traceback"):
+        assert secret not in response.text
+
+
+# 9. Layering ------------------------------------------------------------------
+
+
+def test_api_import_boundary():
+    forbidden = {f"veribrief.{layer}" for layer in ("rag", "ingestion", "storage")}
+    for node in ast.walk(ast.parse(API_ENTRY.read_text(encoding="utf-8"))):
+        candidates = []
+        if isinstance(node, ast.Import):
+            candidates = [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            candidates = [node.module] + [f"{node.module}.{alias.name}" for alias in node.names]
+        for candidate in candidates:
+            assert not any(
+                candidate == layer or candidate.startswith(layer + ".") for layer in forbidden
+            ), candidate
