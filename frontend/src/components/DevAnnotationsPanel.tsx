@@ -77,8 +77,8 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
       >
         <h3 className="dev-section-title">Gán nhãn kiểm chứng nhận định (/api/dev/annotations)</h3>
         <p className="feed-desc">
-          Chưa có lượt chạy nào hoàn tất để gán nhãn. Hãy chạy một bản tin ở tab “Đầu vào thử
-          nghiệm” hoặc “Bản tin hôm nay” rồi quay lại đây.
+          Chưa có lượt chạy nào hoàn tất để gán nhãn. Hãy chọn “Chạy thử nghiệm Pipeline” hoặc
+          gửi dữ liệu từ tab “Đầu vào thử nghiệm” trong Dev Studio.
         </p>
       </section>
     );

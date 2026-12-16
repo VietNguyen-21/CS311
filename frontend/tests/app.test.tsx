@@ -588,6 +588,17 @@ it("finishes loading the current annotations before allowing a save (FE-40)", as
   expect(save.disabled).toBe(false);
 });
 
+it("directs the empty annotations panel to Studio runs (FE-48)", async () => {
+  mockApi(true);
+  render(<App />);
+  await openDev();
+  click("dev-tab-annotations");
+  const guidance = screen.getByTestId("dev-annotations-panel").textContent;
+  expect(guidance).toContain("Chạy thử nghiệm Pipeline");
+  expect(guidance).toContain("Đầu vào thử nghiệm");
+  expect(guidance).not.toContain("Bản tin hôm nay");
+});
+
 it.each([false, true])("restores the terminal steps and warnings (editor ran: %s) (FE-25)", async (editorRan) => {
   const body = editorRan ? successfulSse() : successfulSse().split("\n\n")
     .filter((frame) => !frame.includes('"node":"editor"') && !frame.includes('"node":"verifier","round":1'))
