@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from os import PathLike
+from threading import Lock
 from uuid import UUID
 
 from veribrief.core.models import DigestRun, utcnow
@@ -160,7 +161,9 @@ class SQLiteRepository(_SQLRepository):
         clock: Callable[[], datetime] = utcnow,
     ):
         super().__init__(owner_id, retention, clock)
-        self._conn = sqlite3.connect(path, isolation_level=None)
+        # LangGraph runs nodes on worker threads while streaming saves on the caller thread.
+        self._lock = Lock()
+        self._conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
         try:
             self._conn.execute("pragma foreign_keys = on")
             self._conn.executescript(_SCHEMA)
@@ -172,7 +175,8 @@ class SQLiteRepository(_SQLRepository):
         return self
 
     def __exit__(self, *_exc) -> None:
-        self._conn.close()
+        with self._lock:
+            self._conn.close()
 
     def save_run(self, run: DigestRun) -> None:
         with self._transaction(write=True) as execute:
@@ -180,7 +184,7 @@ class SQLiteRepository(_SQLRepository):
 
     @contextmanager
     def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:
-        with self._conn:
+        with self._lock, self._conn:
             cursor = self._conn.cursor()
             try:
                 cursor.execute("begin immediate" if write else "begin")

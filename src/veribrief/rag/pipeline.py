@@ -280,14 +280,14 @@ class Pipeline:
             "error": {"code": code, "message": message, "stage": stage},
         }
 
-    def execute(self) -> DigestRun:
+    def execute(self, *, include_diagnostics: bool = False) -> DigestRun:
         for _ in self.stream():
             pass
         if self.run.status == "cancelled":
             raise CancelledError
         if self._stream_error is not None and not isinstance(self._stream_error, CancelledError):
             raise self._stream_error
-        return self.run
+        return self.run if include_diagnostics else public_run(self.run)
 
     def _build_graph(self) -> StateGraph:
         graph = StateGraph(State)
@@ -833,6 +833,7 @@ class Pipeline:
                     )
         initial = [c for i in self.run.items for c in i.initial_claims]
         final = [c for i in self.run.items for c in i.claims]
+        published_count = len(final) if self.options.verify else 0
         initial_bad = sum(c.verdict != "supported" for c in initial)
         self.run.usage = list(self.session.usage)
         known = all(u.cost_usd is not None for u in self.run.usage)
@@ -841,9 +842,9 @@ class Pipeline:
             {
                 "item_count": len(self.run.items),
                 "initial_claim_count": len(initial),
-                "published_claim_count": len(final),
+                "published_claim_count": published_count,
                 "supported_claim_count": sum(c.verdict == "supported" for c in final),
-                "supported_claims": len(final) if self.options.verify else 0,
+                "supported_claims": published_count,
                 "contradicted_claims": sum(len(i.contradicted_claims) for i in self.run.items),
                 "rejected_claim_count": initial_bad + dropped,
                 "correction_rounds": self.rounds,
@@ -868,5 +869,6 @@ class Pipeline:
         self.run.warnings = list(dict.fromkeys(self.run.warnings))
         self.run.status = "completed"
         return {
-            "message": f"Published {len(final)} claims; withheld {sum(i.status == 'withheld' for i in self.run.items)} stories"
+            "message": f"Published {published_count} claims; withheld "
+            f"{sum(i.status == 'withheld' for i in self.run.items)} stories"
         }
