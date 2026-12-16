@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source
+from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, is_source_id
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
     _SOURCE_ID_CONFLICT,
@@ -237,9 +237,11 @@ class _SQLRepository(ABC):
                    from main.sources where owner_id is null or owner_id = ? order by created_at, id""",
                 (self._owner_id,),
             ).fetchall()
-            return [
-                Source(
-                    id=str(id_),
+            sources = []
+            for id_, kind, locator, retention, name, enabled, shared in rows:
+                raw_id = str(id_)
+                source = Source(
+                    id=raw_id if is_source_id(raw_id) else "unknown",
                     kind=kind,
                     locator=locator,
                     retention_hours=retention,
@@ -247,8 +249,9 @@ class _SQLRepository(ABC):
                     enabled=enabled,
                     shared=shared,
                 )
-                for id_, kind, locator, retention, name, enabled, shared in rows
-            ]
+                # Legacy rows retain their actual keys for foreign-key references.
+                sources.append(source.model_copy(update={"id": raw_id}))
+            return sources
 
     def upsert_source(self, source: Source) -> None:
         with self._transaction(write=True) as execute:

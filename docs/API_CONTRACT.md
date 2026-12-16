@@ -171,6 +171,7 @@ data: {"run_id":"run_3f9c0a1b2c3d4e5f","seq":9,"ts":"2026-12-15T08:00:02Z","node
 | Field | Type | Notes |
 | :--- | :--- | :--- |
 | `run_id`, `created_at`, `status` | from `DigestRun` | `status == "completed"` |
+| `verified` | bool | From `DigestRun.options.verify`, including when `items` is empty |
 | `run_mode` | `"local" \| "byok"` | Derived from key presence |
 | `backend`, `verification_backend` | str | From `DigestRun` |
 | `profile` | `Profile` | Normalised profile actually used |
@@ -221,7 +222,7 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
 
 | Header | Rule |
 | :--- | :--- |
-| `X-LLM-Api-Key` | Optional; 1–512 printable ASCII chars. Presence → `run_mode = "byok"`, `Credentials.has_llm` → `resolve_backend` picks `llm` |
+| `X-LLM-Api-Key` | Optional; 16–512 printable ASCII chars, including values supplied by CLI `--llm-key-env`. Invalid values → `400 invalid_llm_endpoint`. Presence → `run_mode = "byok"`, `Credentials.has_llm` → `resolve_backend` picks `llm` |
 | `X-LLM-Base-URL` | Optional; validated by `Credentials.valid_endpoint` (HTTPS, or HTTP only for `localhost`/`127.0.0.1`/`::1`; no userinfo/query/fragment). Default `https://api.openai.com/v1` |
 | `X-LLM-Model` | Optional; 1–100 chars `[A-Za-z0-9._:/-]`. Default `Credentials.llm_model` |
 
@@ -236,6 +237,8 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
   is the single pure-stdlib helper `veribrief.core.net.resolve_public_host(host)` (`socket` + `ipaddress`), also used
   by `SafeFetcher`; `services` calls it before building `Credentials` (`api` only parses headers and calls
   `services`). `ProviderSession` keeps `follow_redirects=False`.
+- Provider responses are limited to 2,000,000 bytes on the wire and after decoding. Exceeding either limit closes
+  the response stream and returns a fixed provider error.
 
 **Redaction policy:**
 - `llm_api_key`, `jev_api_key` and `llm_base_url` are redacted from `DigestRun.error`, `Trace`, logs and error

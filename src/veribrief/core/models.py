@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+
+from .text import normalize
 
 
 def utcnow() -> datetime:
@@ -15,6 +18,11 @@ def utcnow() -> datetime:
 
 def stable_id(text: str, prefix: str = "") -> str:
     return prefix + hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def local_article_identity(origin: Literal["paste", "upload"], content: str) -> tuple[str, str]:
+    article_id = stable_id(f"{origin}\n{normalize(content)}", "a_")
+    return article_id, f"veribrief://{origin}/{article_id}"
 
 
 class Record(BaseModel):
@@ -69,8 +77,15 @@ class Profile(Record):
         return ". ".join(self.interests + ([self.description] if self.description else []))
 
 
+SOURCE_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+
+
+def is_source_id(value: str) -> bool:
+    return re.fullmatch(SOURCE_ID_PATTERN, value) is not None
+
+
 class Source(Record):
-    id: str
+    id: str = Field(pattern=SOURCE_ID_PATTERN)
     kind: Literal["rss", "github", "arxiv", "web"]
     locator: str
     retention_hours: int | None = Field(default=None, gt=0)
