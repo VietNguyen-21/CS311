@@ -86,14 +86,23 @@ class ProviderSession:
     def close(self):
         self.client.close()
 
-    def _reject_secret_echo(self, text: str) -> None:
+    def _reject_secret_echo(self, value: Any) -> None:
         c = self.credentials
         path = urlsplit(c.llm_base_url).path
         secrets = (c.llm_api_key.get_secret_value(), c.jev_api_key.get_secret_value(), c.llm_base_url)
         if path not in {"", "/", "/v1"}:
             secrets += (path,)
-        if any(secret and secret in text for secret in secrets):
-            raise ProviderError("API response contained confidential data")
+
+        pending = [value]
+        while pending:
+            current = pending.pop()
+            if isinstance(current, str) and any(secret and secret in current for secret in secrets):
+                raise ProviderError("API response contained confidential data")
+            if isinstance(current, dict):
+                pending.extend(current)
+                pending.extend(current.values())
+            elif isinstance(current, list):
+                pending.extend(current)
 
     def _post(self, url: str, key: str, payload: dict) -> dict:
         if self.calls >= self.credentials.max_calls:
@@ -119,11 +128,12 @@ class ProviderSession:
             self._reject_secret_echo(response.text)
             try:
                 data = response.json()
+                self._reject_secret_echo(data)
                 if not isinstance(data, dict):
                     raise ValueError
-                return data
             except (ValueError, TypeError):
                 raise ProviderError("API returned invalid JSON") from None
+            return data
         raise ProviderError("API retry limit reached")
 
     def structured(
@@ -158,7 +168,10 @@ class ProviderSession:
             choice = response["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise ValueError
-            parsed = schema.model_validate_json(choice["message"]["content"])
+            content = choice["message"]["content"]
+            # Inspect all decoded fields before the schema can discard or coerce any of them.
+            self._reject_secret_echo(json.loads(content))
+            parsed = schema.model_validate_json(content)
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             raise ProviderError("Model output failed schema validation; nothing was published") from None
         inp, out = _usage_counts(response, "prompt_tokens", "completion_tokens")

@@ -8,12 +8,13 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from veribrief import Article, Credentials, Profile, RunOptions, run_rag
 from veribrief.rag.pipeline import Pipeline
 from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.rag.retrieval import CorpusIndex, expanded_interests, expanded_query
-from veribrief.storage import MemoryRepository
+from veribrief.storage import MemoryRepository, SQLiteRepository
 
 NOW = datetime(2026, 10, 14, tzinfo=UTC)
 LEAD = "The team deployed 120 solar panels at the new microgrid."
@@ -176,27 +177,31 @@ def test_http_logs_strip_apostrophe_paths_from_url_args_and_formatted_messages(c
     assert all("private-segment" not in repr(record.args) for record in caplog.records)
 
 
+def llm_decision_response(request, field, *, encode_content=json.dumps):
+    data = json.loads(json.loads(request.content)["messages"][1]["content"])
+    schema = data["output_schema"]["title"]
+    reason = request.headers["Authorization"]
+    if schema == "RankedOutput":
+        output = {"scores": [{
+            "article_id": "solar", "score": 1, "reason": reason if field == "ranking_reason" else "Solar fit",
+        }]}
+    elif schema == "VerificationOutput":
+        output = {"decisions": [{
+            "claim_id": data["data"]["claims"][0]["id"],
+            "verdict": "supported",
+            "confidence": 1,
+            "reason": reason if field == "claims[].reason" else "Source match",
+            "evidence": [{"article_id": "solar", "sentence_id": 0}],
+        }]}
+    else:
+        return llm_response(request)
+    return httpx.Response(200, json={"choices": [{"message": {"content": encode_content(output)}}]})
+
+
 @pytest.mark.parametrize("field", ["ranking_reason", "claims[].reason"])
 def test_llm_decision_reasons_cannot_echo_the_authorization_key(field):
     def handler(request):
-        data = json.loads(json.loads(request.content)["messages"][1]["content"])
-        schema = data["output_schema"]["title"]
-        reason = request.headers["Authorization"]
-        if schema == "RankedOutput":
-            output = {"scores": [{
-                "article_id": "solar", "score": 1, "reason": reason if field == "ranking_reason" else "Solar fit",
-            }]}
-        elif schema == "VerificationOutput":
-            output = {"decisions": [{
-                "claim_id": data["data"]["claims"][0]["id"],
-                "verdict": "supported",
-                "confidence": 1,
-                "reason": reason if field == "claims[].reason" else "Source match",
-                "evidence": [{"article_id": "solar", "sentence_id": 0}],
-            }]}
-        else:
-            return llm_response(request)
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
+        return llm_decision_response(request, field)
 
     options = LIVE.model_copy(update={"backend": "llm"})
     session = ProviderSession(CREDS, httpx.MockTransport(handler))
@@ -213,6 +218,87 @@ def test_llm_decision_reasons_cannot_echo_the_authorization_key(field):
     assert events[-2]["stage"] == ("rank" if field == "ranking_reason" else "verifier")
     assert events[-2]["code"] == "provider_error"
     assert events[-2]["message"] == pipeline.run.error == stored.error == "API response contained confidential data"
+
+
+@pytest.fixture(params=["memory", "sqlite"])
+def echo_repository(request, tmp_path):
+    def clock():
+        return NOW
+
+    if request.param == "memory":
+        yield MemoryRepository(clock=clock)
+    else:
+        with SQLiteRepository(tmp_path / "echo.sqlite3", clock=clock) as repository:
+            yield repository
+
+
+def assert_decoded_echo_rejected(pipeline, events, secret, stage):
+    loaded = pipeline.store.get_run(pipeline.run.run_id)
+    assert loaded is not None
+    for run in (
+        pipeline.run.model_dump(),
+        loaded.model_dump(),
+        *(event["result"] for event in events if event["event"] == "result"),
+    ):
+        for item in run["items"]:
+            assert secret not in item["ranking_reason"]
+            assert all(secret not in claim["reason"] for claim in item["claims"])
+        assert secret not in (run["error"] or "")
+    assert pipeline.run.status == loaded.status == events[-1]["status"] == "failed"
+    assert events[-2]["stage"] == stage
+    assert events[-2]["code"] == "provider_error"
+    assert events[-2]["message"] == pipeline.run.error == loaded.error == "API response contained confidential data"
+    assert not any(event["event"] == "result" for event in events)
+
+
+@pytest.mark.parametrize("field", ["ranking_reason", "claims[].reason"])
+@pytest.mark.parametrize("secret", [r"review\token", 'review"token', "review-token"])
+def test_llm_rejects_decoded_secret_echo_in_decision_reasons(field, secret, echo_repository):
+    credentials = CREDS.model_copy(update={"llm_api_key": SecretStr(secret)})
+
+    def encode_content(output):
+        # Also cover an ASCII key whose first character is written as a Unicode escape.
+        return json.dumps(output).replace(secret, r"\u0072" + secret[1:])
+
+    def handler(request):
+        response = llm_decision_response(request, field, encode_content=encode_content)
+        assert secret not in response.text
+        return response
+
+    echo_repository.upsert_articles([article("solar")])
+    options = LIVE.model_copy(update={"backend": "llm"})
+    session = ProviderSession(credentials, httpx.MockTransport(handler))
+    try:
+        pipeline = Pipeline(echo_repository, PROFILE, options, credentials, session)
+        events = list(pipeline.stream())
+    finally:
+        session.close()
+
+    assert_decoded_echo_rejected(pipeline, events, secret, "rank" if field == "ranking_reason" else "verifier")
+
+
+@pytest.mark.parametrize("location", ["key", "value"])
+def test_jev_rejects_decoded_secret_echo_in_nested_metadata(location, echo_repository):
+    secret = CREDS.jev_api_key.get_secret_value()
+
+    def handler(request):
+        echo = request.headers["Authorization"]
+        note = {echo: "metadata"} if location == "key" else {"metadata": echo}
+        body = json.dumps({"answers": {"decision": {"score": 3, "notes": [note]}}})
+        body = body.replace(secret, r"\u006f" + secret[1:])
+        assert secret not in body
+        return httpx.Response(200, text=body)
+
+    echo_repository.upsert_articles([article("solar")])
+    options = OPTIONS.model_copy(update={"backend": "jev", "verify": False})
+    session = ProviderSession(CREDS, httpx.MockTransport(handler))
+    try:
+        pipeline = Pipeline(echo_repository, PROFILE, options, CREDS, session)
+        events = list(pipeline.stream())
+    finally:
+        session.close()
+
+    assert_decoded_echo_rejected(pipeline, events, secret, "rank")
 
 
 @pytest.mark.parametrize("echo", ["offline-jev-token", CREDS.llm_base_url, "/private-llm-path"])
