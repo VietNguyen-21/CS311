@@ -98,10 +98,11 @@ def assert_paired_nodes(events):
     node_frames = [(kind, data["node"], data["round"]) for kind, data in events
                    if kind in {"node_started", "node_finished"}]
     assert node_frames[:2] == [("node_started", "ingest", None), ("node_finished", "ingest", None)]
+    assert all(round_no is None or type(round_no) is int for _, _, round_no in node_frames)
     for start, finish in zip(node_frames[::2], node_frames[1::2], strict=True):
         assert start[0] == "node_started" and finish[0] == "node_finished"
         assert start[1:] == finish[1:]
-    return [node for _, node, _ in node_frames[::2]]
+    return [(node, round_no) for _, node, round_no in node_frames[::2]]
 
 
 def assert_happy_stream(response, *, run_mode="local"):
@@ -116,23 +117,28 @@ def assert_happy_stream(response, *, run_mode="local"):
     for _, payload in events:
         stamp = datetime.fromisoformat(payload["ts"].replace("Z", "+00:00"))
         assert stamp.tzinfo is not None
-    started = [p for e, p in events if e == "run_started"]
-    assert len(started) == 1
-    assert started[0]["run_mode"] == run_mode
-    assert started[0]["nodes"] == CONTRACT_NODES
-    assert started[0]["input_articles"] == 1
-    assert [kind for kind, _ in events[:3]] == ["node_started", "node_finished", "run_started"]
     nodes = assert_paired_nodes(events)
     first_verifier = CONTRACT_NODES.index("verifier")
-    assert nodes[:first_verifier] == CONTRACT_NODES[:first_verifier]
-    assert nodes[-1] == "finalize"
+    expected_nodes: list[tuple[str, int | None]] = [(node, None) for node in CONTRACT_NODES[:first_verifier]]
+    expected_nodes.append(("verifier", 0))
     review_nodes = nodes[first_verifier:-1]
-    assert review_nodes == ["verifier", "editor"] * (len(review_nodes) // 2) + ["verifier"] * (len(review_nodes) % 2)
-    results = [p for e, p in events if e == "result"]
-    assert len(results) == 1
-    assert events[-2][0] == "result" and events[-1][0] == "done"
+    for round_no in range(1, len(review_nodes) // 2 + 1):
+        expected_nodes.extend([("editor", round_no), ("verifier", round_no)])
+    expected_nodes.append(("finalize", None))
+    assert nodes == expected_nodes, "Unexpected node/round sequence"
+
+    kinds = [kind for kind, _ in events]
+    node_pair = ["node_started", "node_finished"]
+    assert kinds[:3] == [*node_pair, "run_started"]
+    # A graph node may emit warnings as it runs.
+    assert [kind for kind in kinds[3:-2] if kind != "warning"] == node_pair * (len(expected_nodes) - 1)
+    assert kinds[-2:] == ["result", "done"]
+    started = events[2][1]
+    assert started["run_mode"] == run_mode
+    assert started["nodes"] == CONTRACT_NODES
+    assert started["input_articles"] == 1
     assert events[-1][1]["status"] == "completed"
-    result = results[0]
+    result = events[-2][1]
     assert result["status"] == "completed" and result["run_mode"] == run_mode
     assert "initial_claims" not in response.text and '"decisions"' not in response.text
     sources = {s["article_id"]: s for s in result["sources"]}
@@ -145,7 +151,7 @@ def assert_happy_stream(response, *, run_mode="local"):
                 assert sentence["sentence_id"] == evidence["sentence_id"]
                 assert sentence["text"] == evidence["quote"]
                 assert evidence["url"] == source["url"]
-    return events, result, started[0]
+    return events, result, started
 
 
 def fetcher_factory(handler):
@@ -203,6 +209,21 @@ def test_paste_text_stream(client):
     assert result["sources"][0]["source_sentences"][0]["text"] == LEAD
 
 
+def test_happy_stream_rejects_missing_initial_verifier(client):
+    response = client.post("/api/briefs/stream", json=paste_payload())
+    events, _, _ = assert_happy_stream(response)
+    mutated = [
+        (kind, data) for kind, data in events if (data.get("node"), data.get("round")) != ("verifier", 0)
+    ]
+    assert len(mutated) == len(events) - 2
+    body = "".join(
+        f"id: {seq}\nevent: {kind}\ndata: {json.dumps(data | {'seq': seq})}\n\n"
+        for seq, (kind, data) in enumerate(mutated)
+    )
+    with pytest.raises(AssertionError, match="Unexpected node/round sequence"):
+        assert_happy_stream(httpx.Response(200, headers=response.headers, text=body))
+
+
 def test_paste_articles_stream(client):
     payload = brief_payload([{"origin_type": "paste", "articles": [{
         "title": "Eval note", "content": STORY, "published_at": "2026-12-15T07:00:00Z"}]}])
@@ -231,7 +252,7 @@ def test_ingest_failure_stream_order(client, monkeypatch):
     assert response.status_code == 200
     events = parse_sse(response.text)
     assert [kind for kind, _ in events] == ["node_started", "node_finished", "warning", "error", "done"]
-    assert assert_paired_nodes(events) == ["ingest"]
+    assert assert_paired_nodes(events) == [("ingest", None)]
     assert events[1][1]["status"] == "failed"
     assert events[2][1]["code"] == "fetch_failed"
     assert events[3][1]["error"]["code"] == "no_articles"
