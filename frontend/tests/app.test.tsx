@@ -471,6 +471,123 @@ it("gates a previous Dev trace and annotations when starting another run (FE-22)
   expect(fetchMock.mock.calls.filter(([url]) => url.startsWith("/api/dev/annotations?"))).toHaveLength(1);
 });
 
+it.each(["user", "studio"] as const)(
+  "clears the selected %s result on invalid submission but retains its history (FE-39)",
+  async (workspace) => {
+    const { runs } = mockApi(true);
+    render(<App />);
+    if (workspace === "studio") await openDev();
+    const submitId = workspace === "studio" ? "dev-quick-run-btn" : "synthesize-btn";
+    await submit(submitId);
+
+    if (workspace === "studio") click("dev-exit-btn");
+    for (const chip of screen.getAllByRole("button", { name: /^Gỡ chủ đề quan tâm / })) {
+      fireEvent.click(chip);
+    }
+    if (workspace === "studio") {
+      await openDev();
+      click("dev-tab-trace");
+      expect(screen.getByTestId("dev-trace-pre").textContent).toContain(makeResult().run_id);
+    }
+    click(submitId);
+    const banner = workspace === "studio" ? "dev-error-banner" : "error-banner";
+    expect(screen.getByTestId(banner).textContent).toContain("invalid_request");
+    expect(screen.getByTestId("stepper-status-text").textContent).toContain("0/11 bước hoàn tất");
+    expectNoExports();
+    expect(runs).toHaveBeenCalledTimes(1);
+
+    if (workspace === "studio") {
+      expect(screen.queryByTestId("dev-trace-pre")).toBeNull();
+      click("dev-tab-annotations");
+      expect(screen.queryByTestId("dev-ann-claim-select")).toBeNull();
+      click("dev-tab-adlc");
+      expect(screen.getByTestId(`adlc-run-${makeResult().run_id}`)).toBeTruthy();
+    } else {
+      click("rail-nav-profile");
+      click("profile-tab-history");
+      click(`history-restore-${makeResult().run_id}`);
+      expect(screen.getByTestId("export-download-json")).toBeTruthy();
+    }
+  },
+);
+
+it.each(["draft", "post", "refresh"] as const)(
+  "keeps an obsolete annotation %s out of the next Studio run (FE-40)",
+  async (ordering) => {
+    const next = makeResult();
+    next.run_id = "run_annotations_b";
+    next.items[0].claims[0].id = "cl_b";
+    const { fetchMock } = mockApi(true, vi.fn()
+      .mockImplementationOnce(() => new Response(successfulSse()))
+      .mockImplementationOnce(() => new Response(sseForResult(next))));
+    const baseFetch = fetchMock.getMockImplementation()!;
+    const create = vi.fn();
+    let release!: (response: Response) => void;
+    const late = new Promise<Response>((resolve) => { release = resolve; });
+    const oldRow = {
+      id: "feedback_a", run_id: makeResult().run_id, claim_id: "cl_supported",
+      label: "incorrect", note: "only_for_A", created_at: next.created_at,
+    };
+    let oldLists = 0;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === "/api/dev/annotations") {
+        create(JSON.parse(String(init?.body)), init?.signal);
+        return ordering === "post" ? late : Response.json(oldRow);
+      }
+      if (url === `/api/dev/annotations?run_id=${makeResult().run_id}` && ++oldLists > 1) {
+        return ordering === "refresh" ? late : Response.json([oldRow]);
+      }
+      return baseFetch(url, init);
+    });
+
+    render(<App />);
+    await openDev();
+    await submit("dev-quick-run-btn");
+    click("dev-tab-annotations");
+    await waitFor(() => expect(screen.queryByText("Đang tải…")).toBeNull());
+    click("dev-ann-quick-incorrect");
+    fireEvent.change(screen.getByTestId("dev-ann-note-input"), { target: { value: oldRow.note } });
+    if (ordering !== "draft") click("dev-ann-save-btn");
+    if (ordering === "refresh") await waitFor(() => expect(oldLists).toBe(2));
+    click("dev-quick-run-btn");
+    await screen.findByTestId("claim-cl_b");
+    expect(screen.getByTestId<HTMLInputElement>("dev-ann-note-input").value).toBe("");
+    expect(screen.getByTestId<HTMLSelectElement>("dev-ann-label-select").value).toBe("correct");
+    expect(screen.getByTestId<HTMLSelectElement>("dev-ann-claim-select").value).toBe("cl_b");
+    await waitFor(() => expect(screen.getByTestId<HTMLButtonElement>("dev-ann-save-btn").disabled).toBe(false));
+
+    if (ordering !== "draft") {
+      expect(create.mock.calls[0][0]).toMatchObject({
+        run_id: oldRow.run_id, claim_id: oldRow.claim_id, label: oldRow.label, note: oldRow.note,
+      });
+      await act(async () => release(Response.json(ordering === "post" ? oldRow : [oldRow])));
+      expect(create.mock.calls[0][1]?.aborted).toBe(true);
+    }
+    expect(oldLists).toBe(ordering === "refresh" ? 2 : 1);
+    expect(screen.getByTestId("dev-annotations-panel").textContent).toContain("Nhãn đã lưu (0)");
+    expect(screen.queryByText(/Đã lưu nhãn đánh giá/)).toBeNull();
+    expect(screen.queryByText("only_for_A")).toBeNull();
+  },
+);
+
+it("finishes loading the current annotations before allowing a save (FE-40)", async () => {
+  const { fetchMock } = mockApi(true);
+  const baseFetch = fetchMock.getMockImplementation()!;
+  let release!: (response: Response) => void;
+  const initialList = new Promise<Response>((resolve) => { release = resolve; });
+  fetchMock.mockImplementation((url, init) =>
+    url.startsWith("/api/dev/annotations?") ? initialList : baseFetch(url, init),
+  );
+  render(<App />);
+  await openDev();
+  await submit("dev-quick-run-btn");
+  click("dev-tab-annotations");
+  const save = screen.getByTestId<HTMLButtonElement>("dev-ann-save-btn");
+  expect(save.disabled).toBe(true);
+  await act(async () => release(Response.json([])));
+  expect(save.disabled).toBe(false);
+});
+
 it.each([false, true])("restores the terminal steps and warnings (editor ran: %s) (FE-25)", async (editorRan) => {
   const body = editorRan ? successfulSse() : successfulSse().split("\n\n")
     .filter((frame) => !frame.includes('"node":"editor"') && !frame.includes('"node":"verifier","round":1'))

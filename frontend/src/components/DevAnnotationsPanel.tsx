@@ -1,5 +1,5 @@
 import { Loader2, Send } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { ApiError, createAnnotation, listAnnotations } from "../api/client.ts";
 import { isAbortError } from "../api/sse.ts";
@@ -30,25 +30,17 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
   const [label, setLabel] = useState<AnnotationLabel>("correct");
   const [note, setNote] = useState("");
   const [annotations, setAnnotations] = useState<AnnotationFeedback[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(result));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const lifecycle = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    if (!result) {
-      setAnnotations([]);
-      setSelectedClaimId("");
-      return;
-    }
-    const claims = result.items.flatMap((item) => [
-      ...item.claims,
-      ...item.contradicted_claims,
-    ]);
-    setSelectedClaimId(claims[0]?.id ?? "");
+  useLayoutEffect(() => {
+    if (!result) return;
     const controller = new AbortController();
+    lifecycle.current = controller;
     setLoading(true);
-    setError(null);
 
     listAnnotations(result.run_id, controller.signal)
       .then((rows) => {
@@ -70,7 +62,10 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      lifecycle.current = null;
+      controller.abort();
+    };
   }, [result]);
 
   if (!result) {
@@ -96,6 +91,8 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    const signal = lifecycle.current?.signal;
+    if (!signal || loading || saving) return;
     if (!selectedClaimId) {
       setError("Không có nhận định nào để gán nhãn.");
       return;
@@ -110,19 +107,22 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
         claim_id: selectedClaimId,
         label,
         ...(note.trim().length > 0 ? { note: note.trim() } : {}),
-      });
-      const updated = await listAnnotations(result.run_id);
+      }, signal);
+      if (signal.aborted) return;
+      const updated = await listAnnotations(result.run_id, signal);
+      if (signal.aborted) return;
       setAnnotations(updated);
       setNote("");
       setSavedNotice("Đã lưu nhãn đánh giá vào máy chủ.");
     } catch (err: unknown) {
+      if (signal.aborted || isAbortError(err)) return;
       setError(
         err instanceof ApiError
           ? formatErrorMessage(err.code, err.message)
           : "Không thể lưu nhãn đánh giá.",
       );
     } finally {
-      setSaving(false);
+      if (!signal.aborted) setSaving(false);
     }
   };
 
@@ -214,7 +214,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
               type="submit"
               className="btn btn-primary btn-sm"
               data-testid="dev-ann-save-btn"
-              disabled={saving}
+              disabled={loading || saving}
             >
               {saving ? (
                 <Loader2 size={14} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />

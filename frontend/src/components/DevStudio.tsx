@@ -286,7 +286,9 @@ export function DevStudio({
       </div>
 
       {/* Tab 3: Claim Annotations (/api/dev/annotations) */}
-      {subTab === "annotations" && <DevAnnotationsPanel result={activeResult} />}
+      {subTab === "annotations" && (
+        <DevAnnotationsPanel key={`annotations-${activeResult?.run_id ?? ""}`} result={activeResult} />
+      )}
 
       {/* Tab 4: Trace & Latency (Real result.trace, redacted text only) */}
       {subTab === "trace" && (
