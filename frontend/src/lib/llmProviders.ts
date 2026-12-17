@@ -31,6 +31,10 @@ export const PROVIDER_MODEL_PRESETS: Record<ServerLlmProvider, readonly string[]
   local: [],
 };
 
+export function withoutServerLlmOverrides(options: DevOptionsDraft): DevOptionsDraft {
+  return { ...options, provider: "", model: "" };
+}
+
 const REMOTE_PROVIDERS: readonly ServerLlmProvider[] = ["gemini", "groq", "openai"];
 
 export function isKnownServerProvider(value: string | null | undefined): value is ServerLlmProvider {

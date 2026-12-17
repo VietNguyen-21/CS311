@@ -12,6 +12,7 @@ import {
   isModelInputDisabled,
   isServerProviderConfigured,
   validateModelId,
+  withoutServerLlmOverrides,
 } from "../lib/llmProviders.ts";
 import { formatDurationMs, formatErrorMessage } from "../lib/messages.ts";
 import type { PipelineRunState } from "../lib/pipelineState.ts";
@@ -89,7 +90,7 @@ export function DevStudio({
   const defaultHelperText = formatServerDefaultHelper(healthLlm);
 
   const effectiveDevOptions: DevOptionsDraft = hasByok
-    ? { ...devOptions, provider: "", model: "" }
+    ? withoutServerLlmOverrides(devOptions)
     : modelDisabled
       ? { ...devOptions, model: "" }
       : devOptions;
@@ -475,7 +476,7 @@ export function DevStudio({
           onSubmit={onRunWithDevInputs}
           onInvalidRequest={onInvalidDevInputs}
           onCancel={onCancelRun}
-          devOptions={effectiveDevOptions}
+          devOptions={withoutServerLlmOverrides(devOptions)}
         />
       </div>
 

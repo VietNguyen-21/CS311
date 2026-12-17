@@ -20,6 +20,7 @@ import {
   formatDevPipelineLabel,
   isModelInputDisabled,
   isServerAiAvailable,
+  withoutServerLlmOverrides,
 } from "./lib/llmProviders.ts";
 import { formatErrorMessage, MISSING_SOURCES_MESSAGE } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
@@ -267,7 +268,7 @@ export function App() {
 
   const getEffectiveDevOptions = (): DevOptionsDraft => {
     if (hasByok) {
-      return { ...devOptions, provider: "", model: "" };
+      return withoutServerLlmOverrides(devOptions);
     }
     if (isModelInputDisabled(devOptions.provider, health?.llm, false)) {
       return { ...devOptions, model: "" };
@@ -343,7 +344,7 @@ export function App() {
   };
 
   const handleRunDevInputs = (payload: SubmitBriefPayload) => {
-    const effectiveDev = getEffectiveDevOptions();
+    const effectiveDev = withoutServerLlmOverrides(devOptions);
     const engineLabel = formatDevEngineLabel({
       hasByok,
       byokModel: byok.model,

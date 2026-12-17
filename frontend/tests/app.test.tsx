@@ -408,6 +408,23 @@ function openDevInputs() {
   click("dev-submit-inputs-btn");
 }
 
+it("keeps server provider and model overrides scoped to Studio quick runs", async () => {
+  const { runs } = mockApi(true, undefined, configuredStudioLlm);
+  render(<App />);
+  await openDev();
+  fireEvent.change(screen.getByTestId("dev-provider-select"), { target: { value: "openai" } });
+  click("dev-model-preset-gpt-4.1");
+  fireEvent.change(screen.getByTestId("dev-max-rounds-input"), { target: { value: "1" } });
+  openDevInputs();
+  await screen.findByTestId("claim-cl_supported");
+
+  const { options } = JSON.parse(String(runs.mock.calls[0][0].body)) as BriefRequest;
+  expect(options).not.toHaveProperty("provider");
+  expect(options).not.toHaveProperty("model");
+  expect(options?.max_rounds).toBe(1);
+  expect(screen.getByTestId("stepper-status-text").textContent).toContain("Gemini · gemini-3.5-flash-lite");
+});
+
 it.each(["error", "abort", "invalid stream"] as const)(
   "clears the successful selection during a new run and after %s (FE-22)",
   async (terminal) => {

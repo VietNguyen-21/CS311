@@ -267,14 +267,10 @@ export function InputComposer({
         <span className="feed-domain">
           {devOptions?.enabled
             ? `Đang áp dụng ghi đè: ${[
-                devOptions.provider ? `provider=${devOptions.provider}` : null,
-                devOptions.model.trim() ? `model=${devOptions.model.trim()}` : null,
                 `backend=${devOptions.backend}`,
                 `verify=${String(devOptions.verify)}`,
                 `max_rounds=${devOptions.max_rounds}`,
-              ]
-                .filter(Boolean)
-                .join(", ")}`
+              ].join(", ")}`
             : "Đang chạy với tùy chọn mặc định của máy chủ"}
         </span>
 
