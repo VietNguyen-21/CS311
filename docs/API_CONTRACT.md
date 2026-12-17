@@ -415,10 +415,17 @@ CLI (all via `services.Workbench`; names are contract-level):
 | `veribrief brief --profile P --input FILE\|URL… [--json]` | Uses the shared brief workflow and prints progress and result. Defaults to Local unless supplied a BYOK header via CLI flags. |
 | `veribrief export RUN_ID --format md\|json` | Same exporter as §6 |
 | `veribrief refresh [--purge-only]` | Same as `/api/cron/refresh` |
+| `veribrief seed-sources [--db PATH]` | Thêm các nguồn dùng chung mặc định còn thiếu vào SQLite. |
 | `veribrief eval --dataset demo\|live` | Offline evaluation metrics |
 | `veribrief ablate --toggle deduplicate\|history\|verify\|routing\|multi_agent` | Ablations (CLI-only) |
 | `veribrief experiment --config FILE` | Experiments incl. `sentence_transformer` / `cross_encoder` (`--extra models`) |
 | `veribrief annotate RUN_ID` | Annotation without the web UI |
+
+`seed-sources` dùng cùng danh mục 12 nguồn với migration `0002_wave2_seed.sql`, gồm đủ 5 nguồn
+mặc định trên giao diện Người dùng. Mỗi nguồn mới được bật và có thời hạn lưu bài viết là 720 giờ
+kể từ `fetched_at`. Lệnh giữ cấu hình của nguồn dùng chung đã có cùng `kind` và `locator`, chạy được
+ngoại tuyến và in số nguồn trong danh mục. Sau khi thêm nguồn, chạy `veribrief refresh` để tải bài.
+Trên Supabase, migration cho phép `veribrief_reader` đọc các nguồn dùng chung (`owner_id IS NULL`).
 
 ## 9. Wave 2 (contract sketch)
 

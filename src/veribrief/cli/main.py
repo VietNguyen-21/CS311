@@ -35,6 +35,7 @@ from veribrief.services import (
 )
 from veribrief.services.annotations import add_annotation, list_annotations
 from veribrief.services.refresh import build_fetcher, refresh_with_fetcher
+from veribrief.services.seed_sources import seed_default_sources
 from veribrief.services.workbench import validate_byok_key
 from veribrief.storage.sqlite import SQLiteRepository
 
@@ -228,6 +229,13 @@ def _cmd_refresh(args: Any, ctx: _Context) -> int:
     return 0
 
 
+def _cmd_seed_sources(args: Any) -> int:
+    with SQLiteRepository(_repo_path(args)) as repo:
+        total = seed_default_sources(repo)
+    print(f"Danh mục {total} nguồn dùng chung đã có trong cơ sở dữ liệu SQLite.")
+    return 0
+
+
 def _cmd_annotate(args: Any, ctx: _Context) -> int:
     with SQLiteRepository(_repo_path(args)) as repo:
         if args.list:
@@ -278,6 +286,8 @@ def _build_parser() -> _Parser:
 
     refresh = sub.add_parser("refresh", parents=[common], help="refresh the shared corpus")
     refresh.add_argument("--purge-only", action="store_true")
+
+    sub.add_parser("seed-sources", parents=[common], help="thêm các nguồn dùng chung mặc định vào SQLite")
 
     evaluate = sub.add_parser("eval", parents=[common], help="offline evaluation on a corpus")
     evaluate.add_argument("--corpus", required=True, help="corpus JSON file")
@@ -335,6 +345,8 @@ def main(
             return _cmd_export(args, ctx)
         if args.command == "refresh":
             return _cmd_refresh(args, ctx)
+        if args.command == "seed-sources":
+            return _cmd_seed_sources(args)
         if args.command == "annotate":
             return _cmd_annotate(args, ctx)
         if args.command == "eval":
