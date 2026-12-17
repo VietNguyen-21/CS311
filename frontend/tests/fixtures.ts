@@ -6,6 +6,7 @@ import type {
   ErrorEnvelope,
   FrameMeta,
   Health,
+  HealthLlm,
   NodeName,
   SourceView,
 } from "../src/api/types.ts";
@@ -20,7 +21,18 @@ const nodes: NodeName[] = [
 export const pasteText =
   "A new RAG evaluation measures citation accuracy. The RAG benchmark compares citations against source sentences.";
 
-export function health(devMode: boolean): Health {
+export const configuredStudioLlm: HealthLlm = {
+  default_provider: "gemini",
+  default_model: "gemini-3.5-flash-lite",
+  configured_providers: ["gemini", "openai"],
+};
+
+export function health(
+  devMode: boolean,
+  llm: HealthLlm = devMode
+    ? { default_provider: "local", default_model: null, configured_providers: [] }
+    : { server_ai: true },
+): Health {
   return {
     status: "ok",
     version: "0.1.0",
@@ -28,6 +40,7 @@ export function health(devMode: boolean): Health {
     modes: { local: true, byok: true, llm_crawl: "byok_only" },
     storage: { backend: "memory", status: "not_configured" },
     db_configured: false,
+    llm,
   };
 }
 

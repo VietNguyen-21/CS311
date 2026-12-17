@@ -2,7 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
 import type { Locator, Page, test as playwrightTest } from "@playwright/test";
-import type { Evidence } from "../../src/api/types.ts";
+import type { Evidence, HealthLlm } from "../../src/api/types.ts";
 import { health, pasteText, successfulSse } from "../fixtures.ts";
 
 export async function fillPaste(page: Page) {
@@ -51,10 +51,11 @@ export async function expandStepper(page: Page) {
 
 export async function expectNoHorizontalOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() => {
-    const boxes = [document.documentElement, ...document.querySelectorAll<HTMLElement>(
+    const root = document.documentElement;
+    const boxes = [root, ...document.querySelectorAll<HTMLElement>(
       ".glass-surface, .source-doc, .modal, .filter-popover",
     )];
-    return boxes.filter((box) => box.clientWidth > 0 && box.scrollWidth > box.clientWidth + 1)
+    return boxes.filter((box) => box.clientWidth > 0 && box.scrollWidth > box.clientWidth + (box === root ? 0 : 1))
       .map((box) => ({ box: box.dataset.testid ?? box.className ?? box.tagName,
         width: box.clientWidth, content: box.scrollWidth }));
   })).toEqual([]);
@@ -90,7 +91,11 @@ export async function railClick(page: Page, id: string) {
 }
 
 export async function openByok(page: Page) {
-  await railClick(page, "rail-engine-btn");
+  if (!(await page.getByTestId("dev-studio-workspace").isVisible())) {
+    await railClick(page, "dev-studio-btn");
+  }
+  await page.getByTestId("dev-tab-overrides").click();
+  await page.getByTestId("dev-byok-btn").click();
   await page.getByTestId("engine-option-byok").click();
 }
 
@@ -108,8 +113,8 @@ export async function gotoWorkbench(page: Page, theme: Theme) {
   }
 }
 
-export async function mockHealth(page: Page, devMode = false) {
-  await page.route("**/api/health", (route) => route.fulfill({ json: health(devMode) }));
+export async function mockHealth(page: Page, devMode = false, llm?: HealthLlm) {
+  await page.route("**/api/health", (route) => route.fulfill({ json: health(devMode, llm) }));
 }
 
 export async function mockResult(page: Page, body = successfulSse()) {

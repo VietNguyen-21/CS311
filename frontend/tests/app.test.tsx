@@ -2,13 +2,13 @@ import { File as NodeFile } from "node:buffer";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.tsx";
-import type { BriefRequest } from "../src/api/types.ts";
-import { encodeFrames, failedSse, health, makeResult, pasteText, runningSse, sseForResult, successfulSse } from "./fixtures.ts";
+import type { BriefRequest, HealthLlm } from "../src/api/types.ts";
+import { configuredStudioLlm, encodeFrames, failedSse, health, makeResult, pasteText, runningSse, sseForResult, successfulSse } from "./fixtures.ts";
 
-function mockApi(devMode = false, stream = () => new Response(successfulSse())) {
+function mockApi(devMode = false, stream = () => new Response(successfulSse()), llm?: HealthLlm) {
   const runs = vi.fn<(init: RequestInit) => void>();
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "/api/health") return Response.json(health(devMode));
+    if (url === "/api/health") return Response.json(health(devMode, llm));
     if (url.startsWith("/api/dev/annotations?")) return Response.json([]);
     if (url === "/api/briefs/stream" && init) {
       runs(init);
@@ -34,7 +34,7 @@ async function openDev() {
 }
 
 function openByok() {
-  click("rail-engine-btn");
+  click("dev-byok-btn");
   click("engine-option-byok");
 }
 
@@ -56,18 +56,19 @@ afterEach(() => {
 });
 
 it("sends the in-memory BYOK values only until Xóa khóa is used", async () => {
-  const { runs } = mockApi();
+  const { runs } = mockApi(true, undefined, configuredStudioLlm);
   const key = "fixture-key-for-test-only";
   const baseUrl = "https://example.com/v1";
   const model = "fixture-model";
   render(<App />);
+  await openDev();
   openByok();
   fireEvent.change(screen.getByTestId("byok-api-key-input"), { target: { value: key } });
   fireEvent.change(screen.getByTestId("byok-base-url-input"), { target: { value: baseUrl } });
   fireEvent.change(screen.getByTestId("byok-model-input"), { target: { value: model } });
   fireEvent.click(screen.getByTestId("byok-save-btn"));
 
-  await submit();
+  await submit("dev-quick-run-btn");
   const [firstRequest] = runs.mock.calls[0];
   const headers = new Headers(firstRequest.headers);
   expect(headers.get("X-LLM-Api-Key")).toBe(key);
@@ -88,26 +89,26 @@ it("sends the in-memory BYOK values only until Xóa khóa is used", async () => 
   }
   fireEvent.keyDown(screen.getByTestId("byok-modal"), { key: "Escape" });
   await waitFor(() => expect(screen.queryByTestId("byok-modal")).toBeNull());
-  await submit();
+  await submit("dev-quick-run-btn");
   expect(runs).toHaveBeenCalledTimes(2);
   expect([...new Headers(runs.mock.calls[1][0].headers).keys()].filter(
     (name) => name.startsWith("x-llm-"),
   )).toEqual([]);
 });
 
-it("keeps the BYOK key out of the HTML attribute throughout the drawer lifecycle", () => {
-  mockApi();
+it("keeps the BYOK key out of the HTML attribute throughout the dialog lifecycle (FE-01)", async () => {
+  mockApi(true);
   const marker = "fixture-key-for-test-only";
   render(<App />);
-  const open = () => openByok();
+  await openDev();
   const input = () => screen.getByTestId("byok-api-key-input") as HTMLInputElement;
-  open();
+  openByok();
   const originalInput = input();
   fireEvent.change(originalInput, { target: { value: marker } });
   expect(originalInput.hasAttribute("value")).toBe(false);
   fireEvent.click(screen.getByTestId("byok-save-btn"));
   expect(originalInput.value).toBe("");
-  open();
+  openByok();
   expect(input().value === marker).toBe(true);
   expect(input().hasAttribute("value")).toBe(false);
   fireEvent.click(screen.getByTestId("byok-toggle-visibility"));
@@ -119,6 +120,40 @@ it("keeps the BYOK key out of the HTML attribute throughout the drawer lifecycle
   click("engine-option-byok");
   expect(input().value).toBe("");
   expect(input().hasAttribute("value")).toBe(false);
+});
+
+it("omits Studio overrides and BYOK headers when returning to the User UI", async () => {
+  const { runs } = mockApi(true, undefined, configuredStudioLlm);
+  render(<App />);
+  await openDev();
+  fireEvent.change(screen.getByTestId("dev-provider-select"), { target: { value: "openai" } });
+  click("dev-model-preset-gpt-4.1");
+  openByok();
+  fireEvent.change(screen.getByTestId("byok-api-key-input"), { target: { value: "fixture-key-for-test-only" } });
+  click("byok-save-btn");
+  click("dev-exit-btn");
+
+  for (const id of ["dev-byok-btn", "dev-provider-select", "dev-model-input"]) {
+    expect(screen.queryByTestId(id)).toBeNull();
+  }
+  await submit();
+  const [request] = runs.mock.calls[0];
+  const { options } = JSON.parse(String(request.body)) as BriefRequest;
+  expect(options).not.toHaveProperty("provider");
+  expect(options).not.toHaveProperty("model");
+  expect([...new Headers(request.headers).keys()].filter((name) => name.startsWith("x-llm-"))).toEqual([]);
+});
+
+it("explains an unavailable server AI and disables synthesis", async () => {
+  const { runs } = mockApi(false, undefined, { server_ai: false });
+  render(<App />);
+  expect((await screen.findByTestId("server-ai-unavailable-notice")).textContent)
+    .toContain("AI máy chủ chưa được cấu hình");
+  const synthesize = screen.getByTestId<HTMLButtonElement>("synthesize-btn");
+  expect(synthesize.disabled).toBe(true);
+  expect(synthesize.getAttribute("aria-describedby")?.split(" ")).toContain("server-ai-unavailable-notice");
+  fireEvent.click(synthesize);
+  expect(runs).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("reports premature SSE EOF (result present: %s)", async (withResult) => {
@@ -649,11 +684,12 @@ it.each(["queued", "late"] as const)(
   },
 );
 
-it("captures the BYOK model at submission and restores it with the run (FE-42)", async () => {
+it("captures the BYOK model at submission and keeps it with the Studio run (FE-42)", async () => {
   const run = { ...makeResult(), run_mode: "byok" as const };
   const pending = pendingRun("");
-  const { runs } = mockApi(false, pending.response);
+  const { runs } = mockApi(true, pending.response);
   render(<App />);
+  await openDev();
   openByok();
   fireEvent.change(screen.getByTestId("byok-api-key-input"), {
     target: { value: "fixture-key-for-model-test" },
@@ -661,7 +697,7 @@ it("captures the BYOK model at submission and restores it with the run (FE-42)",
   fireEvent.change(screen.getByTestId("byok-model-input"), { target: { value: "sample-A" } });
   click("byok-save-btn");
   expect(screen.getByTestId("stepper-status-text").textContent).toContain("BYOK · sample-A");
-  click("synthesize-btn");
+  click("dev-quick-run-btn");
   expect(new Headers(runs.mock.calls[0][0].headers).get("X-LLM-Model")).toBe("sample-A");
 
   openByok();
@@ -670,10 +706,12 @@ it("captures the BYOK model at submission and restores it with the run (FE-42)",
   await act(async () => pending.finish(sseForResult(run)));
   expect(screen.getByTestId("stepper-status-text").textContent).toContain("BYOK · sample-A");
 
-  click("rail-nav-profile");
-  click("profile-tab-history");
-  click(`history-restore-${run.run_id}`);
+  click("dev-exit-btn");
+  await openDev();
   expect(screen.getByTestId("stepper-status-text").textContent).toContain("BYOK · sample-A");
+  click("dev-tab-adlc");
+  expect(screen.getByTestId("dev-adlc-panel").textContent).toContain("sample-A");
+  expect(screen.getByTestId("dev-adlc-panel").textContent).not.toContain("sample-B");
 });
 
 it("drops clipboard feedback when the selected run changes during the copy", async () => {
@@ -809,11 +847,11 @@ it("keeps the Studio draft across tabs and clears it on reset and exit (FE-32)",
 });
 
 it.each(["model", "api-key", "base-url", "mode"] as const)(
-  "aborts the old BYOK probe when changing %s and applies only the latest reply (FE-33)",
+  "aborts the old BYOK probe on %s changes and applies only the latest reply (FE-33)",
   async (field) => {
     const probes: { signal: AbortSignal; reply: (model: string) => void }[] = [];
     vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
-      if (url === "/api/health") return Promise.resolve(Response.json(health(false)));
+      if (url === "/api/health") return Promise.resolve(Response.json(health(true)));
       if (url !== "/api/byok/probe" || !init?.signal) throw new Error(`Unexpected fetch: ${url}`);
       const signal = init.signal;
       return new Promise<Response>((resolve) => probes.push({
@@ -824,6 +862,7 @@ it.each(["model", "api-key", "base-url", "mode"] as const)(
       }));
     }));
     render(<App />);
+    await openDev();
     openByok();
     fireEvent.change(screen.getByTestId("byok-api-key-input"), { target: { value: "fixture-key-for-test-only" } });
     click("byok-probe-btn");
@@ -845,7 +884,7 @@ it.each(["model", "api-key", "base-url", "mode"] as const)(
   },
 );
 
-it("expands the collapsed rail when activating engine, theme, or Dev Studio icons (FE-35)", async () => {
+it("keeps the collapsed AI status accessible and expands the rail for theme and Studio actions (FE-35)", async () => {
   mockApi(true);
   render(<App />);
   await screen.findByTestId("dev-studio-btn");
@@ -853,13 +892,11 @@ it("expands the collapsed rail when activating engine, theme, or Dev Studio icon
 
   click("rail-collapse-btn");
   expect(shell.className).toContain("rail-collapsed");
-  click("rail-engine-btn");
-  expect(shell.className).not.toContain("rail-collapsed");
-  expect(screen.getByTestId("byok-modal")).toBeTruthy();
-  click("byok-close-btn");
-
-  click("rail-collapse-btn");
+  const aiStatus = screen.getByRole("status", { name: "AI Máy chủ (Mặc định)" });
+  expect(aiStatus.getAttribute("title")).toBe("AI Máy chủ (Mặc định)");
+  click("rail-ai-status");
   expect(shell.className).toContain("rail-collapsed");
+  expect(screen.queryByTestId("byok-modal")).toBeNull();
   click("theme-switch-btn");
   expect(shell.className).not.toContain("rail-collapsed");
   expect(document.documentElement.getAttribute("data-theme")).toBe("dark");

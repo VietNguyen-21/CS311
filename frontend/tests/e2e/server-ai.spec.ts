@@ -1,0 +1,156 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import type { BriefRequest } from "../../src/api/types.ts";
+import { configuredStudioLlm, successfulSse } from "../fixtures.ts";
+import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, openMobileRail, railClick, usePageChecks } from "./workbench.ts";
+
+usePageChecks(test);
+
+async function observeRuns(page: Page) {
+  const runs: { options: BriefRequest["options"]; headers: Record<string, string> }[] = [];
+  await page.route("**/api/briefs/stream", async (route) => {
+    const request = route.request();
+    const { options } = request.postDataJSON() as BriefRequest;
+    runs.push({ options, headers: request.headers() });
+    await route.fulfill({ contentType: "text/event-stream", body: successfulSse() });
+  });
+  return runs;
+}
+
+function expectNoLlmOverrides(run: Awaited<ReturnType<typeof observeRuns>>[number]) {
+  expect(run.options).not.toHaveProperty("provider");
+  expect(run.options).not.toHaveProperty("model");
+  expect(Object.keys(run.headers).filter((name) => name.startsWith("x-llm-"))).toEqual([]);
+}
+
+for (const theme of ["light", "dark"] as const) {
+  test.describe(theme, () => {
+    test("User UI exposes server status and sends a server-default request", async ({ page }) => {
+      await mockHealth(page);
+      const runs = await observeRuns(page);
+      await gotoWorkbench(page, theme);
+      await openMobileRail(page);
+      const status = page.getByRole("status", { name: "AI Máy chủ (Mặc định)" });
+      await expect(status.locator(".util-title")).toHaveText("AI Máy chủ (Mặc định)");
+      await expect(status.locator(".util-title")).toBeVisible();
+      if (await page.getByTestId("mobile-menu-btn").isVisible()) {
+        await page.keyboard.press("Escape");
+      }
+      for (const id of ["dev-byok-btn", "byok-modal", "dev-provider-select", "dev-model-input"]) {
+        await expect(page.getByTestId(id)).toHaveCount(0);
+      }
+      await expect(page.getByRole("button", { name: /BYOK|khóa API/i })).toHaveCount(0);
+
+      await page.getByTestId("synthesize-btn").click();
+      await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      expect(runs).toHaveLength(1);
+      expectNoLlmOverrides(runs[0]);
+    });
+
+    test("User UI explains an unavailable default before sending a request", async ({ page }) => {
+      await mockHealth(page, false, { server_ai: false });
+      const runs = await observeRuns(page);
+      await gotoWorkbench(page, theme);
+      const notice = page.getByTestId("server-ai-unavailable-notice");
+      await expect(notice).toBeVisible();
+      await expect(notice).toContainText("AI máy chủ chưa được cấu hình");
+      const synthesize = page.getByTestId("synthesize-btn");
+      await expect(synthesize).toBeDisabled();
+      await expect(synthesize).toHaveAccessibleDescription(/AI máy chủ chưa được cấu hình/);
+      expect(runs).toHaveLength(0);
+    });
+
+    test("Studio submits explicit providers and model IDs, and clears them for the server default", async ({ page }) => {
+      await mockHealth(page, true, configuredStudioLlm);
+      const runs = await observeRuns(page);
+      await gotoWorkbench(page, theme);
+      await railClick(page, "dev-studio-btn");
+      const provider = page.getByRole("combobox", { name: "Server Provider" });
+      const model = page.getByRole("textbox", { name: "Model ID" });
+      const quickRun = page.getByTestId("dev-quick-run-btn");
+      const complete = () => expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      await expect(page.getByTestId("dev-provider-helper")).toContainText("Gemini · gemini-3.5-flash-lite");
+      await expect(provider.getByRole("option", { name: /Groq.*chưa cấu hình/ })).toBeDisabled();
+      await expect(provider.getByRole("option", { name: "Gemini" })).toBeEnabled();
+      await expect(provider.getByRole("option", { name: "OpenAI" })).toBeEnabled();
+
+      await provider.selectOption("openai");
+      await quickRun.click();
+      await complete();
+      expect(runs[0].options?.provider).toBe("openai");
+      expect(runs[0].options).not.toHaveProperty("model");
+
+      const miniPreset = page.getByTestId("dev-model-preset-gpt-4.1-mini");
+      await miniPreset.click();
+      await expect(miniPreset).toHaveAttribute("aria-pressed", "true");
+      await expect(model).toHaveValue("gpt-4.1-mini");
+      await quickRun.click();
+      await complete();
+      expect(runs[1].options).toMatchObject({ provider: "openai", model: "gpt-4.1-mini" });
+
+      const customModel = "team/custom.v2:2026-12_test";
+      await model.fill(customModel);
+      await quickRun.click();
+      await complete();
+      expect(runs[2].options).toMatchObject({ provider: "openai", model: customModel });
+      await expect(page.getByTestId("stepper-status-text")).toContainText(`OpenAI · ${customModel}`);
+
+      for (const invalid of ["model with spaces", "a".repeat(101)]) {
+        await model.fill(invalid);
+        await expect(model).toHaveAttribute("aria-invalid", "true");
+        await expect(page.getByTestId("dev-model-error")).toBeVisible();
+        await quickRun.click();
+        await expect(page.getByTestId("dev-error-banner")).toContainText("invalid_request");
+        await expect(page.getByTestId("export-download-json")).toHaveCount(0);
+        expect(runs).toHaveLength(3);
+      }
+
+      await provider.selectOption("local");
+      await expect(model).toBeDisabled();
+      await expect(model).toHaveValue("");
+      await quickRun.click();
+      await complete();
+      expect(runs[3].options?.provider).toBe("local");
+      expect(runs[3].options).not.toHaveProperty("model");
+
+      await provider.selectOption({ label: "Mặc định server" });
+      await quickRun.click();
+      await complete();
+      expect(runs).toHaveLength(5);
+      expectNoLlmOverrides(runs[4]);
+      await expectNoHorizontalOverflow(page);
+    });
+
+    test("Studio BYOK excludes server overrides and stays out of User requests", async ({ page }) => {
+      await mockHealth(page, true, configuredStudioLlm);
+      const runs = await observeRuns(page);
+      await gotoWorkbench(page, theme);
+      await railClick(page, "dev-studio-btn");
+      const provider = page.getByTestId("dev-provider-select");
+      const model = page.getByTestId("dev-model-input");
+      await provider.selectOption("openai");
+      await model.fill("studio-model");
+      await openByok(page);
+      const marker = "fixture-studio-byok-only";
+      await page.getByTestId("byok-api-key-input").fill(marker);
+      await page.getByTestId("byok-save-btn").click();
+      await expect(page.getByTestId("dev-byok-active-note")).toBeVisible();
+      await expect(provider).toBeDisabled();
+      await expect(model).toBeDisabled();
+      await page.getByTestId("dev-quick-run-btn").click();
+      await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      expect(runs[0].headers["x-llm-api-key"]).toBe(marker);
+      expect(runs[0].options).not.toHaveProperty("provider");
+      expect(runs[0].options).not.toHaveProperty("model");
+
+      await page.getByTestId("dev-exit-btn").click();
+      for (const id of ["dev-byok-btn", "dev-provider-select", "dev-model-input"]) {
+        await expect(page.getByTestId(id)).toHaveCount(0);
+      }
+      await page.getByTestId("synthesize-btn").click();
+      await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      expect(runs).toHaveLength(2);
+      expectNoLlmOverrides(runs[1]);
+    });
+  });
+}

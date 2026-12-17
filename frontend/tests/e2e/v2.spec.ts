@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
-import { encodeFrames, makeResult, pasteText, runningSse, sseForResult } from "../fixtures.ts";
+import { configuredStudioLlm, encodeFrames, makeResult, pasteText, runningSse, sseForResult } from "../fixtures.ts";
 import {
   capture, citation, expectMobileTargets, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult,
   expectContrast, openByok, openMobileRail, railClick, usePageChecks,
@@ -167,7 +167,7 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     test("localizes every BYOK probe outcome and keeps the draft key in memory", async ({ page, context }) => {
-      await mockHealth(page);
+      await mockHealth(page, true);
       const fixtures = [
         [{ ok: true, provider_host: "example.test", model: "test-model", model_listed: true }, "Kết nối thành công"],
         [{ ok: false, reason: "auth_failed" }, "Xác thực thất bại"],
@@ -261,7 +261,7 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     test("scenic switch goes both ways and glass filters stay on floating layers", async ({ page }) => {
-      await mockHealth(page);
+      await mockHealth(page, true);
       await gotoWorkbench(page, theme);
       const other = theme === "light" ? "dark" : "light";
       for (const next of [other, theme]) {
@@ -300,7 +300,7 @@ for (const theme of ["light", "dark"] as const) {
       for (const [clickId, width] of [["rail-collapse-btn", 72], ["rail-brand-trigger", 256]] as const) {
         const samples = await rail.evaluate(async (element, action) => {
           const trigger = element.querySelector<HTMLButtonElement>('[data-testid="' + action + '"]')!;
-          const icons = [...element.querySelectorAll(".rail-item svg")];
+          const icons = [...element.querySelectorAll(".rail-item svg, .rail-status-item svg")];
           const frame = () => ({
             width: element.getBoundingClientRect().width,
             x: icons.map((icon) => icon.getBoundingClientRect().x),
@@ -349,7 +349,7 @@ for (const theme of ["light", "dark"] as const) {
 
     test("all mobile controls meet 44 by 44 pixels across User UI and Dev Studio (FE-20)", async ({ page }) => {
       test.skip(page.viewportSize()!.width !== 390, "Mobile hit targets");
-      await mockHealth(page, true);
+      await mockHealth(page, true, configuredStudioLlm);
       await mockResult(page);
       await page.route("**/api/dev/annotations**", (route) => route.fulfill({ json: [] }));
       await gotoWorkbench(page, theme);
@@ -369,8 +369,11 @@ for (const theme of ["light", "dark"] as const) {
       await expectMobileTargets(page.getByTestId("exclude-popover"));
       await page.getByTestId("exclude-popover-close").click();
       await openByok(page);
-      await expectMobileTargets(page.getByTestId("byok-modal"));
+      const byokModal = page.getByTestId("byok-modal");
+      await expect(byokModal.locator(".modal-card")).toHaveCSS("opacity", "1");
+      await expectMobileTargets(byokModal);
       await page.getByTestId("byok-close-btn").click();
+      await page.getByTestId("dev-exit-btn").click();
 
       await railClick(page, "rail-nav-sources");
       await expectMobileTargets(page.getByTestId("sources-view"));
@@ -518,7 +521,7 @@ for (const theme of ["light", "dark"] as const) {
 
     test("closed mobile rail is inert, open drawer manages focus, and dismissal restores focus to menu button (FE-28)", async ({ page }) => {
       test.skip(page.viewportSize()!.width !== 390, "Mobile drawer focus management");
-      await mockHealth(page);
+      await mockHealth(page, true);
       await gotoWorkbench(page, theme);
 
       const rail = page.getByTestId("left-rail");
@@ -552,12 +555,11 @@ for (const theme of ["light", "dark"] as const) {
       await expect(rail).toHaveAttribute("inert", "");
       await expect(menuBtn).toBeFocused();
 
-      // Dismissing BYOK opened from mobile drawer also returns focus to visible menu button
       await openByok(page);
       await expect(page.getByTestId("byok-modal")).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(page.getByTestId("byok-modal")).toHaveCount(0);
-      await expect(menuBtn).toBeFocused();
+      await expect(page.getByTestId("dev-byok-btn")).toBeFocused();
     });
 
     test("cold 390px load with reduced motion measures chip row accurately before any edit (FE-29)", async ({ page }) => {
@@ -688,30 +690,26 @@ for (const theme of ["light", "dark"] as const) {
       expect(popoverReport.easings).toContain("cubic-bezier(0.22, 1, 0.36, 1)");
     });
 
-    test("collapsed desktop rail expands when activating engine, theme, and Dev Studio icons (FE-35)", async ({ page }) => {
+    test("collapsed desktop rail exposes AI status and expands for theme and Studio actions (FE-35)", async ({ page }) => {
       test.skip(page.viewportSize()!.width < 900, "Desktop collapsed rail");
       await mockHealth(page, true);
       await gotoWorkbench(page, theme);
       const rail = page.getByTestId("left-rail");
 
-      // 1. Engine icon expands rail and opens BYOK
+      const aiStatus = page.getByRole("status", { name: "AI Máy chủ (Mặc định)" });
+      await expect(aiStatus.locator(".util-title")).toBeVisible();
       await page.getByTestId("rail-collapse-btn").click();
       await expect(rail).toHaveCSS("width", "72px");
       await capture(page, "rail-collapsed-utility");
-      await page.getByTestId("rail-engine-btn").click();
-      await expect(rail).toHaveCSS("width", "256px");
-      await expect(page.getByTestId("byok-modal")).toBeVisible();
-      await page.getByTestId("byok-close-btn").click();
+      await expect(aiStatus).toHaveAttribute("title", "AI Máy chủ (Mặc định)");
+      await expect(aiStatus.locator("svg")).toBeVisible();
+      await expect(aiStatus.locator(".rail-label-wrap")).toHaveCSS("opacity", "0");
 
-      // 2. Theme icon expands rail and switches theme
       const nextTheme = theme === "light" ? "dark" : "light";
-      await page.getByTestId("rail-collapse-btn").click();
-      await expect(rail).toHaveCSS("width", "72px");
       await page.getByTestId("theme-switch-btn").click();
       await expect(rail).toHaveCSS("width", "256px");
       await expect(page.locator("html")).toHaveAttribute("data-theme", nextTheme);
 
-      // 3. Dev Studio icon expands rail and enters Dev Studio
       await page.getByTestId("rail-collapse-btn").click();
       await expect(rail).toHaveCSS("width", "72px");
       await page.getByTestId("dev-studio-btn").click();
@@ -802,7 +800,6 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByTestId("byok-api-key-input").fill("fixture-key-for-adlc-layout");
       await page.getByTestId("byok-save-btn").click();
 
-      await railClick(page, "dev-studio-btn");
       await page.getByTestId("dev-quick-run-btn").click();
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       await page.getByTestId("dev-tab-adlc").click();

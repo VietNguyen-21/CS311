@@ -288,6 +288,9 @@ for (const theme of ["light", "dark"] as const) {
       await expectActiveSentence(page, targetEvidence);
 
       const sourceTablist = page.getByTestId("source-switcher");
+      await expect(sourceTablist).toHaveCSS("color-scheme", theme);
+      await expect(sourceTablist).not.toHaveCSS("scrollbar-color", "auto");
+      await expect(sourceTablist).toHaveCSS("scrollbar-width", "thin");
       const selectorBox = await sourceTablist.boundingBox();
       expect(selectorBox).not.toBeNull();
       expect(selectorBox!.height).toBeLessThanOrEqual(200);
@@ -305,8 +308,7 @@ for (const theme of ["light", "dark"] as const) {
       await mockHealth(page, true);
       await gotoWorkbench(page, theme);
 
-      // Open from Header button
-      const headerBtn = page.getByTestId("rail-engine-btn");
+      const studioOpener = page.getByTestId("dev-byok-btn");
       await openByok(page);
       const modal = page.getByTestId("byok-modal");
       await expect(modal).toBeVisible();
@@ -319,14 +321,12 @@ for (const theme of ["light", "dark"] as const) {
       const focusInsideAfterShiftTab = await modal.evaluate((el) => el.contains(document.activeElement));
       expect(focusInsideAfterShiftTab).toBe(true);
 
-      // Escape restores focus to visible trigger (menu button on mobile, engine button on desktop)
-      const mobile = page.viewportSize()!.width <= 900;
       await page.keyboard.press("Escape");
       await expect(modal).toHaveCount(0);
-      await expect(mobile ? page.getByTestId("mobile-menu-btn") : headerBtn).toBeFocused();
+      await expect(studioOpener).toBeFocused();
 
       // Open from the Dev Studio Web tab and restore focus to that opener.
-      await openDevInputs(page);
+      await page.getByTestId("dev-tab-inputs").click();
       await page.getByTestId("dev-tab-web").click();
       const webByokBtn = page.getByRole("button", { name: "Mở cấu hình BYOK" });
       await webByokBtn.click();
@@ -336,8 +336,8 @@ for (const theme of ["light", "dark"] as const) {
       await expect(webByokBtn).toBeFocused();
     });
 
-    test("BYOK key stays out of the HTML attribute in the production build (FE-01)", async ({ page }) => {
-      await mockHealth(page);
+    test("Studio BYOK key stays out of HTML, browser storage, cookies, and URL (FE-01)", async ({ page, context }) => {
+      await mockHealth(page, true);
       await gotoWorkbench(page, theme);
       const marker = "fixture-key-for-test-only";
       const key = page.getByTestId("byok-api-key-input");
@@ -348,12 +348,17 @@ for (const theme of ["light", "dark"] as const) {
       await key.pressSequentially(marker);
       expect(await hasValueAttribute()).toBe(false);
       await page.getByTestId("byok-save-btn").click();
+      await expect(key).toHaveCount(0);
       await openByok(page);
       expect(await hasMarker()).toBe(true);
       expect(await hasValueAttribute()).toBe(false);
       await page.getByRole("button", { name: "Hiện API Key" }).click();
       expect(await hasMarker()).toBe(true);
       expect(await hasValueAttribute()).toBe(false);
+      expect(await page.content()).not.toContain(marker);
+      expect(page.url()).not.toContain(marker);
+      expect(await page.evaluate(() => [localStorage.length, sessionStorage.length])).toEqual([0, 0]);
+      expect(await context.cookies()).toEqual([]);
       await page.getByTestId("byok-clear-btn").click();
       await expect(key).toHaveCount(0);
       await page.getByTestId("engine-option-byok").click();

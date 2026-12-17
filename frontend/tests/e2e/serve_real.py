@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+from contextlib import chdir
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,13 +13,17 @@ import uvicorn
 def serve(data_dir: str) -> None:
     os.environ.update(
         DATABASE_URL="",
+        DEFAULT_LLM_PROVIDER="local",
+        GEMINI_API_KEY="",
+        GROQ_API_KEY="",
+        OPENAI_API_KEY="",
+        LLM_API_KEY="",
+        TYPESAFE_API_KEY="",
+        JEV_API_KEY="",
         VERIBRIEF_DATA_DIR=data_dir,
         VERIBRIEF_DEV_MODE="true",
         PYTHON_DOTENV_DISABLED="1",
     )
-    for name in ("LLM_API_KEY", "JEV_API_KEY"):
-        os.environ.pop(name, None)
-
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     from api.index import app
 
@@ -38,5 +43,5 @@ def serve(data_dir: str) -> None:
 
 
 if __name__ == "__main__":
-    with TemporaryDirectory(prefix="veribrief-playwright-") as data_dir:
+    with TemporaryDirectory(prefix="veribrief-playwright-") as data_dir, chdir(data_dir):
         serve(data_dir)

@@ -10,6 +10,18 @@ interface StreamCaptureWindow extends Window {
 
 usePageChecks(test);
 
+test("real dev health exposes only the provider registry metadata", async ({ request }) => {
+  const response = await request.get("/api/health");
+  expect(response.ok()).toBe(true);
+  const health = await response.json();
+  expect(health.dev_mode).toBe(true);
+  expect(health.llm).toEqual({
+    default_provider: "local",
+    default_model: null,
+    configured_providers: [],
+  });
+});
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test.describe(String(viewport.width), () => {
     test.use({ viewport });
@@ -32,7 +44,12 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       });
       await page.goto("/");
       const responseHealth = await page.request.get("/api/health");
-      expect(await responseHealth.json()).toMatchObject({ dev_mode: true, db_configured: false, modes: { local: true } });
+      expect(await responseHealth.json()).toMatchObject({
+        dev_mode: true,
+        db_configured: false,
+        modes: { local: true },
+        llm: { default_provider: "local", configured_providers: [] },
+      });
       await fillPaste(page);
       const [response] = await Promise.all([
         page.waitForResponse("**/api/briefs/stream"),

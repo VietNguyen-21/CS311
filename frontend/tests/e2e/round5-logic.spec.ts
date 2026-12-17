@@ -5,7 +5,7 @@ import { expandStepper, gotoWorkbench, mockHealth, mockResult, openByok, openDev
 usePageChecks(test);
 
 test("keeps the BYOK draft and restores visible focus after resizing (FE-44)", async ({ page }) => {
-  await mockHealth(page);
+  await mockHealth(page, true);
   await page.goto("/");
   const initial = page.viewportSize()!;
   const startMobile = initial.width < 900;
@@ -15,13 +15,13 @@ test("keeps the BYOK draft and restores visible focus after resizing (FE-44)", a
   await model.fill("draft-model");
   await key.fill("fixture-key-for-viewport-test");
   await page.setViewportSize(startMobile ? { width: 1440, height: 900 } : { width: 390, height: 844 });
-  const fallback = page.getByTestId(startMobile ? "rail-engine-btn" : "mobile-menu-btn");
-  await expect(fallback).toBeVisible();
+  const opener = page.getByTestId("dev-byok-btn");
+  await expect(opener).toBeVisible();
   await expect(page.locator(".left-rail")).toHaveJSProperty("inert", !startMobile);
   await expect(model).toHaveValue("draft-model");
   await expect(key).toHaveValue("fixture-key-for-viewport-test");
   await page.getByTestId("byok-close-btn").click();
-  await expect(fallback).toBeFocused();
+  await expect(opener).toBeFocused();
 });
 
 test("out-of-range Studio inputs clear the previous reader without posting (FE-39)", async ({ page }) => {
