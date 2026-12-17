@@ -194,7 +194,7 @@ export function PipelineStepper({
                 <span className="warning-code font-mono" translate="no">
                   {warning.code}
                 </span>
-                <span className="wrap-anywhere">{warning.message}</span>
+                <span className="stepper-row-message wrap-anywhere">{warning.message}</span>
               </li>
             ))}
           </ul>
@@ -205,17 +205,21 @@ export function PipelineStepper({
         <div
           className="notices-list"
           data-testid="stepper-notices"
-          aria-label="Lưu ý trong quá trình chạy"
         >
           <span className="field-label">Lưu ý ({notices.length})</span>
-          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "6px" }}>
+          <ul
+            aria-label="Lưu ý trong quá trình chạy"
+            style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "6px" }}
+          >
             {notices.map((notice) => (
-              <li key={notice.key} className="notice-row" role="note">
-                <Info size={15} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
-                <span className="notice-code font-mono" translate="no">
-                  {notice.code}
-                </span>
-                <span className="wrap-anywhere">{notice.message}</span>
+              <li key={notice.key}>
+                <div className="notice-row" role="note">
+                  <Info size={15} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+                  <span className="notice-code font-mono" translate="no">
+                    {notice.code}
+                  </span>
+                  <span className="stepper-row-message wrap-anywhere">{notice.message}</span>
+                </div>
               </li>
             ))}
           </ul>

@@ -284,7 +284,13 @@ it("deduplicates, consolidates, and localizes real Local API warnings without wa
   expect(warningSection?.textContent).not.toContain("Local verification checks exact source consistency");
 
   const noticeSection = screen.getByTestId("stepper-notices");
-  const noticeRows = within(noticeSection).getAllByRole("note");
+  expect(noticeSection.getAttribute("aria-label")).toBeNull();
+  const noticeList = within(noticeSection).getByRole("list", {
+    name: "Lưu ý trong quá trình chạy",
+  });
+  const noticeItems = within(noticeList).getAllByRole("listitem");
+  expect(noticeItems).toHaveLength(2);
+  const noticeRows = noticeItems.map((item) => within(item).getByRole("note"));
   expect(noticeRows).toHaveLength(2);
   expect(noticeSection?.textContent).toContain("Lưu ý (2)");
 
@@ -329,9 +335,15 @@ it("renders supplementary_translation only as a neutral notice without a yellow 
 
   const noticeSection = screen.getByTestId("stepper-notices");
   expect(noticeSection.textContent).toContain("Lưu ý (1)");
-  const noticeRows = within(noticeSection).getAllByRole("note");
-  expect(noticeRows).toHaveLength(1);
-  expect(noticeRows[0].textContent).toContain(
+  expect(noticeSection.getAttribute("aria-label")).toBeNull();
+  const noticeList = within(noticeSection).getByRole("list", {
+    name: "Lưu ý trong quá trình chạy",
+  });
+  const noticeItems = within(noticeList).getAllByRole("listitem");
+  expect(noticeItems).toHaveLength(1);
+  const noticeNote = within(noticeItems[0]).getByRole("note");
+  expect(noticeNote.tagName).not.toBe("LI");
+  expect(noticeNote.textContent).toContain(
     "Bản dịch tiếng Việt chỉ mang tính bổ trợ và chưa qua bước kiểm chứng song ngữ độc lập.",
   );
 });
@@ -367,9 +379,13 @@ it("partitions mixed fetch_failed warning and local_verification notice into sep
 
   const noticeSection = screen.getByTestId("stepper-notices");
   expect(noticeSection.textContent).toContain("Lưu ý (1)");
-  const noticeRows = within(noticeSection).getAllByRole("note");
-  expect(noticeRows).toHaveLength(1);
-  expect(noticeRows[0].textContent).toContain("Kiểm chứng Local");
+  const noticeList = within(noticeSection).getByRole("list", {
+    name: "Lưu ý trong quá trình chạy",
+  });
+  const noticeItems = within(noticeList).getAllByRole("listitem");
+  expect(noticeItems).toHaveLength(1);
+  const noticeNote = within(noticeItems[0]).getByRole("note");
+  expect(noticeNote.textContent).toContain("Kiểm chứng Local");
 });
 
 it("implements roving tabIndex, focus movement, and wraparound across composer, mobile, and source tab lists (FE-10)", () => {
