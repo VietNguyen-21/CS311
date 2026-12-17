@@ -16,6 +16,8 @@ export interface SupabaseAuthState {
   status: AuthStatus;
   user: AuthUser | null;
   accessToken: string | null;
+  identityGeneration: number;
+  signOutNotice: string | null;
   getAccessToken: (userId: string) => Promise<string | null>;
   sendMagicLink: (email: string) => Promise<MagicLinkOutcome>;
   signOut: () => Promise<SignOutOutcome>;
@@ -114,62 +116,70 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
   const [status, setStatus] = useState<AuthStatus>(() => (enabled ? "loading" : "disabled"));
   const [user, setUser] = useState<AuthUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
-  const sessionRevision = useRef(0);
+  const identity = useRef({ userId: null as string | null, generation: 0 });
+  const [identityGeneration, setIdentityGeneration] = useState(0);
+  const [signOutNotice, setSignOutNotice] = useState<string | null>(null);
+  const authScope = useRef<AbortSignal | null>(null);
+
+  const applySession = useCallback((session: Session | null, status?: AuthStatus) => {
+    const next = extractSessionState(session);
+    const userId = next.user?.id ?? null;
+    if (identity.current.userId !== userId) {
+      identity.current = { userId, generation: identity.current.generation + 1 };
+      setIdentityGeneration(identity.current.generation);
+      setSignOutNotice(null);
+    }
+    setUser(next.user);
+    setAccessToken(next.accessToken);
+    setStatus(status ?? (next.user ? "signed_in" : "signed_out"));
+  }, []);
+
+  useEffect(() => {
+    if (!signOutNotice) return;
+    const timer = window.setTimeout(() => setSignOutNotice(null), 3400);
+    return () => window.clearTimeout(timer);
+  }, [signOutNotice]);
 
   useEffect(() => {
     if (!enabled) {
-      setStatus("disabled");
-      setUser(null);
-      setAccessToken(null);
+      applySession(null, "disabled");
       return;
     }
 
-    let active = true;
+    const scope = new AbortController();
+    authScope.current = scope.signal;
     let unsubscribe: (() => void) | null = null;
     setStatus("loading");
-
-    const applySession = (session: Session | null) => {
-      if (!active) return;
-      sessionRevision.current += 1;
-      const next = extractSessionState(session);
-      setUser(next.user);
-      setAccessToken(next.accessToken);
-      setStatus(next.user ? "signed_in" : "signed_out");
+    const updateSession = (session: Session | null) => {
+      if (!scope.signal.aborted) applySession(session);
     };
 
     void getSupabaseClient()
       .then((client) => {
-        if (!active) return;
+        if (scope.signal.aborted) return;
         if (!client) {
-          setStatus("disabled");
-          setUser(null);
-          setAccessToken(null);
+          applySession(null, "disabled");
           return;
         }
         let receivedAuthEvent = false;
         const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
           receivedAuthEvent = true;
-          applySession(session);
+          updateSession(session);
         });
         unsubscribe = () => listener.subscription.unsubscribe();
         return client.auth.getSession().then(({ data }) => {
-          if (!receivedAuthEvent) applySession(data.session);
+          if (!receivedAuthEvent) updateSession(data.session);
         }, () => {
-          if (!receivedAuthEvent) applySession(null);
+          if (!receivedAuthEvent) updateSession(null);
         });
       })
-      .catch(() => {
-        if (!active) return;
-        setUser(null);
-        setAccessToken(null);
-        setStatus("signed_out");
-      });
+      .catch(() => updateSession(null));
 
     return () => {
-      active = false;
+      scope.abort();
       unsubscribe?.();
     };
-  }, [enabled]);
+  }, [applySession, enabled]);
 
   const getAccessToken = useCallback(async (userId: string): Promise<string | null> => {
     if (!enabled) return null;
@@ -217,9 +227,22 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
   );
 
   const signOut = useCallback(async (): Promise<SignOutOutcome> => {
+    const started = identity.current;
+    const scope = authScope.current;
+    const isCurrent = () => scope && !scope.aborted && (
+      identity.current === started ||
+      (identity.current.userId === null && identity.current.generation === started.generation + 1)
+    );
+    const fail = (): SignOutOutcome => {
+      if (isCurrent()) setSignOutNotice("Chưa thể xác nhận đăng xuất trên thiết bị này. Vui lòng thử lại.");
+      return { ok: false };
+    };
+
+    if (!started.userId || !isCurrent()) return { ok: false };
     try {
       const client = await getSupabaseClient();
-      if (!client) return { ok: false };
+      if (identity.current !== started || scope?.aborted) return { ok: false };
+      if (!client) return fail();
       let remotelyRevoked = false;
       try {
         const { error } = await client.auth.signOut({ scope: "local" });
@@ -227,23 +250,27 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
       } catch {
         // The SDK removes the device session before attempting remote revocation.
       }
-      const revision = sessionRevision.current;
+      if (!isCurrent()) return { ok: false };
       const { data, error } = await client.auth.getSession();
-      if (error || data.session || revision !== sessionRevision.current) return { ok: false };
-      setUser(null);
-      setAccessToken(null);
-      setStatus(enabled ? "signed_out" : "disabled");
+      if (data.session && data.session.user.id !== started.userId) return { ok: false };
+      if (!isCurrent() || error || data.session) return fail();
+      if (identity.current === started) applySession(null);
+      setSignOutNotice(remotelyRevoked
+        ? "Đã đăng xuất trên thiết bị này. Bạn có thể tiếp tục ở chế độ ẩn danh."
+        : "Đã đăng xuất trên thiết bị này. Chưa thể thu hồi phiên trên máy chủ xác thực.");
       return { ok: true, remotelyRevoked };
     } catch {
-      return { ok: false };
+      return fail();
     }
-  }, [enabled]);
+  }, [applySession]);
 
   return {
     enabled,
     status,
     user,
     accessToken,
+    identityGeneration,
+    signOutNotice,
     getAccessToken,
     sendMagicLink,
     signOut,

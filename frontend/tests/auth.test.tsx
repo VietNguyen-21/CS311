@@ -83,3 +83,40 @@ it.each(["revoked", "unavailable", "offline", "session retained"])(
     expect(result.current.status).toBe(scenario === "session retained" ? "signed_in" : "signed_out");
   },
 );
+
+it("ignores revocation from an earlier identity even after returning to anonymous", async () => {
+  vi.stubEnv("VITE_SUPABASE_URL", "https://late-logout.invalid");
+  vi.stubEnv("VITE_SUPABASE_ANON_KEY", "public-fixture");
+  type SessionFixture = { user: { id: string }; access_token: string };
+  const first = { user: { id: "reader" }, access_token: "first-fixture" };
+  let session: SessionFixture | null = first;
+  let publish!: (event: string, session: SessionFixture | null) => void;
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const signOut = vi.fn(async () => {
+    session = null;
+    publish("SIGNED_OUT", session);
+    await pending;
+    return { error: null };
+  });
+  createClient.mockReturnValue({ auth: {
+    getSession: vi.fn(async () => ({ data: { session }, error: null })),
+    onAuthStateChange: vi.fn((listener) => {
+      publish = listener;
+      return { data: { subscription: { unsubscribe: vi.fn() } } };
+    }),
+    signOut,
+  } });
+  const { result } = renderHook(() => useSupabaseAuth(true));
+  await waitFor(() => expect(result.current.status).toBe("signed_in"));
+  const outcome = result.current.signOut();
+  await waitFor(() => expect(result.current.status).toBe("signed_out"));
+  act(() => {
+    publish("SIGNED_IN", first);
+    publish("SIGNED_OUT", null);
+  });
+  await act(async () => {
+    finish();
+    expect(await outcome).toEqual({ ok: false });
+  });
+});

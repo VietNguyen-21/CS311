@@ -38,7 +38,7 @@ usePageChecks(test, [503, "net::ERR_INTERNET_DISCONNECTED"]);
 
 async function mockAuth(page: Page, appURL: string, account = {
   id: "21f800cb-bdfa-4a74-a4fa-c0de07653b43", email, accessToken,
-}, dev = false, logoutStatus: 204 | 503 | "offline" = 204) {
+}, dev = false, logoutStatus: 204 | 503 | "offline" = 204, logoutGate?: Promise<void>) {
   await page.route("https://wave2.invalid/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -60,6 +60,7 @@ async function mockAuth(page: Page, appURL: string, account = {
       case "/auth/v1/logout":
         expect(request.method()).toBe("POST");
         expect(request.headers().authorization).toBe(authorization);
+        await logoutGate;
         if (logoutStatus === "offline") return route.abort("internetdisconnected");
         return route.fulfill({ status: logoutStatus, headers });
       default:
@@ -143,11 +144,50 @@ for (const status of [503, "offline"] as const) {
     await mockAuth(page, baseURL!, undefined, false, status);
     await mockAccount(page);
     await page.goto(magicLink());
+    await expect(page.getByTestId("rail-account-btn")).toBeAttached();
     await railClick(page, "rail-account-btn");
     await page.getByTestId("auth-signout-btn").click();
     await expect(page.getByTestId("toast-host")).toContainText("Chưa thể thu hồi phiên");
     await page.reload();
     await expect(page.getByTestId("rail-auth-btn")).toBeAttached();
+  });
+}
+
+for (const status of [204, 503] as const) {
+  test(`late logout ${status} preserves the anonymous brief, history and draft`, async ({ page, baseURL }) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    await mockAuth(page, baseURL!, undefined, false, status, gate);
+    await mockAccount(page);
+    await page.route("**/api/briefs/stream", (route) => {
+      expect(route.request().headers().authorization).toBeUndefined();
+      return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
+    });
+    try {
+      await page.goto(magicLink());
+      await expect(page.getByTestId("rail-account-btn")).toBeAttached();
+      await railClick(page, "rail-account-btn");
+      await page.getByTestId("auth-signout-btn").click();
+      await expect(page.getByTestId("rail-auth-btn")).toBeAttached();
+      await page.getByTestId("synthesize-btn").click();
+      const claim = page.getByTestId("claim-cl_supported");
+      await expect(claim).toBeVisible();
+      await railClick(page, "rail-nav-profile");
+      const draft = page.getByTestId("profile-card-ai-rag")
+        .getByRole("textbox", { name: /Thêm chủ đề quan tâm/ });
+      await draft.fill("Chủ đề của phiên ẩn danh");
+      release();
+      await expect(page.getByTestId("toast-host")).toContainText(
+        status === 204 ? "Bạn có thể tiếp tục ở chế độ ẩn danh" : "Chưa thể thu hồi phiên",
+      );
+      await expect(draft).toHaveValue("Chủ đề của phiên ẩn danh");
+      await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
+      await expect(page.getByTestId(`history-item-${result.run_id}`)).toBeVisible();
+      await railClick(page, "rail-nav-brief");
+      await expect(claim).toBeVisible();
+    } finally {
+      release();
+    }
   });
 }
 
@@ -160,6 +200,7 @@ test("signing out discards Dev credentials and account drafts", async ({ page, b
     return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
   });
   await page.goto(magicLink());
+  await expect(page.getByTestId("rail-account-btn")).toBeAttached();
   await openByok(page);
   await page.getByTestId("byok-api-key-input").fill("fake-byok-account-fixture");
   await page.getByTestId("byok-save-btn").click();
