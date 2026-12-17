@@ -1,7 +1,9 @@
 import json
 import logging
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Barrier, Lock
 from types import SimpleNamespace
 
 import psycopg
@@ -20,6 +22,8 @@ from test_storage_contract import (
 )
 
 from veribrief.core.models import Source
+from veribrief.services.accounts import PersonalSourceInput, save_personal_source
+from veribrief.services.errors import WorkbenchError
 from veribrief.storage import Repository
 from veribrief.storage.postgres import SupabasePostgresRepository
 
@@ -263,6 +267,59 @@ def test_source_identity_conflict_is_reported_with_user_role_in_same_transaction
     assert "and id = %s and kind = %s and locator = %s" in sql
     assert sql.count("%s") == len(params)
     assert params[-3:] == (source.id, source.kind, source.locator)
+
+
+def test_personal_activation_locks_owner_before_counting_and_writing():
+    rows = [(str(OWNER_A), "rss", f"https://example.org/feed/{i}", True) for i in range(4)]
+    barrier = Barrier(2, timeout=5)
+    owner_lock = Lock()
+
+    class ConcurrentConnection(FakeConnection):
+        held = False
+
+        @contextmanager
+        def transaction(self):
+            try:
+                with super().transaction():
+                    yield
+            finally:
+                if self.held:
+                    owner_lock.release()
+
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            if "pg_advisory_xact_lock" in sql:
+                assert self.transactions[-1][0][0] == "set transaction isolation level read committed"
+                assert "%s" in sql and params == (str(OWNER_A),)
+                barrier.wait()
+                assert owner_lock.acquire(timeout=5)
+                self.held = True
+            if "select id, kind, locator, enabled" in sql:
+                assert self.held
+            if "on conflict (id) do nothing" in sql:
+                assert self.held
+                rows.append((params[0], params[2], params[3], params[6]))
+            return cursor
+
+        def fetchall(self):
+            assert self.held
+            return list(rows)
+
+    def activate(i):
+        connection = ConcurrentConnection()
+        repo = SupabasePostgresRepository(connection, "user", OWNER_A, json.dumps(CLAIMS), None, clock)
+        source = PersonalSourceInput(kind="rss", locator=f"https://example.org/pending/{i}").to_source()
+        try:
+            assert save_personal_source(repo, source).enabled
+            return 201
+        except WorkbenchError as error:
+            assert error.code == "source_limit_reached"
+            assert not any(sql.startswith("insert") for sql, _ in connection.transactions[0])
+            return error.status
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(activate, (1, 2))) == [201, 409]
+    assert len(rows) == 5
 
 
 def test_source_upsert_preserves_existing_id_on_locator_conflict(connection, monkeypatch):

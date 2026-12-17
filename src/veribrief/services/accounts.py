@@ -9,11 +9,16 @@ from uuid import UUID, uuid4
 from pydantic import Field, model_validator
 
 from veribrief.core.models import DigestRun, Record, Source
-from veribrief.storage.base import Repository
+from veribrief.storage.base import Repository, SourceLimitReached, SourceQuota
 
-from .dto import BriefResult, ProfileInput, WebSourceInput, _web_url
+from .dto import MAX_WEB_SOURCES, BriefResult, ProfileInput, WebSourceInput, _web_url
 from .errors import WorkbenchError
+from .seed_sources import DEFAULT_FOLLOWED_SOURCES
 from .workbench import Workbench
+
+_SOURCE_QUOTA = SourceQuota(
+    MAX_WEB_SOURCES, frozenset((source.kind, source.locator) for source in DEFAULT_FOLLOWED_SOURCES),
+)
 
 
 class PersonalProfileInput(ProfileInput):
@@ -61,8 +66,19 @@ def list_personal_sources(repository: Repository) -> list[Source]:
     return [source for source in repository.list_sources() if not source.shared]
 
 
+def save_personal_source(repository: Repository, source: Source) -> Source:
+    try:
+        return repository.upsert_source(source, quota=_SOURCE_QUOTA)
+    except SourceLimitReached:
+        raise WorkbenchError("source_limit_reached") from None
+
+
 def delete_personal_source(repository: Repository, source_id: UUID) -> None:
-    if not repository.delete_source(str(source_id)):
+    try:
+        deleted = repository.delete_source(str(source_id), quota=_SOURCE_QUOTA)
+    except SourceLimitReached:
+        raise WorkbenchError("source_limit_reached") from None
+    if not deleted:
         raise WorkbenchError("not_found", message="Không tìm thấy nguồn theo dõi.")
 
 

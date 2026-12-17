@@ -3,10 +3,32 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
 
 from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, RunWorkspace, Source
+
+
+class SourceLimitReached(ValueError):
+    """The write would increase an already full selection of followed sources."""
+
+
+@dataclass(frozen=True)
+class SourceQuota:
+    limit: int
+    defaults: frozenset[tuple[str, str]]
+
+    def check_activation(self, rows: Sequence[tuple[str, str, str, bool]], key: tuple[str, str]) -> None:
+        selection = dict.fromkeys(self.defaults, True)
+        selection.update({(kind, locator): active for _, kind, locator, active in rows})
+        if not selection.get(key, False) and sum(selection.values()) >= self.limit:
+            raise SourceLimitReached()
+
+    def check_delete(self, rows: Sequence[tuple[str, str, str, bool]], source_id: str) -> None:
+        key = next(((kind, locator) for id_, kind, locator, _ in rows if id_ == source_id), None)
+        if key is not None and key in self.defaults:
+            self.check_activation(rows, key)
 
 
 @runtime_checkable
@@ -24,8 +46,8 @@ class Repository(Protocol):
     def delete_profile(self, profile_id: str) -> bool: ...
 
     def list_sources(self) -> list[Source]: ...
-    def upsert_source(self, source: Source) -> Source: ...
-    def delete_source(self, source_id: str) -> bool: ...
+    def upsert_source(self, source: Source, *, quota: SourceQuota | None = None) -> Source: ...
+    def delete_source(self, source_id: str, *, quota: SourceQuota | None = None) -> bool: ...
 
     def get_crawl(self, url: str) -> CrawlEntry | None: ...
     def put_crawl(self, entry: CrawlEntry) -> None: ...

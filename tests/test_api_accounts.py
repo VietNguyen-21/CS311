@@ -1,5 +1,7 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from threading import Barrier
 from uuid import UUID
 
 import psycopg
@@ -11,6 +13,7 @@ from test_supabase_auth import signing_keys as signing_keys
 
 from veribrief.core.models import Source
 from veribrief.services import auth, runtime
+from veribrief.storage.memory import MemoryRepository
 from veribrief.storage.sqlite import SQLiteRepository
 
 OTHER_USER = UUID("646eb4d0-5cef-4f0e-8936-db3af86106cc")
@@ -99,6 +102,52 @@ def test_profiles_and_sources_are_isolated_by_verified_subject(client, accounts)
     assert updated["id"] == source["id"] and updated["enabled"] is False
     assert client.get("/api/me/sources", headers=bob).json() == [other]
     assert client.delete(f"/api/me/sources/{source['id']}", headers=alice).status_code == 204
+
+
+@pytest.mark.parametrize("backend", ["memory", "sqlite"])
+@pytest.mark.parametrize("second", [5, 6], ids=["activate", "create"])
+def test_account_source_limit_under_concurrent_writes(client, accounts, monkeypatch, backend, second):
+    _, alice, _ = accounts
+    if backend == "memory":
+        memory = MemoryRepository(owner_id=USER_ID)
+
+        @contextmanager
+        def connect(_dsn, **_options):
+            yield memory
+
+        monkeypatch.setattr(runtime.SupabasePostgresRepository, "connect", connect)
+
+    def save(i, enabled=True):
+        return client.post("/api/me/sources", headers=alice, json={
+            **SOURCE, "locator": f"https://example.org/feed/{i}", "enabled": enabled,
+        })
+
+    for i in range(6):
+        assert save(i, i < 4).status_code == 201
+
+    barrier = Barrier(2, timeout=5)
+
+    def activate(i):
+        barrier.wait()
+        return save(i)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(activate, (4, second)))
+    accepted, rejected = sorted(responses, key=lambda response: response.status_code)
+    assert accepted.status_code == 201
+    assert_error(rejected, 409, "source_limit_reached")
+    listed = client.get("/api/me/sources", headers=alice).json()
+    assert sum(row["enabled"] for row in listed) == 5
+    assert save(int(accepted.json()["locator"].split("/")[-1])).status_code == 201
+
+    preset = client.post("/api/me/sources", headers=alice, json={
+        "kind": "arxiv", "locator": "cs.CL", "enabled": False,
+    }).json()
+    assert save(7).status_code == 201
+    # Deleting this override would turn the default back on.
+    assert_error(client.delete(f"/api/me/sources/{preset['id']}", headers=alice), 409, "source_limit_reached")
+    assert save(7, False).status_code == 201
+    assert client.delete(f"/api/me/sources/{preset['id']}", headers=alice).status_code == 204
 
 
 def test_authenticated_runs_persist_and_paginate_without_exposing_other_tenants(client, accounts):

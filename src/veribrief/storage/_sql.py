@@ -38,6 +38,7 @@ from veribrief.storage._sql_corpus import (
     select_articles,
     upsert_article,
 )
+from veribrief.storage.base import SourceQuota
 
 _OWNED = "(owner_id = ? or (owner_id is null and ?))"
 _INSERT_SOURCE = """insert into main.sources
@@ -263,8 +264,22 @@ class _SQLRepository(ABC):
                 sources.append(source.model_copy(update={"id": raw_id}))
             return sources
 
-    def upsert_source(self, source: Source) -> Source:
-        with self._transaction(write=True) as execute:
+    def _source_write(self, quota: SourceQuota | None) -> AbstractContextManager[_Execute]:
+        return self._transaction(write=True)
+
+    def _source_selection(self, execute: _Execute) -> list[tuple[str, str, str, bool]]:
+        rows = execute(
+            f"select id, kind, locator, enabled from main.sources where {_OWNED}", self._owner_params,
+        ).fetchall()
+        return [(str(id_), kind, locator, enabled) for id_, kind, locator, enabled in rows]
+
+    def _check_source_upsert(self, execute: _Execute, source: Source, quota: SourceQuota | None) -> None:
+        if quota and source.enabled:
+            quota.check_activation(self._source_selection(execute), (source.kind, source.locator))
+
+    def upsert_source(self, source: Source, *, quota: SourceQuota | None = None) -> Source:
+        with self._source_write(quota) as execute:
+            self._check_source_upsert(execute, source, quota)
             source_id = self._save_source_by_locator(execute, source, self._source_params(source))
             return source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
 
@@ -295,8 +310,10 @@ class _SQLRepository(ABC):
             raise ValueError(_SOURCE_ID_CONFLICT)
         return str(saved[0])
 
-    def delete_source(self, source_id: str) -> bool:
-        with self._transaction(write=True) as execute:
+    def delete_source(self, source_id: str, *, quota: SourceQuota | None = None) -> bool:
+        with self._source_write(quota) as execute:
+            if quota:
+                quota.check_delete(self._source_selection(execute), source_id)
             return (
                 execute(
                     f"delete from main.sources where {_OWNED} and id = ?", (*self._owner_params, source_id)

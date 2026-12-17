@@ -49,7 +49,7 @@ export interface AccountSyncState {
 }
 
 function sourceKey(kind: string, locator: string): string {
-  return `${kind.toLowerCase()}::${locator.trim().toLowerCase()}`;
+  return `${kind}::${locator}`;
 }
 
 function toDisplayDomain(kind: PersonalSource["kind"], locator: string): string {

@@ -29,6 +29,9 @@ DEFAULT_SOURCES = tuple(
     )
 )
 
+# The first five catalog entries match the presets enabled in the workbench.
+DEFAULT_FOLLOWED_SOURCES = DEFAULT_SOURCES[:5]
+
 
 def seed_default_sources(repo: Repository) -> int:
     """Fill missing catalog entries on a system-scope repository."""

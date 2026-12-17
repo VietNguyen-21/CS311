@@ -38,6 +38,7 @@ from veribrief.storage._common import (
     _run_metrics,
     public_snapshot,
 )
+from veribrief.storage.base import SourceQuota
 
 
 @dataclass(frozen=True)
@@ -171,19 +172,30 @@ class MemoryRepository:
                 if owner is None or owner == self._owner_id
             ]
 
-    def upsert_source(self, source: Source) -> Source:
+    def _source_selection(self) -> list[tuple[str, str, str, bool]]:
+        return [
+            (row.id, kind, locator, row.enabled)
+            for (owner, kind, locator), row in self._sources.items()
+            if owner == self._owner_id
+        ]
+
+    def upsert_source(self, source: Source, *, quota: SourceQuota | None = None) -> Source:
         key = self._owner_id, source.kind, source.locator
         with self._lock:
             if any(other != key and row.id == source.id for other, row in self._sources.items()):
                 raise ValueError(_SOURCE_ID_CONFLICT)
+            if quota and source.enabled:
+                quota.check_activation(self._source_selection(), (source.kind, source.locator))
             previous = self._sources.get(key)
             source_id = previous.id if previous is not None else source.id
             saved = source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
             self._sources[key] = saved
             return saved.model_copy()
 
-    def delete_source(self, source_id: str) -> bool:
+    def delete_source(self, source_id: str, *, quota: SourceQuota | None = None) -> bool:
         with self._lock:
+            if quota:
+                quota.check_delete(self._source_selection(), source_id)
             key = next(
                 (
                     key

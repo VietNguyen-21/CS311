@@ -36,6 +36,7 @@ from veribrief.services.accounts import (
     get_personal_run,
     list_personal_runs,
     list_personal_sources,
+    save_personal_source,
 )
 from veribrief.services.auth import AuthenticatedUser, authenticate
 from veribrief.services.runtime import account_session
@@ -336,7 +337,7 @@ async def post_source(request: Request, user: _AccountUser) -> Source:
 
     def save() -> Source:
         with account_session(user) as repository:
-            return repository.upsert_source(source)
+            return save_personal_source(repository, source)
 
     return await to_thread.run_sync(save)
 

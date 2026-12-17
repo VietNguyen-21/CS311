@@ -24,6 +24,7 @@ _ERRORS = {
     "option_unavailable": (400, "The requested option is unavailable."),
     "not_found": (404, "The requested resource was not found."),
     "export_unverified": (409, "An unverified run cannot be exported."),
+    "source_limit_reached": (409, "Chỉ có thể bật tối đa 10 nguồn tin. Hãy tắt bớt nguồn rồi thử lại."),
     "internal_error": (500, "The brief could not be generated."),
     "provider_error": (500, "The model provider could not complete the request."),
     "cron_unavailable": (503, "Dịch vụ làm mới kho bài viết chưa được cấu hình."),

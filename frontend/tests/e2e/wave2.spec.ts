@@ -191,6 +191,107 @@ for (const status of [204, 503] as const) {
   });
 }
 
+function followedSources(enabled: number): PersonalSource[] {
+  return Array.from({ length: 6 }, (_, i) => ({
+    ...personalSource,
+    id: `82f800cb-bdfa-4a74-a4fa-${String(i).padStart(12, "0")}`,
+    name: `Nguồn riêng ${i + 1}`,
+    locator: `https://source-${i}.invalid/feed`,
+    enabled: i < enabled,
+  }));
+}
+
+for (const firstStatus of [201, 503] as const) {
+  test(`pending activation reserves the last slot until POST ${firstStatus}`, async ({ page, baseURL }) => {
+    const sources = followedSources(4);
+    const writes: { locator: string; enabled: boolean }[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let releaseAdd!: () => void;
+    const addGate = new Promise<void>((resolve) => { releaseAdd = resolve; });
+    await mockAuth(page, baseURL!);
+    await mockAccount(page);
+    await page.route("**/api/me/sources", async (route) => {
+      if (route.request().method() === "GET") return route.fulfill({ json: sources });
+      const input = route.request().postDataJSON();
+      writes.push(input);
+      if (writes.length === 1) {
+        await gate;
+        if (firstStatus === 503) return route.fulfill({ status: 503, json: { error: { code: "storage_unavailable" } } });
+      }
+      if (input.locator === "https://new-source.invalid/rss" && firstStatus === 201) await addGate;
+      const target = sources.find((source) => source.locator === input.locator);
+      const saved = { ...(target ?? { ...personalSource, id: "82f800cb-bdfa-4a74-a4fa-000000000010" }), ...input };
+      if (target) Object.assign(target, saved);
+      else sources.push(saved);
+      return route.fulfill({ status: 201, json: saved });
+    });
+    try {
+      await page.goto(magicLink());
+      await expect(page.getByTestId("rail-account-btn")).toBeAttached();
+      await railClick(page, "rail-nav-sources");
+      await expect(page.getByText(/Đang bật 9\/10 nguồn/)).toBeVisible();
+      const first = page.getByRole("switch", { name: "Bật theo dõi Nguồn riêng 5" });
+      const second = page.getByRole("switch", { name: "Bật theo dõi Nguồn riêng 6" });
+      await first.click();
+      await expect.poll(() => writes.length).toBe(1);
+      await second.click();
+      await expect(page.getByTestId("toast-host")).toContainText("tối đa 10 nguồn");
+      await page.getByTestId("custom-source-url-input").fill("https://new-source.invalid/rss");
+      await page.getByTestId("add-source-submit-btn").click();
+      await expect.poll(() => writes.map(({ enabled }) => enabled)).toEqual([true, false]);
+      const added = page.getByRole("switch", { name: "Bật theo dõi new-source.invalid" });
+      if (firstStatus === 503) await expect(added).toBeEnabled();
+      release();
+      if (firstStatus === 503) {
+        await expect(first).toBeEnabled();
+        await second.click();
+      }
+      await expect(page.getByText(/Đang bật 10\/10 nguồn/)).toBeVisible();
+      releaseAdd();
+      await expect(added).toBeEnabled();
+      await page.reload();
+      await expect(page.getByTestId("rail-account-btn")).toBeAttached();
+      await railClick(page, "rail-nav-sources");
+      await expect(page.getByText(/Đang bật 10\/10 nguồn/)).toBeVisible();
+    } finally {
+      release();
+      releaseAdd();
+    }
+  });
+}
+
+test("an over-limit account can synthesize after reload and turn off extra sources", async ({ page, baseURL }) => {
+  const sources = followedSources(6);
+  await mockAuth(page, baseURL!);
+  await mockAccount(page);
+  await page.route("**/api/me/sources", (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: sources });
+    const input = route.request().postDataJSON();
+    const source = sources.find(({ locator }) => locator === input.locator)!;
+    source.enabled = input.enabled;
+    return route.fulfill({ json: source, status: 201 });
+  });
+  await page.route("**/api/briefs/stream", (route) => {
+    expect(route.request().postDataJSON().inputs[0].sources).toHaveLength(10);
+    return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
+  });
+  await page.goto(magicLink());
+  await expect(page.getByTestId("rail-account-btn")).toBeAttached();
+  await page.reload();
+  await expect(page.getByTestId("rail-account-btn")).toBeAttached();
+  await railClick(page, "rail-nav-sources");
+  await expect(page.getByText(/Đang bật 11\/10 nguồn/)).toBeVisible();
+  await railClick(page, "rail-nav-brief");
+  const stream = page.waitForResponse("**/api/briefs/stream");
+  await page.getByTestId("synthesize-btn").click();
+  expect((await stream).ok()).toBe(true);
+  await expect(page.getByTestId("toast-host")).toContainText("Tắt bớt");
+  await railClick(page, "rail-nav-sources");
+  await page.getByRole("switch", { name: "Tắt theo dõi Nguồn riêng 6" }).click();
+  await expect(page.getByText(/Đang bật 10\/10 nguồn/)).toBeVisible();
+});
+
 test("signing out discards Dev credentials and account drafts", async ({ page, baseURL }) => {
   await mockAuth(page, baseURL!, undefined, true);
   await mockAccount(page);

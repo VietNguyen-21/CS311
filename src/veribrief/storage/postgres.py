@@ -19,6 +19,7 @@ from psycopg.types.json import Jsonb
 from veribrief.core.models import DigestRun, Source, utcnow
 from veribrief.storage._common import _SOURCE_ID_CONFLICT, public_snapshot
 from veribrief.storage._sql import _INSERT_SOURCE, _OWNED, _Execute, _SQLRepository
+from veribrief.storage.base import SourceQuota
 
 _Scope = Literal["user", "reader", "cron"]
 
@@ -145,8 +146,17 @@ class SupabasePostgresRepository(_SQLRepository):
         with self._transaction(write=True) as execute:
             self._save_run(execute, public_snapshot(run))
 
-    def upsert_source(self, source: Source) -> Source:
-        with self._transaction(write=True) as execute:
+    @contextmanager
+    def _source_write(self, quota: SourceQuota | None) -> Iterator[_Execute]:
+        with self._transaction(write=True, read_committed=quota is not None) as execute:
+            if quota:
+                # The next statement sees the committed selection of the previous lock holder.
+                execute("select pg_advisory_xact_lock(hashtextextended('account-sources:' || ?, 0))", (self._owner_id,))
+            yield execute
+
+    def upsert_source(self, source: Source, *, quota: SourceQuota | None = None) -> Source:
+        with self._source_write(quota) as execute:
+            self._check_source_upsert(execute, source, quota)
             values = self._source_params(source)
             # The primary-key arbiter also checks IDs of rows that RLS hides from SELECT.
             execute("savepoint source_id", ())
@@ -181,11 +191,15 @@ class SupabasePostgresRepository(_SQLRepository):
             return source.model_copy(update={"shared": self._owner_id is None})
 
     @contextmanager
-    def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:
+    def _transaction(
+        self, *, write: bool = False, corpus: bool = False, read_committed: bool = False
+    ) -> Iterator[_Execute]:
         if self._scope == "reader" and (write or not corpus):
             raise PermissionError("Reader scope can only read the shared corpus")
         with _driver_errors("Supabase Postgres transaction failed"), self._budget_errors(), self._conn.transaction():
             with self._conn.cursor() as cursor:
+                if read_committed:
+                    cursor.execute("set transaction isolation level read committed")
                 if self._scope == "user":
                     cursor.execute("set local role authenticated")
                     cursor.execute("select set_config('request.jwt.claims', %s, true)", (self._claims_json,))

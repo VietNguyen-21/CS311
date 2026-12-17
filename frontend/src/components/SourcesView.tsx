@@ -2,7 +2,7 @@ import { AlertCircle, Cloud, Loader2, Plus, Trash2, Zap } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { BriefResult } from "../api/types.ts";
-import { formatDateTime } from "../lib/messages.ts";
+import { formatDateTime, sourceOverflowMessage } from "../lib/messages.ts";
 import type { FollowedSource } from "../lib/presets.ts";
 import { MAX_WEB_SOURCES, inferCustomSourceKind } from "../lib/requestBuilder.ts";
 import { validateWebUrl } from "../lib/urls.ts";
@@ -20,11 +20,10 @@ interface SourcesViewProps {
   syncError?: string | null;
   onRetrySync?: () => void;
   onToggleSource: (sourceId: string) => void;
-  onAddCustomSource: (source: FollowedSource) => void;
+  onAddCustomSource: (source: Omit<FollowedSource, "active">) => void;
   onRemoveCustomSource: (sourceId: string) => void;
   onSynthesize: () => void;
   onOpenBrief: () => void;
-  onNotify: (message: string) => void;
 }
 
 const PRIVATE_HOST_RE =
@@ -44,7 +43,6 @@ export function SourcesView({
   onRemoveCustomSource,
   onSynthesize,
   onOpenBrief,
-  onNotify,
 }: SourcesViewProps) {
   const [category, setCategory] = useState<FeedCatFilter>("all");
   const [urlInput, setUrlInput] = useState("");
@@ -76,19 +74,17 @@ export function SourcesView({
     }
 
     const kind = inferCustomSourceKind(raw);
-    const canActivate = activeCount < MAX_WEB_SOURCES;
     const host = parsed.hostname;
     const display = `${host}${parsed.pathname === "/" ? "" : parsed.pathname}`.slice(0, 48);
 
     onAddCustomSource({
-      id: `custom-${Date.now()}`,
+      id: `custom-${crypto.randomUUID()}`,
       name: host,
       kind,
       locator: raw,
       displayDomain: display,
       category: "infra",
       ttlLabel: kind === "rss" ? "RSS tùy chỉnh" : "Trang web tùy chỉnh",
-      active: canActivate,
       custom: true,
       desc:
         kind === "rss"
@@ -98,11 +94,6 @@ export function SourcesView({
 
     setUrlInput("");
     setUrlError(null);
-    onNotify(
-      canActivate
-        ? `Đã thêm nguồn “${host}” (${kind}) vào danh sách theo dõi.`
-        : `Đã thêm nguồn “${host}” ở trạng thái tắt (tối đa ${MAX_WEB_SOURCES} nguồn bật cùng lúc).`,
-    );
   };
 
   return (
@@ -185,6 +176,10 @@ export function SourcesView({
         </div>
       </div>
 
+      {activeCount > MAX_WEB_SOURCES && (
+        <p role="status" className="status-banner warning">{sourceOverflowMessage(MAX_WEB_SOURCES)}</p>
+      )}
+
       {isSignedIn && syncError && (
         <div role="alert" data-testid="sources-sync-error" className="status-banner error">
           <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
@@ -238,15 +233,7 @@ export function SourcesView({
                   aria-checked={source.active}
                   disabled={syncing || pendingSources?.has(source.id)}
                   aria-label={`${source.active ? "Tắt" : "Bật"} theo dõi ${source.name}`}
-                  onClick={() => {
-                    if (!source.active && activeCount >= MAX_WEB_SOURCES) {
-                      onNotify(
-                        `Chỉ có thể bật tối đa ${MAX_WEB_SOURCES} nguồn tin trong một lần tổng hợp.`,
-                      );
-                      return;
-                    }
-                    onToggleSource(source.id);
-                  }}
+                  onClick={() => onToggleSource(source.id)}
                 >
                   <span className="switch-track" aria-hidden="true" />
                 </button>

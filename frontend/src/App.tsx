@@ -20,7 +20,7 @@ import {
   isServerAiAvailable,
   resolveStudioRun,
 } from "./lib/llmProviders.ts";
-import { formatErrorMessage, MISSING_SOURCES_MESSAGE } from "./lib/messages.ts";
+import { formatErrorMessage, MISSING_SOURCES_MESSAGE, sourceOverflowMessage } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
 import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
 import { useSupabaseAuth } from "./lib/supabaseAuth.ts";
@@ -29,6 +29,7 @@ import { useAccountSync } from "./lib/useAccountSync.ts";
 import { useRunSession } from "./lib/useRunSession.ts";
 import {
   INITIAL_DEV_OPTIONS,
+  MAX_WEB_SOURCES,
   buildBriefRequest,
 } from "./lib/requestBuilder.ts";
 import type { DevOptionsDraft, SubmitBriefPayload } from "./lib/requestBuilder.ts";
@@ -111,7 +112,13 @@ function AccountWorkspace({
   const [days, setDays] = useState<number>(7);
   const [language, setLanguage] = useState<OutputLanguage>("vi");
   const [sources, setSources] = useState<FollowedSource[]>(createInitialSources);
+  const sourcesRef = useRef(sources);
+  const sourceWrites = useRef(new Map<string, boolean>());
   const [pendingSources, setPendingSources] = useState<ReadonlySet<string>>(() => new Set());
+  const updateSources = useCallback((update: (current: FollowedSource[]) => FollowedSource[]) => {
+    sourcesRef.current = update(sourcesRef.current);
+    setSources(sourcesRef.current);
+  }, []);
 
   const [byok, setByok] = useState<ByokConfig>({ apiKey: "" });
   const [byokModalOpen, setByokModalOpen] = useState(false);
@@ -184,12 +191,12 @@ function AccountWorkspace({
   }, []);
 
   const handleSourcesHydrated = useCallback((hydrated: FollowedSource[]) => {
-    setSources(hydrated);
-  }, []);
+    updateSources(() => hydrated);
+  }, [updateSources]);
 
   const handleSourceServerIdLinked = useCallback(
     (localId: string, saved: { id: string; retention_hours: number | null; enabled: boolean }) => {
-      setSources((prev) =>
+      updateSources((prev) =>
         prev.map((item) =>
           item.id === localId
             ? {
@@ -202,7 +209,7 @@ function AccountWorkspace({
         ),
       );
     },
-    [],
+    [updateSources],
   );
 
   const getAccountToken = useCallback(
@@ -384,20 +391,59 @@ function AccountWorkspace({
     }
   };
 
-  const changeSource = async (id: string, save: () => Promise<boolean>, apply?: () => void) => {
-    if (pendingSources.has(id)) return;
-    setPendingSources((current) => new Set(current).add(id));
+  const hasFreeSourceSlot = () => {
+    const activeCount = sourcesRef.current.filter((source) => source.active).length;
+    const reservedCount = [...sourceWrites.current.values()].filter(Boolean).length;
+    return activeCount + reservedCount < MAX_WEB_SOURCES;
+  };
+
+  const changeSource = async (id: string, activation: boolean, save: () => Promise<boolean>) => {
+    sourceWrites.current.set(id, activation);
+    setPendingSources(new Set(sourceWrites.current.keys()));
     try {
-      if (await save() && accountActive.current) apply?.();
+      return await save() && accountActive.current;
     } finally {
+      sourceWrites.current.delete(id);
       if (accountActive.current) {
-        setPendingSources((current) => {
-          const next = new Set(current);
-          next.delete(id);
-          return next;
-        });
+        setPendingSources(new Set(sourceWrites.current.keys()));
       }
     }
+  };
+
+  const toggleSource = async (id: string) => {
+    const target = sourcesRef.current.find((source) => source.id === id);
+    if (!target || sourceWrites.current.has(id)) return;
+    const enabled = !target.active;
+    if (enabled && !hasFreeSourceSlot()) {
+      notifyUser(`Chỉ có thể bật tối đa ${MAX_WEB_SOURCES} nguồn tin. Hãy tắt bớt nguồn hoặc chờ nguồn đang lưu.`);
+      return;
+    }
+    if (isSignedIn) {
+      await changeSource(id, enabled, () => accountSync.syncSourceUpsert(target, enabled));
+      return;
+    }
+    updateSources((current) => current.map((source) => source.id === id ? { ...source, active: enabled } : source));
+  };
+
+  const addCustomSource = async (draft: Omit<FollowedSource, "active">) => {
+    const enabled = hasFreeSourceSlot();
+    const source = { ...draft, active: enabled && !isSignedIn };
+    updateSources((current) => [source, ...current]);
+    if (isSignedIn && !await changeSource(source.id, enabled, () => accountSync.syncSourceUpsert(source, enabled))) {
+      if (accountActive.current) updateSources((current) => current.filter((item) => item.id !== source.id));
+      return;
+    }
+    notifyUser(enabled
+      ? `Đã thêm nguồn “${source.name}” vào danh sách theo dõi.`
+      : `Đã thêm nguồn “${source.name}” ở trạng thái tắt. Bạn có thể bật khi còn chỗ.`);
+  };
+
+  const removeCustomSource = async (id: string) => {
+    const target = sourcesRef.current.find((source) => source.id === id);
+    if (!target || sourceWrites.current.has(id)) return;
+    if (isSignedIn && !await changeSource(id, false, () => accountSync.syncSourceDelete(target))) return;
+    updateSources((current) => current.filter((source) => source.id !== id));
+    notifyUser("Đã xóa nguồn tin tùy chỉnh.");
   };
 
   const handleSynthesizeUserBrief = (includeDevOverrides = false) => {
@@ -408,10 +454,13 @@ function AccountWorkspace({
 
     const session = includeDevOverrides ? devSession : userSession;
     const studioRun = includeDevOverrides && devMode ? quickRun : undefined;
+    if (activeSources.length > MAX_WEB_SOURCES) {
+      (includeDevOverrides ? notifyDev : notifyUser)(sourceOverflowMessage(MAX_WEB_SOURCES));
+    }
     const built = buildBriefRequest({
       source: {
         tab: "sources",
-        sources: activeSources.map((s) => ({
+        sources: activeSources.slice(0, MAX_WEB_SOURCES).map((s) => ({
           kind: s.kind,
           locator: s.locator,
           name: s.name,
@@ -795,32 +844,11 @@ function AccountWorkspace({
                       pendingSources={pendingSources}
                       syncError={accountSync.syncError}
                       onRetrySync={accountSync.refreshAll}
-                      onToggleSource={(id) => {
-                        const target = sources.find((item) => item.id === id);
-                        if (!target) return;
-                        const nextActive = !target.active;
-                        void changeSource(id, () => accountSync.syncSourceUpsert(target, nextActive), () =>
-                          setSources((prev) => prev.map((item) =>
-                            item.id === id ? { ...item, active: nextActive } : item)),
-                        );
-                      }}
-                      onAddCustomSource={(source) => {
-                        setSources((prev) => [source, ...prev]);
-                        if (isSignedIn) {
-                          void changeSource(source.id, () => accountSync.syncSourceUpsert(source, source.active));
-                        }
-                      }}
-                      onRemoveCustomSource={(id) => {
-                        const target = sources.find((item) => item.id === id);
-                        if (!target) return;
-                        void changeSource(id, () => accountSync.syncSourceDelete(target), () => {
-                          setSources((prev) => prev.filter((item) => item.id !== id));
-                          notifyUser("Đã xóa nguồn tin tùy chỉnh.");
-                        });
-                      }}
+                      onToggleSource={toggleSource}
+                      onAddCustomSource={addCustomSource}
+                      onRemoveCustomSource={removeCustomSource}
                       onSynthesize={() => handleSynthesizeUserBrief(false)}
                       onOpenBrief={() => setActiveNav("brief")}
-                      onNotify={notify}
                     />
                   )}
 

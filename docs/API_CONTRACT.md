@@ -47,6 +47,7 @@
 | 422 | `no_articles` | Ingestion produced zero valid articles (stream: `stage: "ingest"`) |
 | 500 | `internal_error` | Sanitised unexpected failure |
 | 503 | `cron_unavailable` | Chưa cấu hình `CRON_SECRET` |
+| 409 | `source_limit_reached` | Thao tác tăng số nguồn đang bật khi tài khoản đã có ít nhất 10 nguồn đang bật (§9) |
 | 503 | `storage_unavailable` | Kho Supabase chưa sẵn sàng cho cron, tuyến cá nhân hoặc luồng SSE trước khi bắt đầu |
 | — (SSE) | `provider_error`, `pipeline_error`, `timeout`, `cancelled` | Failures after the stream started (§3) |
 
@@ -509,6 +510,14 @@ Khi chưa cấu hình `DATABASE_URL`, luồng ẩn danh vẫn dùng kho cục b�
 cho `rss` hoặc `web`, `owner/repo` cho `github`, hoặc danh mục như `cs.CL` cho `arxiv`.
 `retention_hours` là số nguyên dương và mặc định theo hệ thống. `name` dài tối đa 100 ký tự và mặc định là chuỗi rỗng,
 `enabled` mặc định là `true`. Máy chủ tạo `id` và xác định quyền sở hữu.
+
+Giới hạn 10 nguồn đang bật tính theo từng tài khoản. Năm nguồn mặc định được tính là đang bật
+trừ khi tài khoản lưu lựa chọn khác cho cùng cặp `kind` và `locator`. Xóa lựa chọn cá nhân của
+một nguồn mặc định sẽ khôi phục trạng thái bật. Máy chủ kiểm tra giới hạn cùng giao dịch ghi.
+Nếu thao tác tăng số nguồn đang bật khi đã có ít nhất 10 nguồn bật, máy chủ trả
+`409 source_limit_reached` và giữ nguyên lựa chọn đã lưu. Tài khoản đã vượt giới hạn vẫn có thể tắt
+hoặc xóa nguồn để giảm số nguồn đang bật. Khi tổng hợp, giao diện dùng 10 nguồn đang bật đầu tiên
+trong danh sách và hướng dẫn người dùng tắt bớt nguồn để chọn đúng nguồn muốn dùng.
 
 `RunSummary` gồm `run_id, created_at, status, supported_count, contradicted_count`. Lịch sử xếp theo
 `created_at desc, run_id desc`. Gửi nguyên `next_cursor` để lấy trang tiếp theo. Giá trị `null`

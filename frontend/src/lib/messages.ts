@@ -49,6 +49,10 @@ export const CONTENT_KIND_LABELS: Record<FilterContentKind, string> = {
 
 export const MISSING_SOURCES_MESSAGE = "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin.";
 
+export function sourceOverflowMessage(limit: number): string {
+  return `Bản tin sẽ dùng ${limit} nguồn đang bật đầu tiên. Tắt bớt nguồn trong kho nguồn để chọn đúng những nguồn bạn muốn dùng.`;
+}
+
 const BYOK_ERROR_MESSAGES: Record<string, string> = {
   byok_required:
     "Để trích xuất bằng LLM, hãy nhập khóa API trong cấu hình BYOK hoặc chuyển sang tải trực tiếp.",
@@ -73,6 +77,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   invalid_token:
     "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
   not_found: "Không tìm thấy tài nguyên hoặc tuyến API được yêu cầu.",
+  source_limit_reached: "Tài khoản đã chạm giới hạn 10 nguồn đang bật. Hãy tải lại danh sách nguồn, tắt bớt nguồn rồi thử lại.",
   export_unverified:
     "Không thể xuất bản tin chưa qua kiểm chứng (verify = false).",
   cron_unavailable:

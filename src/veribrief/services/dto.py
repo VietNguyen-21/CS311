@@ -102,12 +102,15 @@ class WebSourceInput(Record):
         return Source(id=source_id, kind=self.kind, locator=self.locator, name=self.name)
 
 
+MAX_WEB_SOURCES = 10
+
+
 class WebInput(Record):
     origin_type: Literal["web"]
     urls: list[Annotated[str, Field(max_length=2048), AfterValidator(_web_url)]] | None = Field(
         default=None, min_length=1, max_length=10
     )
-    sources: list[WebSourceInput] | None = Field(default=None, min_length=1, max_length=10)
+    sources: list[WebSourceInput] | None = Field(default=None, min_length=1, max_length=MAX_WEB_SOURCES)
     crawl: Literal["fetch", "llm"] = "fetch"
 
     @model_validator(mode="after")
