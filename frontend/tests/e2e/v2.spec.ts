@@ -21,6 +21,7 @@ for (const theme of ["light", "dark"] as const) {
         await page.getByTestId("interest-other-add-btn").click();
       }
       await page.getByTestId("interest-popover-close").click();
+      await page.evaluate(async () => { await document.fonts.ready; });
 
       const chips = page.getByTestId("filter-chips-box");
       const toggle = page.getByTestId("toggle-filter-chips-btn");
@@ -307,10 +308,18 @@ for (const theme of ["light", "dark"] as const) {
           });
           const values = [frame()];
           trigger.click();
-          for (let i = 0; i < 32; i += 1) {
-            await new Promise(requestAnimationFrame);
+          await Promise.resolve();
+          const transition = element.getAnimations().find(
+            (animation) => animation instanceof CSSTransition && animation.transitionProperty === "width",
+          );
+          if (!transition?.effect) throw new Error("Rail width transition did not start");
+          transition.pause();
+          const duration = Number(transition.effect.getComputedTiming().duration);
+          for (const fraction of [0, 0.25, 0.5, 0.75, 1]) {
+            transition.currentTime = fraction * duration;
             values.push(frame());
           }
+          transition.finish();
           return values;
         }, clickId);
         expect(samples.at(-1)?.width).toBeCloseTo(width, 0);
