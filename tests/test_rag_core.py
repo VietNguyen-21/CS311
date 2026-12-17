@@ -16,8 +16,9 @@ from veribrief import (
     build_index,
     run_rag,
 )
-from veribrief.core.text import canonical_url
+from veribrief.core.text import canonical_url, sentences
 from veribrief.rag.decisions import DecisionEngine, local_verify, validate_evidence
+from veribrief.rag.pipeline import Pipeline
 from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.rag.retrieval import chunk_article, rrf
 
@@ -92,6 +93,30 @@ def test_chunking_rrf_and_hybrid_retrieval(corpus):
     assert hybrid[0]["sentence_ids"] == [0, 1]
     assert LEAD in hybrid[0]["excerpt"]
     assert "museum" not in [row["article_id"] for row in hybrid]
+
+
+def test_demo_writer_preserves_release_note_sentences(monkeypatch):
+    bullets = [
+        "- LangGraph checkpoints restore pending writes after a restart",
+        "- LangGraph streaming reports nested graph updates in task order",
+        "- LangGraph retries retain the original checkpoint identifier",
+    ]
+    article = make_article("langgraph", "langgraph==1.3.4", "\n".join(bullets))
+    profile = Profile(id="release", name="Release reader", interests=["LangGraph"])
+    writer_sentences = []
+    original_writer = Pipeline.writer
+
+    def capture_summary(self, state):
+        output = original_writer(self, state)
+        (item,) = self.run.items
+        writer_sentences.extend(sentences(item.summary))
+        return output
+
+    monkeypatch.setattr(Pipeline, "writer", capture_summary)
+    run = run_rag([article], profile, RunOptions(dataset="live", mode="demo", as_of=AS_OF))
+    assert run.status == "completed", run.error
+    assert run.metrics["published_claim_count"] >= 1
+    assert writer_sentences == bullets
 
 
 def test_local_graph_ranks_deduplicates_and_verifies(corpus, profile, monkeypatch):
