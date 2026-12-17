@@ -1,5 +1,5 @@
-import type { Session, SupabaseClient } from "@supabase/supabase-js";
-import { useCallback, useEffect, useState } from "react";
+﻿import type { Session, SupabaseClient } from "@supabase/supabase-js";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export interface AuthUser {
   id: string;
@@ -9,6 +9,7 @@ export interface AuthUser {
 export type AuthStatus = "disabled" | "loading" | "signed_out" | "signed_in";
 
 export type MagicLinkOutcome = { ok: true } | { ok: false; message: string };
+export type SignOutOutcome = { ok: true; remotelyRevoked: boolean } | { ok: false };
 
 export interface SupabaseAuthState {
   enabled: boolean;
@@ -17,7 +18,7 @@ export interface SupabaseAuthState {
   accessToken: string | null;
   getAccessToken: (userId: string) => Promise<string | null>;
   sendMagicLink: (email: string) => Promise<MagicLinkOutcome>;
-  signOut: () => Promise<void>;
+  signOut: () => Promise<SignOutOutcome>;
 }
 
 interface SupabaseEnvConfig {
@@ -113,6 +114,7 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
   const [status, setStatus] = useState<AuthStatus>(() => (enabled ? "loading" : "disabled"));
   const [user, setUser] = useState<AuthUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
+  const sessionRevision = useRef(0);
 
   useEffect(() => {
     if (!enabled) {
@@ -128,6 +130,7 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
 
     const applySession = (session: Session | null) => {
       if (!active) return;
+      sessionRevision.current += 1;
       const next = extractSessionState(session);
       setUser(next.user);
       setAccessToken(next.accessToken);
@@ -213,18 +216,27 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
     [enabled],
   );
 
-  const signOut = useCallback(async () => {
-    const client = await getSupabaseClient();
-    if (client) {
+  const signOut = useCallback(async (): Promise<SignOutOutcome> => {
+    try {
+      const client = await getSupabaseClient();
+      if (!client) return { ok: false };
+      let remotelyRevoked = false;
       try {
-        await client.auth.signOut();
+        const { error } = await client.auth.signOut({ scope: "local" });
+        remotelyRevoked = !error;
       } catch {
-        // Clear local state even if network sign-out fails.
+        // The SDK removes the device session before attempting remote revocation.
       }
+      const revision = sessionRevision.current;
+      const { data, error } = await client.auth.getSession();
+      if (error || data.session || revision !== sessionRevision.current) return { ok: false };
+      setUser(null);
+      setAccessToken(null);
+      setStatus(enabled ? "signed_out" : "disabled");
+      return { ok: true, remotelyRevoked };
+    } catch {
+      return { ok: false };
     }
-    setUser(null);
-    setAccessToken(null);
-    setStatus(enabled ? "signed_out" : "disabled");
   }, [enabled]);
 
   return {

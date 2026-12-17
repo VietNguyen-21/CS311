@@ -63,6 +63,8 @@ export function App() {
   const [healthState, setHealthState] = useState<HealthState>({ kind: "loading" });
   const [theme, setTheme] = useState<"light" | "dark">("light");
   const [activeNav, setActiveNav] = useState<UserNavTab>("brief");
+  const [workspaceRevision, setWorkspaceRevision] = useState(0);
+  const [signOutNotice, setSignOutNotice] = useState<string | null>(null);
   const health = healthState.kind === "ready" ? healthState.health : null;
   const auth = useSupabaseAuth(health?.auth?.enabled !== false);
 
@@ -82,17 +84,37 @@ export function App() {
     return () => controller.abort();
   }, []);
 
-  return <AccountWorkspace key={auth.user?.id ?? "anonymous"}
-    {...{ auth, healthState, theme, setTheme, activeNav, setActiveNav }} />;
+  const handleSignOut = async () => {
+    const outcome = await auth.signOut();
+    setWorkspaceRevision((revision) => revision + 1);
+    setSignOutNotice(!outcome.ok
+      ? "Chưa thể xác nhận đăng xuất trên thiết bị này. Vui lòng thử lại."
+      : outcome.remotelyRevoked
+        ? "Đã đăng xuất trên thiết bị này. Bạn có thể tiếp tục ở chế độ ẩn danh."
+        : "Đã đăng xuất trên thiết bị này. Chưa thể thu hồi phiên trên máy chủ xác thực.");
+  };
+
+  useEffect(() => {
+    if (!signOutNotice) return;
+    const timer = window.setTimeout(() => setSignOutNotice(null), 3400);
+    return () => window.clearTimeout(timer);
+  }, [signOutNotice, workspaceRevision]);
+
+  return <AccountWorkspace key={`${auth.user?.id ?? "anonymous"}:${workspaceRevision}`}
+    {...{ auth, healthState, theme, setTheme, activeNav, setActiveNav, handleSignOut, signOutNotice }} />;
 }
 
-function AccountWorkspace({ auth, healthState, theme, setTheme, activeNav, setActiveNav }: {
+function AccountWorkspace({
+  auth, healthState, theme, setTheme, activeNav, setActiveNav, handleSignOut, signOutNotice,
+}: {
   auth: SupabaseAuthState;
   healthState: HealthState;
   theme: "light" | "dark";
   setTheme: (theme: "light" | "dark") => void;
   activeNav: UserNavTab;
   setActiveNav: (tab: UserNavTab) => void;
+  handleSignOut: () => Promise<void>;
+  signOutNotice: string | null;
 }) {
   const [themeAnim, setThemeAnim] = useState<"none" | "to-night" | "to-day">("none");
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -829,10 +851,7 @@ function AccountWorkspace({ auth, healthState, theme, setTheme, activeNav, setAc
           open={authModalOpen}
           user={auth.user}
           onSendMagicLink={auth.sendMagicLink}
-          onSignOut={async () => {
-            await auth.signOut();
-            notifyUser("Đã đăng xuất. Bạn đang tiếp tục ở chế độ ẩn danh.");
-          }}
+          onSignOut={handleSignOut}
           onClose={() => setAuthModalOpen(false)}
           returnFocusRef={authOpenerRef}
           fallbackFocusRef={isMobileViewport ? mobileMenuBtnRef : railAuthTriggerRef}
@@ -859,6 +878,7 @@ function AccountWorkspace({ auth, healthState, theme, setTheme, activeNav, setAc
       )}
 
       <div className="toast-host" aria-live="polite" data-testid="toast-host">
+        {signOutNotice && <div className="toast-pill">{signOutNotice}</div>}
         {toasts.filter((toast) => !toast.workspace || toast.workspace === workspace).map((toast) => (
           <div key={toast.id} className="toast-pill">
             {toast.message}

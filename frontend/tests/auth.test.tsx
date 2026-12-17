@@ -54,3 +54,32 @@ it("reports an email rate limit in Vietnamese with the provider detail removed",
   unmount();
   expect(unsubscribe).toHaveBeenCalledOnce();
 });
+
+it.each(["revoked", "unavailable", "offline", "session retained"])(
+  "checks the local session after signing out (%s)",
+  async (scenario) => {
+    vi.stubEnv("VITE_SUPABASE_URL", `https://${scenario.replace(" ", "-")}.invalid`);
+    vi.stubEnv("VITE_SUPABASE_ANON_KEY", "public-fixture");
+    let session = { user: { id: "reader" }, access_token: "session-fixture" } as
+      { user: { id: string }; access_token: string } | null;
+    const signOut = vi.fn(async (options?: { scope: string }) => {
+      if (options?.scope === "local" && scenario !== "session retained") session = null;
+      if (scenario === "offline") throw new Error("offline");
+      return { error: scenario === "revoked" ? null : { status: 503 } };
+    });
+    createClient.mockReturnValue({ auth: {
+      getSession: vi.fn(async () => ({ data: { session }, error: null })),
+      onAuthStateChange: vi.fn().mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } }),
+      signOut,
+    } });
+    const { result } = renderHook(() => useSupabaseAuth(true));
+    await waitFor(() => expect(result.current.status).toBe("signed_in"));
+
+    let outcome;
+    await act(async () => { outcome = await result.current.signOut(); });
+    expect(signOut).toHaveBeenCalledWith({ scope: "local" });
+    expect(outcome).toMatchObject(scenario === "session retained" ? { ok: false }
+      : { ok: true, remotelyRevoked: scenario === "revoked" });
+    expect(result.current.status).toBe(scenario === "session retained" ? "signed_in" : "signed_out");
+  },
+);
