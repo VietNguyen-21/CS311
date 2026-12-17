@@ -38,6 +38,9 @@ class FakeConnection:
         self.closed = False
         self.result = None
         self.rowcount = 1
+        self.execute_calls = 0
+        self.executemany_calls = 0
+        self.result_sets = iter(())
 
     @contextmanager
     def transaction(self):
@@ -50,10 +53,24 @@ class FakeConnection:
         yield self
 
     def execute(self, sql, params=None):
+        self.execute_calls += 1
         sql = " ".join(sql.lower().split())
         self.transactions[-1].append((sql, params))
         self.result = (params[0],) if sql.endswith(("returning uid", "returning id")) else None
         return self
+
+    def executemany(self, sql, batch, *, returning):
+        self.executemany_calls += 1
+        assert returning
+        sql = " ".join(sql.lower().split())
+        params = list(batch)
+        self.transactions[-1].extend((sql, row) for row in params)
+        self.result_sets = iter((row[0],) for row in params)
+        self.nextset()
+
+    def nextset(self):
+        self.result = next(self.result_sets, None)
+        return self.result is not None
 
     def fetchone(self):
         return self.result
@@ -105,14 +122,60 @@ def test_connect_and_role_applied_in_every_transaction(connection, scope):
         assert dataset in statements[-1][1]
 
 
-def test_cron_applies_a_shrinking_statement_and_lock_budget(connection, monkeypatch):
-    clock_values = iter([10.0, 10.5, 11.0])
-    monkeypatch.setattr("veribrief.storage.postgres.time", SimpleNamespace(monotonic=lambda: next(clock_values)))
+def test_cron_applies_statement_and_lock_budget_once_per_transaction(connection, monkeypatch):
+    now = 10.0
+    monkeypatch.setattr("veribrief.storage.postgres.time", SimpleNamespace(monotonic=lambda: now))
     with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(12):
         assert repo.purge_expired(NOW) == 1
-    settings = [params for sql, params in connection.transactions[0]
+        now += 0.5
+        assert repo.purge_expired(NOW) == 1
+    settings = [params for tx in connection.transactions for sql, params in tx
                 if "statement_timeout" in sql and "lock_timeout" in sql]
-    assert settings == [("2000ms", "2000ms"), ("1500ms", "1500ms"), ("1000ms", "1000ms")]
+    assert settings == [("2000ms", "2000ms"), ("1500ms", "1500ms")]
+
+
+@pytest.mark.parametrize("mixed", [False, True])
+def test_cron_upserts_fifty_articles_in_one_batch(connection, monkeypatch, mixed):
+    monkeypatch.setattr("veribrief.storage.postgres.time", SimpleNamespace(monotonic=lambda: 10))
+    batch = [
+        article(
+            f"article-{i}", origin_type="paste" if mixed and i % 2 else "web",
+            content=f"Article number {i} has enough content for the minimum length.",
+        )
+        for i in range(50)
+    ]
+    with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(12):
+        assert repo.upsert_articles(batch) == 50
+    assert connection.executemany_calls == 1
+    assert connection.execute_calls + connection.executemany_calls <= 6
+    upserts = [(sql, params) for sql, params in connection.transactions[0] if "insert into public.articles" in sql]
+    assert len(upserts) == 50
+    for sql, params in upserts:
+        assert sql.count("%s") == len(params)
+        if mixed:
+            assert params[len(params) // 2 - 1] == (params[3] == "web")
+            assert params[-1] == (params[3] == "paste")
+
+
+@pytest.mark.parametrize("expiry", ["before_transaction", "after_timeout_setup"])
+def test_cron_rejects_expired_article_batch_before_any_write(connection, monkeypatch, expiry):
+    now = 12 if expiry == "before_transaction" else 10
+    monkeypatch.setattr("veribrief.storage.postgres.time", SimpleNamespace(monotonic=lambda: now))
+    execute = connection.execute
+
+    def setup_then_expire(sql, params):
+        nonlocal now
+        result = execute(sql, params)
+        assert "statement_timeout" in sql
+        now = 12
+        return result
+
+    monkeypatch.setattr(connection, "execute", setup_then_expire)
+    with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(12):
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            repo.upsert_articles([article("expired")])
+    assert connection.execute_calls == (expiry == "after_timeout_setup")
+    assert connection.executemany_calls == 0
 
 
 @pytest.mark.parametrize(
@@ -157,6 +220,7 @@ def test_scope_validation_precedes_connect(connection, scope, options):
         ("upsert_source", (None,)),
         ("delete_source", ("source",)),
         ("get_crawl", ("not a URL",)),
+        ("get_crawls", (["not a URL"],)),
         ("put_crawl", (None,)),
         ("save_run", (digest("run"),)),
         ("get_run", ("run",)),
@@ -225,7 +289,7 @@ def test_article_values_and_run_payload_are_bound_parameters(connection):
     sql, params = article_queries[-1]
     assert "insert into public.articles" in sql
     assert sql.count("%s") == len(params)
-    assert {title, "private-input", url}.issubset(params[:-3])
+    assert all(value in params for value in (title, "private-input", url))
     assert params[1] is None
     assert all(value.lower() not in sql for value in (title, "private-input", url))
     sql, params = run_queries[-1]

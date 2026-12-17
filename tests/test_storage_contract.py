@@ -215,6 +215,7 @@ def test_pipeline_saves_start_and_terminal_only(terminal, monkeypatch):
         "upsert_source",
         "delete_source",
         "get_crawl",
+        "get_crawls",
         "put_crawl",
         "add_feedback",
         "list_feedback",
@@ -356,6 +357,32 @@ def test_upsert_is_idempotent_and_updates_article(repo_factory):
     )
     assert repo.upsert_articles([updated]) == 0
     assert repo.articles() == [updated, batch[1]]
+
+
+def test_mixed_article_batch_preserves_identity_and_rolls_back_on_duplicate_id(repo_factory):
+    existing = article("existing", is_pinned=True)
+    repo = repo_factory([existing])
+    revised = existing.model_copy(update={
+        "id": "alias", "title": "Revised", "source_id": "source-one", "language": "en", "is_pinned": False,
+        "metadata": {"key": "value"},
+    })
+    fresh = article("alias")
+    paste = article("new-paste", origin_type="paste")
+
+    assert repo.upsert_articles([revised, paste, fresh]) == 2
+    updated, stored_paste, stored_fresh = snapshot = repo.articles()
+    assert updated == revised.model_copy(update={"id": existing.id, "is_pinned": True})
+    assert stored_paste.origin_type == "paste"
+    assert stored_fresh == fresh
+
+    duplicate = article("duplicate")
+    with pytest.raises(ValueError, match="Article IDs must be unique within the corpus"):
+        repo.upsert_articles([
+            updated.model_copy(update={"title": "Rolled back"}),
+            duplicate,
+            duplicate.model_copy(update={"url": "https://example.org/another-url"}),
+        ])
+    assert repo.articles() == snapshot
 
 
 def test_web_and_synthetic_origins_have_distinct_keys_and_valid_evidence(repo_factory):
@@ -717,6 +744,12 @@ def test_profile_source_and_crawl_crud(repo_factory):
     repo.put_crawl(crawl)
     repo.put_crawl(crawl.model_copy(update={"etag": "updated"}))
     assert repo.get_crawl(f"{crawl.url}?utm_source=feed").etag == "updated"
+    another = crawl.model_copy(update={"url": "https://example.org/another"})
+    repo.put_crawl(another)
+    assert repo.get_crawls([crawl.url + "?utm_source=feed", another.url, "https://example.org/missing"]) == {
+        crawl.url: crawl.model_copy(update={"etag": "updated"}),
+        another.url: another,
+    }
     assert repo.purge_expired(NOW) == 0
     assert repo.get_crawl(crawl.url) is not None
     assert repo.purge_expired(NOW + HOUR) == 0
