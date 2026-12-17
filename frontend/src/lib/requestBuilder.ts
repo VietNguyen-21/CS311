@@ -105,7 +105,7 @@ export const INITIAL_DEV_OPTIONS: DevOptionsDraft = {
 type SourceDraft =
   | { tab: "paste"; mode: "text" | "articles"; text: string; articles: ArticleDraft[] }
   | { tab: "upload"; files: File[] }
-  | { tab: "web"; urlsText: string; crawl: CrawlMode }
+  | { tab: "web"; urlsText: string; crawl: CrawlMode; respectRobots?: boolean }
   | { tab: "sources"; sources: WebSourceInput[] };
 
 export interface BriefDraft {
@@ -230,7 +230,16 @@ function buildInputs(source: SourceDraft): {
     const error = validateWebUrl(url);
     if (error) return { error: `URL dòng ${index + 1}: ${error}` };
   }
-  return { inputs: [{ origin_type: "web", urls, crawl: source.crawl }] };
+  return {
+    inputs: [
+      {
+        origin_type: "web",
+        urls,
+        crawl: source.crawl,
+        ...(source.respectRobots === false ? { respect_robots: false } : {}),
+      },
+    ],
+  };
 }
 
 function isIntegerInRange(value: number, min: number, max: number): boolean {

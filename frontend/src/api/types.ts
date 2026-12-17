@@ -143,6 +143,7 @@ export type WebInput =
       urls: string[];
       sources?: never;
       crawl?: CrawlMode;
+      respect_robots?: boolean;
     }
   | {
       origin_type: "web";
@@ -465,4 +466,81 @@ export interface AdlcMetricPoint {
 
 export interface AdlcMetricsResponse {
   series: AdlcMetricPoint[];
+}
+
+export type StorageBackend = "memory" | "sqlite" | "supabase";
+
+export type KeyStatus = "configured" | "missing";
+
+export type CoverageStatus = "empty" | "stale" | "healthy";
+
+export interface SourceCoverage {
+  source_id: string;
+  name: string;
+  kind: SourceKind;
+  locator: string;
+  article_count: number;
+  live_count: number;
+  oldest_published_at: string | null;
+  latest_published_at: string | null;
+  expires_at_min: string | null;
+  expires_at_max: string | null;
+  status: CoverageStatus;
+}
+
+export interface CorpusStats {
+  storage_backend: StorageBackend;
+  generated_at: string;
+  sources: SourceCoverage[];
+}
+
+export interface TableCounts {
+  articles: number;
+  sources: number;
+  runs: number;
+  crawl_cache: number;
+  feedback: number;
+  profiles: number;
+}
+
+export interface ServerKeysStatus {
+  gemini: KeyStatus;
+  groq: KeyStatus;
+  openai: KeyStatus;
+  cron_secret: KeyStatus;
+  service_role: KeyStatus;
+}
+
+export interface StorageDeployment {
+  storage_backend: StorageBackend;
+  db_configured: boolean;
+  supabase_host: string | null;
+  pooler_port: number | null;
+  transaction_pooler: boolean;
+  auth_enabled: boolean;
+  public_supabase_url: string | null;
+  server_keys_status: ServerKeysStatus;
+}
+
+export interface StorageStatus {
+  coverage: CorpusStats | null;
+  tables: TableCounts | null;
+  deployment: StorageDeployment;
+  storage_status?: "unavailable" | null;
+}
+
+export interface CorpusRefreshError {
+  source_id: string;
+  code: string;
+}
+
+export interface CorpusRefreshResult {
+  fetched: number;
+  inserted: number;
+  updated: number;
+  purged: number;
+  errors: CorpusRefreshError[];
+  errors_count: number;
+  duration_ms: number;
+  partial?: boolean | null;
 }

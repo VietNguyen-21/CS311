@@ -10,6 +10,8 @@ import type {
   BriefStreamFrame,
   ByokConfig,
   ByokProbeResult,
+  CorpusRefreshResult,
+  CorpusStats,
   ErrorCode,
   ErrorEnvelope,
   Health,
@@ -20,6 +22,7 @@ import type {
   ProfileInput,
   ProviderErrorKind,
   RunPage,
+  StorageStatus,
 } from "./types.ts";
 
 export const MAX_SINGLE_FILE_BYTES = 1_000_000;
@@ -161,6 +164,48 @@ export async function getHealth(signal?: AbortSignal): Promise<Health> {
   }
 
   return (await response.json()) as Health;
+}
+
+export async function getCorpusStats(signal?: AbortSignal): Promise<CorpusStats> {
+  const response = await fetch("/api/corpus/stats", {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as CorpusStats;
+}
+
+export async function getStorageStatus(signal?: AbortSignal): Promise<StorageStatus> {
+  const response = await fetch("/api/dev/storage/status", {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as StorageStatus;
+}
+
+export async function refreshDevCorpus(signal?: AbortSignal): Promise<CorpusRefreshResult> {
+  const response = await fetch("/api/dev/corpus/refresh", {
+    method: "POST",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as CorpusRefreshResult;
 }
 
 export async function probeByok(

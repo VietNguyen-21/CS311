@@ -349,6 +349,8 @@ interface WebPanelProps {
   onUrlsTextChange: (value: string) => void;
   crawlMode: CrawlMode;
   onCrawlModeChange: (mode: CrawlMode) => void;
+  ignoreRobots: boolean;
+  onIgnoreRobotsChange: (value: boolean) => void;
   hasByok: boolean;
   onOpenByok: (trigger?: HTMLElement | null) => void;
 }
@@ -358,6 +360,8 @@ export function WebPanel({
   onUrlsTextChange,
   crawlMode,
   onCrawlModeChange,
+  ignoreRobots,
+  onIgnoreRobotsChange,
   hasByok,
   onOpenByok,
 }: WebPanelProps) {
@@ -450,6 +454,24 @@ export function WebPanel({
           </div>
         )}
       </fieldset>
+
+      <div className="dev-robots-option">
+        <label className="dev-robots-label" htmlFor="web-ignore-robots">
+          <input
+            id="web-ignore-robots"
+            data-testid="web-ignore-robots-checkbox"
+            type="checkbox"
+            checked={ignoreRobots}
+            onChange={(event) => onIgnoreRobotsChange(event.target.checked)}
+            aria-describedby="web-ignore-robots-helper"
+          />
+          <span>Bỏ qua robots.txt cho các URL tôi chọn</span>
+        </label>
+        <span id="web-ignore-robots-helper" className="dev-field-helper">
+          Chỉ áp dụng cho danh sách URL nhập ở trên (không áp dụng cho nguồn theo dõi). Lớp bảo vệ
+          chống SSRF (chặn địa chỉ nội bộ) vẫn luôn bật.
+        </span>
+      </div>
     </div>
   );
 }

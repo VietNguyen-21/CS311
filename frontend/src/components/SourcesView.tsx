@@ -1,8 +1,9 @@
 import { AlertCircle, Cloud, Loader2, Plus, Trash2, Zap } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import type { BriefResult } from "../api/types.ts";
-import { formatDateTime, sourceOverflowMessage } from "../lib/messages.ts";
+import { getCorpusStats } from "../api/client.ts";
+import type { BriefResult, SourceCoverage } from "../api/types.ts";
+import { formatCount, formatDateTime, sourceOverflowMessage } from "../lib/messages.ts";
 import type { FollowedSource } from "../lib/presets.ts";
 import { MAX_WEB_SOURCES, inferCustomSourceKind } from "../lib/requestBuilder.ts";
 import { validateWebUrl } from "../lib/urls.ts";
@@ -29,6 +30,10 @@ interface SourcesViewProps {
 const PRIVATE_HOST_RE =
   /^(localhost|127\.|10\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?$)/i;
 
+function coverageKey(kind: string, locator: string): string {
+  return `${kind}\n${locator.trim()}`;
+}
+
 export function SourcesView({
   sources,
   latestResult,
@@ -47,6 +52,30 @@ export function SourcesView({
   const [category, setCategory] = useState<FeedCatFilter>("all");
   const [urlInput, setUrlInput] = useState("");
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [coverageBySource, setCoverageBySource] = useState<ReadonlyMap<string, SourceCoverage> | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getCorpusStats(controller.signal)
+      .then((stats) => {
+        if (controller.signal.aborted) return;
+        if (stats?.storage_backend !== "supabase" || !Array.isArray(stats.sources)) {
+          setCoverageBySource(null);
+          return;
+        }
+        const mapped = new Map<string, SourceCoverage>();
+        for (const entry of stats.sources) {
+          mapped.set(coverageKey(entry.kind, entry.locator), entry);
+        }
+        setCoverageBySource(mapped);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setCoverageBySource(null);
+        }
+      });
+    return () => controller.abort();
+  }, []);
 
   const activeCount = sources.filter((s) => s.active).length;
 
@@ -197,60 +226,77 @@ export function SourcesView({
 
       {/* Preset & Custom Sources Grid */}
       <div className="feeds-list" data-testid="sources-grid">
-        {filteredSources.map((source) => (
-          <article
-            key={source.id}
-            className="glass-surface feed-card"
-            data-testid={`source-preset-${source.id}`}
-          >
-            <div className="feed-card-head">
-              <div style={{ minWidth: 0 }}>
-                <h3 className="feed-title">{source.name}</h3>
-                <div className="feed-domain" translate="no">
-                  {source.displayDomain}
+        {filteredSources.map((source) => {
+          const coverage = coverageBySource?.get(coverageKey(source.kind, source.locator)) ?? null;
+          return (
+            <article
+              key={source.id}
+              className="glass-surface feed-card"
+              data-testid={`source-preset-${source.id}`}
+            >
+              <div className="feed-card-head">
+                <div style={{ minWidth: 0 }}>
+                  <h3 className="feed-title">{source.name}</h3>
+                  <div className="feed-domain" translate="no">
+                    {source.displayDomain}
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                  {source.custom && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-ghost"
+                      data-testid={`remove-source-${source.id}`}
+                      aria-label={`Xóa nguồn ${source.name}`}
+                      disabled={syncing || pendingSources?.has(source.id)}
+                      onClick={() => onRemoveCustomSource(source.id)}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    className="switch-btn"
+                    role="switch"
+                    data-testid={`toggle-source-${source.id}`}
+                    aria-checked={source.active}
+                    disabled={syncing || pendingSources?.has(source.id)}
+                    aria-label={`${source.active ? "Tắt" : "Bật"} theo dõi ${source.name}`}
+                    onClick={() => onToggleSource(source.id)}
+                  >
+                    <span className="switch-track" aria-hidden="true" />
+                  </button>
                 </div>
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                {source.custom && (
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-ghost"
-                    data-testid={`remove-source-${source.id}`}
-                    aria-label={`Xóa nguồn ${source.name}`}
-                    disabled={syncing || pendingSources?.has(source.id)}
-                    onClick={() => onRemoveCustomSource(source.id)}
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                  </button>
-                )}
+              <p className="feed-desc">{source.desc}</p>
 
-                <button
-                  type="button"
-                  className="switch-btn"
-                  role="switch"
-                  data-testid={`toggle-source-${source.id}`}
-                  aria-checked={source.active}
-                  disabled={syncing || pendingSources?.has(source.id)}
-                  aria-label={`${source.active ? "Tắt" : "Bật"} theo dõi ${source.name}`}
-                  onClick={() => onToggleSource(source.id)}
-                >
-                  <span className="switch-track" aria-hidden="true" />
-                </button>
+              {coverage && (
+                <div className="source-coverage-row" data-testid={`source-coverage-${source.id}`}>
+                  <span className={`meta-badge ${coverage.live_count > 0 ? "verified" : "ttl"}`}>
+                    {formatCount(coverage.live_count)} bài trong kho
+                  </span>
+                  <span className="feed-domain">
+                    Mới nhất:{" "}
+                    {coverage.latest_published_at
+                      ? formatDateTime(coverage.latest_published_at)
+                      : "Chưa có"}
+                  </span>
+                </div>
+              )}
+
+              <div className="source-tag-group">
+                <span className="meta-badge ttl" translate="no">
+                  kind: {source.kind}
+                </span>
+                <span className="meta-badge ttl">{source.ttlLabel}</span>
+                <span className="meta-badge verified">robots.txt</span>
               </div>
-            </div>
-
-            <p className="feed-desc">{source.desc}</p>
-
-            <div className="source-tag-group">
-              <span className="meta-badge ttl" translate="no">
-                kind: {source.kind}
-              </span>
-              <span className="meta-badge ttl">{source.ttlLabel}</span>
-              <span className="meta-badge verified">robots.txt</span>
-            </div>
-          </article>
-        ))}
+            </article>
+          );
+        })}
       </div>
 
       {/* Real Collected Articles from Latest Run (Zero Fake Data) */}
