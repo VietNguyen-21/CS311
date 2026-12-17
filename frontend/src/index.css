@@ -1836,6 +1836,39 @@ html[data-theme="dark"] .filter-popover {
   flex-shrink: 0;
 }
 
+.notices-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline);
+}
+
+.notice-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--hairline-strong);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  line-height: 1.48;
+}
+
+.notice-code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--hairline-strong);
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
 .status-banner {
   padding: 16px 20px;
   border-radius: var(--radius-lg);

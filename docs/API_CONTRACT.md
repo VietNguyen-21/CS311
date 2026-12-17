@@ -209,6 +209,8 @@ Each frame: `id: <seq>` / `event: <type>` / `data: <json>` / blank line. Every p
 `verifier` round `0` is the first pass, each `editor` pass increments the round (1..`max_rounds`), and the re-check
 `verifier` carries the same round as the preceding `editor`. All other nodes send `round: null`. `node_finished.message`
 equals the `Trace.message` for that node (already secret-free); `duration_ms` equals `Trace.duration_ms`.
+The frontend displays the standing disclaimers `supplementary_translation`, `local_verification`, and
+`translation_requires_byok` as neutral notices rather than yellow warnings without changing the wire contract.
 
 ```text
 event: node_finished

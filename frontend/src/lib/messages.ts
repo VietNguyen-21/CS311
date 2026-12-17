@@ -152,6 +152,19 @@ const WARNING_MESSAGES: Record<string, string> = {
     "Bản dịch tiếng Việt chỉ mang tính bổ trợ và chưa qua bước kiểm chứng song ngữ độc lập.",
 };
 
+/**
+ * Standing operational disclaimers emitted by normal runs rather than errors or
+ * data problems (post-verification Vietnamese translation is supplementary,
+ * local verification checks exact source matches only, and local runs retain
+ * original language). Kept visible for honesty, but shown as neutral notices
+ * ("Lưu ý") instead of yellow warnings.
+ */
+export const NOTICE_CODES: ReadonlySet<string> = new Set([
+  "supplementary_translation",
+  "local_verification",
+  "translation_requires_byok",
+]);
+
 const SERVER_WARNING_TEXT_TO_CODE: Record<string, string> = {
   "Skipped article text shorter than 30 characters.": "content_too_short",
   "Skipped an article dated after the run time.": "future_dated",

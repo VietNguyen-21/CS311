@@ -4,6 +4,7 @@ import {
   Check,
   Circle,
   CircleDot,
+  Info,
   Minus,
   XCircle,
 } from "lucide-react";
@@ -11,6 +12,7 @@ import { useEffect, useState } from "react";
 import { USER_DEFAULT_ENGINE_LABEL } from "../lib/llmProviders.ts";
 import {
   NODE_LABELS,
+  NOTICE_CODES,
   collectDisplayWarnings,
   formatDurationMs,
   formatRoundLabel,
@@ -57,7 +59,9 @@ export function PipelineStepper({
   const totalCount = activeSteps.length || state.steps.length;
   const runningStep = state.steps.find((s) => s.status === "running");
 
-  const warnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
+  const allWarnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
+  const warnings = allWarnings.filter((item) => !NOTICE_CODES.has(item.code));
+  const notices = allWarnings.filter((item) => NOTICE_CODES.has(item.code));
 
   const idle = state.phase === "idle";
   const engineLabel = idle
@@ -191,6 +195,27 @@ export function PipelineStepper({
                   {warning.code}
                 </span>
                 <span className="wrap-anywhere">{warning.message}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {notices.length > 0 && (
+        <div
+          className="notices-list"
+          data-testid="stepper-notices"
+          aria-label="Lưu ý trong quá trình chạy"
+        >
+          <span className="field-label">Lưu ý ({notices.length})</span>
+          <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "6px" }}>
+            {notices.map((notice) => (
+              <li key={notice.key} className="notice-row" role="note">
+                <Info size={15} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+                <span className="notice-code font-mono" translate="no">
+                  {notice.code}
+                </span>
+                <span className="wrap-anywhere">{notice.message}</span>
               </li>
             ))}
           </ul>

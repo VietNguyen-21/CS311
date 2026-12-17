@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { collectDisplayWarnings, formatErrorMessage } from "./messages.ts";
+import { NOTICE_CODES, collectDisplayWarnings, formatErrorMessage } from "./messages.ts";
+
+describe("NOTICE_CODES", () => {
+  it("contains only the three standing disclaimer codes", () => {
+    expect([...NOTICE_CODES].sort()).toEqual([
+      "local_verification",
+      "supplementary_translation",
+      "translation_requires_byok",
+    ]);
+    expect(NOTICE_CODES.has("fetch_failed")).toBe(false);
+    expect(NOTICE_CODES.has("verification_disabled")).toBe(false);
+  });
+});
 
 describe("collectDisplayWarnings", () => {
   it("keeps the original language warning alongside the disabled verification warning", () => {
