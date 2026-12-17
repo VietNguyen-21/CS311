@@ -203,9 +203,10 @@ class Workbench:
         if {"provider", "model"} & supplied and any(name.lower() == "x-llm-api-key" for name in headers):
             raise WorkbenchError("invalid_request", status=400)
         credentials = self.credentials_from_headers(headers)
-        dev_run = request.workspace == "dev" or bool(supplied & DEV_OPTIONS) or credentials.has_llm
-        if not self.dev_mode and dev_run:
+        dev_options = request.workspace == "dev" or bool(supplied & DEV_OPTIONS)
+        if not self.dev_mode and dev_options:
             raise WorkbenchError("option_not_allowed")
+        dev_run = dev_options or credentials.has_llm
         now = self.clock().astimezone(UTC)
         web_inputs = tuple(item for item in request.inputs if isinstance(item, WebInput))
         if not credentials.has_llm and any(item.crawl == "llm" for item in web_inputs):
