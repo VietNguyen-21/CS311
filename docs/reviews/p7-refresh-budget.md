@@ -61,3 +61,19 @@ At `src/veribrief/ingestion/sources.py:303-304` an extracted page can contain a 
 | Evidence | A redirected two-paragraph page retained its original feed URL and exact extracted content through SQLite. All three sentence quotes generated before storage passed `validate_evidence` against the reloaded article. |
 
 `uv run ruff check .` and `git diff --check f16aaa8..80f7788` passed. `uv run pytest -v` passed all 1,000 tests in 56.40 seconds. Timing and HTTP probes were simulated. The SQL replay used local PGlite, without a live Supabase pooler or Vercel deployment.
+
+## Re-review 2
+
+**Approve · High confidence.** Reviewed `1498175..eacba3d`. Both remaining blockers are resolved. The B2 regression still passes. I found no new blocker.
+
+**B1 resolved in `bc0816f`.** At `src/veribrief/storage/postgres.py:190-199,354,366`, the writer reserves up to 750 ms for timeout setup and checks that the installed limit still fits before each command and commit. I repeated the delayed-setup probes with `TimedConnection`.
+
+| Simulated delay | Observed result |
+|---|---|
+| Batch setup takes 2.25 seconds starting at second 40 | The batch never started. With normal latency afterward, both deletes and commit completed at 42.25. With the same delay on every setup, cleanup also stopped before dispatch and refresh returned `partial` at 44.5. |
+| Each purge setup takes 0.75 seconds starting at second 43 | The first delete started at 43.75. The second was withheld at 44.5 and the transaction rolled back. |
+| Commit setup alone takes 0.875 seconds with 2 seconds remaining | Both deletes rolled back before commit. At the 0.75-second boundary, commit proceeded with exactly 1.25 seconds left. |
+
+**B3 resolved in `eacba3d`.** I replayed the two-item feed against the migration's article table in PGlite. The previous extraction behavior reproduced SQLSTATE `22P05`. With `src/veribrief/ingestion/extract.py:219-225`, the malformed page produced one `content_too_short` warning and the healthy summary was the only row sent and stored. NULs in extracted titles, language, plain text and Markdown also triggered the skip. A NUL confined to an ignored script left the valid article's three sentences and paragraph break intact through storage. The SQLite regression confirmed two healthy inserts across two feeds and one purge.
+
+`uv run ruff check .` and `git diff --check 1498175..eacba3d` passed. `uv run pytest -v` passed all 1,006 tests in 54.33 seconds. The timing and HTTP probes used local fakes. Live Supabase and Vercel latency remain unmeasured.
