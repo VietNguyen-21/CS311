@@ -42,6 +42,9 @@ class RequestBudget:
         return min(configured, remaining)
 
     def pause(self, seconds: float) -> None:
+        if seconds == 0:
+            self.timeout(float("inf"))
+            return
         wait = self.timeout(seconds)
         if self.cancel is None:
             time.sleep(wait)

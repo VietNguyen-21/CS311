@@ -94,6 +94,10 @@ class EditOutput(Record):
     summary: str = Field(max_length=6000)
 
 
+class BatchEditOutput(Record):
+    items: dict[str, EditOutput]
+
+
 class BatchDraft(Record):
     article_id: str
     summary: str = Field(min_length=1, max_length=6000)
@@ -105,6 +109,10 @@ class BatchOutput(Record):
 
 class TranslationOutput(Record):
     translation: str
+
+
+class BatchTranslationOutput(Record):
+    items: dict[str, TranslationOutput]
 
 
 class State(TypedDict):
@@ -122,6 +130,9 @@ def resolve_backend(options: RunOptions, credentials: Credentials) -> tuple[str,
     if backend == "jev" and not credentials.has_jev:
         raise ValueError("The Jev decision backend needs a TypeSafe API key")
     verifier = ("llm" if mode == "live" else "local") if backend == "cross_encoder" else backend
+    if mode == "live" and options.backend == "auto" and not options.multi_agent:
+        # Reserve provider calls for writing, source comparison, correction and translation.
+        backend = "local"
     return mode, backend, verifier
 
 
@@ -166,6 +177,7 @@ class Pipeline:
         self.rounds = 0
         self._emitted_warnings: set[str] = set()
         self._error_code: str | None = None
+        self._error_kind: str | None = None
         self.started = time.perf_counter()
         if options.dataset == "demo":
             self.run.warnings.append(
@@ -216,12 +228,12 @@ class Pipeline:
                 redacted = redacted.replace(secret, "[REDACTED]")
         return redacted
 
-    def _safe_error(self, exc: BaseException) -> tuple[str, str]:
+    def _safe_error(self, exc: BaseException) -> tuple[str, str, str | None]:
         if isinstance(exc, (CancelledError, _NodeCancelled)):
-            return "cancelled", "Run cancelled"
+            return "cancelled", "Run cancelled", None
         if isinstance(exc, ProviderError):
-            return "provider_error", self._redact(str(exc))
-        return "pipeline_error", "Unexpected pipeline error; inspect local test diagnostics"
+            return "provider_error", self._redact(str(exc)), exc.kind
+        return "pipeline_error", "Unexpected pipeline error; inspect local test diagnostics", None
 
     def _node(self, name: str, fn):
         def wrapped(state: State):
@@ -251,8 +263,10 @@ class Pipeline:
             except (Exception, CancelledError) as exc:
                 duration_ms = (time.perf_counter() - started) * 1000
                 message = "Stage failed; no verified brief was published"
+                code, _, error_kind = self._safe_error(exc)
+                details = {"code": code, "error_kind": error_kind} if error_kind is not None else {}
                 self.run.trace.append(
-                    Trace(stage=name, status="failed", message=message, duration_ms=duration_ms)
+                    Trace(stage=name, status="failed", message=message, duration_ms=duration_ms, **details)
                 )
                 self._emit_new_warnings(name)
                 self._emit(
@@ -263,6 +277,7 @@ class Pipeline:
                     status="failed",
                     duration_ms=duration_ms,
                     message=message,
+                    **details,
                 )
                 if isinstance(exc, CancelledError):
                     raise _NodeCancelled from exc
@@ -282,12 +297,10 @@ class Pipeline:
         stage = next(
             (trace.stage for trace in reversed(self.run.trace) if trace.status == "failed"), None
         )
-        return {
-            "code": code,
-            "message": message,
-            "stage": stage,
-            "error": {"code": code, "message": message, "stage": stage},
-        }
+        error = {"code": code, "message": message, "stage": stage}
+        if self._error_kind is not None:
+            error["error_kind"] = self._error_kind
+        return {**error, "error": error}
 
     def execute(self, *, include_diagnostics: bool = False) -> DigestRun:
         for _ in self.stream():
@@ -401,7 +414,7 @@ class Pipeline:
         return sum(len(item.contradicted_claims) for item in self.run.items)
 
     def _finish_interrupted(self, exc: BaseException) -> None:
-        self._error_code, self.run.error = self._safe_error(exc)
+        self._error_code, self.run.error, self._error_kind = self._safe_error(exc)
         self.run.status = "cancelled" if self._error_code == "cancelled" else "failed"
         self.run.usage = list(self.session.usage)
         self.run.metrics.update(
@@ -649,7 +662,7 @@ class Pipeline:
             )
             expected = {i.article_ids[0] for i in self.run.items}
             if {i.article_id for i in response.items} != expected or len(response.items) != len(expected):
-                raise ProviderError("Single-agent writer omitted or duplicated stories")
+                raise ProviderError("Single-agent writer omitted or duplicated stories", kind="schema_error")
             mapping = {i.article_id: i.summary for i in response.items}
             for item in self.run.items:
                 item.summary = mapping[item.article_ids[0]]
@@ -706,15 +719,30 @@ class Pipeline:
     def _has_safe_evidence(self, claim: Claim) -> bool:
         return validate_evidence(claim, self.by_id) and not suspicious(claim.text)
 
+    def _passes_verification(self, claim: Claim) -> bool:
+        return claim.verdict == "supported" and validate_evidence(claim, self.by_id)
+
+    def _verify_live_claims(self) -> None:
+        claims = [c for item in self.run.items for c in item.claims]
+        if not claims:
+            return
+        article_ids = dict.fromkeys(aid for item in self.run.items if item.claims for aid in item.article_ids)
+        scope = {c.id: set(item.article_ids) for item in self.run.items for c in item.claims}
+        checked = self.engine.verify(claims, [self.by_id[aid] for aid in article_ids], scope=scope)
+        by_claim_id = {c.id: c for c in checked}
+        for item in self.run.items:
+            item.claims = [by_claim_id[c.id] for c in item.claims]
+
     def verify(self, state):
+        batch = self.run.mode == "live" and self.run.verification_backend == "llm"
+        record_start = len(self.engine.records)
+        if self.options.verify and batch:
+            self._verify_live_claims()
         needs = False
         for item in self.run.items:
             if self.options.verify:
-                item.claims = (
-                    self.engine.verify(item.claims, [self.by_id[a] for a in item.article_ids])
-                    if item.claims
-                    else []
-                )
+                if not batch and item.claims:
+                    item.claims = self.engine.verify(item.claims, [self.by_id[a] for a in item.article_ids])
                 known = {claim.id for claim in item.contradicted_claims}
                 for claim in item.claims:
                     if (
@@ -724,10 +752,15 @@ class Pipeline:
                     ):
                         item.contradicted_claims.append(claim.model_copy(deep=True))
                         known.add(claim.id)
-                if any(c.verdict != "supported" or not validate_evidence(c, self.by_id) for c in item.claims):
+                if any(not self._passes_verification(c) for c in item.claims):
                     needs = True
             if self.rounds == 0:
                 item.initial_claims = [c.model_copy(deep=True) for c in item.claims]
+        warning = "The verifier blocked claims with missing, duplicate or invalid source decisions."
+        if warning not in self.run.warnings and any(
+            record.get("blocked_claim_count") for record in self.engine.records[record_start:]
+        ):
+            self.run.warnings.append(warning)
         return {
             "needs_revision": needs and self.rounds < self.options.max_rounds,
             "message": f"Source comparison pass {self.rounds + 1}; revision required={needs}",
@@ -735,34 +768,66 @@ class Pipeline:
 
     def edit(self, state):
         self.rounds += 1
-        for item in self.run.items:
-            bad = [c for c in item.claims if c.verdict != "supported" or not validate_evidence(c, self.by_id)]
-            if not bad:
-                continue
-            if self.run.mode == "live":
-                response = self.session.structured(
-                    "editor",
-                    "Repair or remove unsupported claims. Use ONLY the supplied "
-                    "current source text. Output short atomic English sentences. If nothing is supportable, "
-                    "use an empty summary. Do not keep facts marked contradicted or not-mentioned.",
-                    {
-                        "claims": [c.model_dump() for c in item.claims],
-                        "source": self.by_id[item.article_ids[0]].content[:16000],
+        items = [
+            item for item in self.run.items if any(not self._passes_verification(c) for c in item.claims)
+        ]
+        edits = {}
+        if self.run.mode == "live" and items:
+            response = self.session.structured(
+                "editor",
+                "Repair or remove unsupported claims for each item. Return results keyed by the supplied "
+                "item IDs. Use ONLY that item's current source text. Output short atomic English sentences. "
+                "If nothing is supportable, use an empty summary. Do not keep facts marked contradicted "
+                "or not-mentioned.",
+                {
+                    "items": {
+                        item.id: {
+                            "claims": [c.model_dump() for c in item.claims],
+                            "source": self.by_id[item.article_ids[0]].content[:16000],
+                        }
+                        for item in items
                     },
-                    EditOutput,
-                )
+                },
+                BatchEditOutput,
+            )
+            edits = response.items
+        for item in items:
+            if item.id in edits:
                 # Every edited sentence is checked again by the verifier node.
                 item.claims = [
                     Claim(id=stable_id(item.id + str(self.rounds) + str(j) + text, "cl_"), text=text)
-                    for j, text in enumerate(sentences(response.summary))
+                    for j, text in enumerate(sentences(edits[item.id].summary))
                 ]
             else:
-                item.claims = [
-                    c for c in item.claims if c.verdict == "supported" and validate_evidence(c, self.by_id)
-                ]
+                item.claims = [c for c in item.claims if self._passes_verification(c)]
         return {
             "message": f"Editorial revision {self.rounds}/{self.options.max_rounds}; changed claims will be rechecked"
         }
+
+    def _translate_published(self) -> None:
+        items = [item for item in self.run.items if item.claims]
+        if not items:
+            return
+        response = self.session.structured(
+            "translation",
+            "Translate the verified English sentences for each item to Vietnamese. "
+            "Return results keyed by the supplied item IDs. Preserve names, numbers and caveats exactly. "
+            "Add no facts.",
+            {"items": {item.id: {"verified_english": item.summary} for item in items}},
+            BatchTranslationOutput,
+        )
+        translated = 0
+        for item in items:
+            if item.id in response.items:
+                item.translation = response.items[item.id].translation
+                translated += 1
+        if translated < len(items):
+            self.run.warnings.append(f"Vietnamese translation omitted {len(items) - translated} stories.")
+        if translated:
+            self.run.warnings.append(
+                "Vietnamese translation is supplementary and has not received an independent "
+                "bilingual verification."
+            )
 
     def finalize(self, state):
         dropped = 0
@@ -777,23 +842,12 @@ class Pipeline:
             # Render only checked atomic claims; writer text cannot sneak unverified content into publication.
             # verify=False (dev only): summary stays empty, claims kept unpublished.
             item.summary = " ".join(c.text for c in item.claims) if self.options.verify else ""
-            if self.options.translate and item.claims:
-                if self.run.mode != "live":
-                    self.run.warnings.append(
-                        "Vietnamese translation requires an LLM API key; English source-checked text retained."
-                    )
-                elif self.options.verify:
-                    response = self.session.structured(
-                        "translation",
-                        "Translate the verified English sentences to Vietnamese. "
-                        "Preserve names, numbers and caveats exactly. Add no new facts.",
-                        {"verified_english": item.summary},
-                        TranslationOutput,
-                    )
-                    item.translation = response.translation
-                    self.run.warnings.append(
-                        "Vietnamese translation is supplementary and has not received an independent bilingual verification."
-                    )
+            if self.options.translate and item.claims and self.run.mode != "live":
+                self.run.warnings.append(
+                    "Vietnamese translation requires an LLM API key; English source-checked text retained."
+                )
+        if self.options.translate and self.run.mode == "live" and self.options.verify:
+            self._translate_published()
         initial = [c for i in self.run.items for c in i.initial_claims]
         final = [c for i in self.run.items for c in i.claims]
         published_count = len(final) if self.options.verify else 0

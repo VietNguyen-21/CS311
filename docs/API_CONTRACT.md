@@ -136,7 +136,7 @@ The browser uses `fetch()` + `ReadableStream` (not `EventSource`, which cannot `
 | `profile` | `ProfileInput` | yes | §5 |
 | `inputs` | `list[BriefInput]` | yes | 1–20, §2 |
 | `workspace` | `"user" \| "dev"` | no | Mặc định là `user`. Chỉ chế độ Dev chấp nhận `dev`. Các lượt dùng BYOK hoặc tùy chỉnh dành cho Dev được lưu với nguồn gốc `dev`. |
-| `options.top_k` | int | no | 1–20, default 10 (`RunOptions.top_k`) |
+| `options.top_k` | int | no | 1–20, default 5 |
 | `options.days` | int | no | 1–90, default 7 (`RunOptions.days`) |
 | `options.language` | `"en" \| "vi"` | no | Output language, default `en`; `vi` → `RunOptions.translate = true` |
 | `options.provider` | `"gemini" \| "groq" \| "openai" \| "local" \| null` | no | Dev mode only. Omit or use `null` to select the server default (§4). |
@@ -162,6 +162,9 @@ Each `web` input supplies exactly one of `urls` or `sources`. With `sources`, in
 
 The server maps brief options to `RunOptions` with defaults `dataset="live"`, `mode="auto"`, and `backend="auto"`.
 It uses `options.language` for `RunOptions.translate` and resolves `options.provider` and `options.model` separately as credentials (§4).
+Brief requests default to `multi_agent=false` and `max_rounds=1`. In live single-agent runs with the automatic
+backend, ranking and deduplication are local. With Vietnamese translation, the default brief uses up to
+five provider calls before retries for writing, verification, optional editing and re-verification, and translation.
 
 ### 3.2 Frames
 
@@ -172,7 +175,7 @@ Each frame: `id: <seq>` / `event: <type>` / `data: <json>` / blank line. Every p
 | :--- | :--- |
 | `run_started` | `{"run_mode": "local"\|"byok", "backend": str, "verification_backend": str, "input_articles": int, "nodes": [str]}` |
 | `node_started` | `{"node": Node, "round": int\|null}` |
-| `node_finished` | `{"node": Node, "round": int\|null, "status": "ok"\|"failed", "duration_ms": float, "message": str}` |
+| `node_finished` | `{"node": Node, "round": int\|null, "status": "ok"\|"failed", "duration_ms": float, "message": str}`, with `code` and `error_kind` on provider failures |
 | `warning` | `{"code": str, "message": str, "stage": str\|null}` |
 | `result` | `BriefResult` (§3.3) — sent at most once, only when `status == "completed"` |
 | `error` | error envelope `{"error": {...}}` |
@@ -241,7 +244,11 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
 - Sync bridge: `Pipeline`, `ProviderSession` and `Repository` stay synchronous. `services.Workbench` runs the pipeline
   in a worker thread that pushes node events into a queue; the FastAPI SSE generator drains the queue (e.g.
   `anyio.to_thread`) and interleaves `: ping` keepalives.
-- `ProviderError` → `error` `provider_error` (`stage` = failing node), message already redacted by `providers.py`.
+- Provider failures use `error.code = "provider_error"` and `error.stage` identifies the failing stage.
+  The error envelope, failed pipeline node event, and stored node trace include `error_kind`. Possible values
+  are `rate_limit` (HTTP 429), `timeout` (provider request timeout or exhausted request deadline),
+  `schema_error` (invalid provider JSON or structured output), `http_error` (other HTTP or connection failure),
+  `budget` (call limit), and `provider_error` (other provider failure). Error messages are safe to display.
 
 ## 4. Server AI, Local Mode, and BYOK
 

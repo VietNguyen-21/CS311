@@ -178,8 +178,8 @@ def llm_success_handler(seen):
                 for c in data["claims"]]}
         elif schema == "BatchOutput":
             out = {"items": [{"article_id": data["articles"][0]["article_id"], "summary": LEAD}]}
-        elif schema == "TranslationOutput":
-            out = {"translation": LEAD}
+        elif schema == "BatchTranslationOutput":
+            out = {"items": {item_id: {"translation": LEAD} for item_id in data["items"]}}
         else:
             out = {"summary": LEAD}
         return httpx.Response(200, json={
@@ -730,12 +730,18 @@ def _saved_run_json(run_id):
     return run.model_dump_json()
 
 
-def test_byok_provider_failure_redacts_secrets(client, monkeypatch, caplog, tmp_path):
+@pytest.mark.parametrize(("status", "error_kind"), [(400, "http_error"), (429, "rate_limit")])
+def test_byok_provider_failure_redacts_secrets(client, monkeypatch, caplog, tmp_path, status, error_kind):
     monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
     patch_public_dns(monkeypatch)
+    retry_after = "Wed, 21 Oct 2099 07:28:00 GMT"
 
     def handler(request):
-        return httpx.Response(400, json={"error": f"{FAKE_KEY} {BASE_WITH_TOKEN} upstream-secret-body"})
+        return httpx.Response(
+            status,
+            json={"error": f"{FAKE_KEY} {BASE_WITH_TOKEN} upstream-secret-body"},
+            headers={"Retry-After": retry_after, "X-Echo": FAKE_KEY},
+        )
 
     install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
     headers = {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": BASE_WITH_TOKEN, "X-LLM-Model": "test-model"}
@@ -744,15 +750,22 @@ def test_byok_provider_failure_redacts_secrets(client, monkeypatch, caplog, tmp_
     assert response.status_code == 200
     events = parse_sse(response.text)
     started = next(p for e, p in events if e == "run_started")
-    assert started["run_mode"] == "byok" and started["backend"] == "llm"
+    assert started["run_mode"] == "byok" and started["verification_backend"] == "llm"
     assert [e for e, _ in events].count("result") == 0
     error = next(p["error"] for e, p in events if e == "error")
-    assert set(error) == {"code", "message", "stage"} and error["code"] == "provider_error"
+    assert set(error) == {"code", "message", "stage", "error_kind"}
+    assert error["code"] == "provider_error" and error["error_kind"] == error_kind
+    failed = next(p for e, p in events if e == "node_finished" and p["status"] == "failed")
+    assert failed["node"] == error["stage"] == "writer"
+    assert failed["code"] == error["code"] and failed["error_kind"] == error_kind
     assert events[-1][0] == "done" and events[-1][1]["status"] == "failed"
     assert_no_secrets(response.text)
-    assert_no_secrets(response.text, ("upstream-secret-body",))
+    assert_no_secrets(response.text, ("upstream-secret-body", retry_after))
     assert_no_secrets(caplog.text)
-    assert_no_secrets(_saved_run_json(started["run_id"]))
+    saved = _saved_run_json(started["run_id"])
+    assert_no_secrets(saved)
+    trace = json.loads(saved)["trace"][-1]
+    assert trace["stage"] == "writer" and trace["error_kind"] == error_kind
     db_bytes = (tmp_path / "veribrief.sqlite").read_bytes()
     for secret in (FAKE_KEY, "tok_SECRET"):
         assert secret.encode() not in db_bytes
@@ -775,7 +788,7 @@ def test_byok_success_redacts_secrets(client, monkeypatch, caplog, tmp_path):
     db_bytes = (tmp_path / "veribrief.sqlite").read_bytes()
     for secret in (FAKE_KEY, "tok_SECRET"):
         assert secret.encode() not in db_bytes
-    assert started["backend"] == "llm"
+    assert started["backend"] == "local" and started["verification_backend"] == "llm"
 
 
 def test_explicit_local_default_ignores_server_env_key(client, monkeypatch):

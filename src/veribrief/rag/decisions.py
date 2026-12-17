@@ -6,7 +6,7 @@ import math
 import re
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, SkipValidation, ValidationError
 
 from veribrief.core.config import Credentials
 from veribrief.core.models import Article, Claim, Evidence, Profile, Record, Verdict
@@ -31,7 +31,7 @@ class PairOutput(Record):
 
 class EvidencePointer(Record):
     article_id: str
-    sentence_id: int = Field(ge=0)
+    sentence_id: int = Field(ge=0, strict=True)
 
 
 class ClaimDecision(Record):
@@ -43,7 +43,8 @@ class ClaimDecision(Record):
 
 
 class VerificationOutput(Record):
-    decisions: list[ClaimDecision]
+    # Keep the prompt schema precise and validate decisions individually after grouping by claim.
+    decisions: list[SkipValidation[ClaimDecision]]
 
 
 @lru_cache(maxsize=2)
@@ -194,7 +195,7 @@ class DecisionEngine:
             if {s.article_id for s in response.scores} != {a.id for a in articles} or len(
                 response.scores
             ) != len(articles):
-                raise ProviderError("Ranking output omitted or duplicated article IDs")
+                raise ProviderError("Ranking output omitted or duplicated article IDs", kind="schema_error")
             out = [s.model_dump() for s in response.scores]
         elif self.backend == "jev":
             out = []
@@ -218,7 +219,9 @@ class DecisionEngine:
                     if not 0 <= score <= 1:
                         raise ValueError
                 except (KeyError, ValueError, TypeError):
-                    raise ProviderError("Jev relevance score is outside its declared rubric") from None
+                    raise ProviderError(
+                        "Jev relevance score is outside its declared rubric", kind="schema_error",
+                    ) from None
                 out.append(
                     {"article_id": a.id, "score": score, "reason": "Jev ordered relevance rubric (0–3)"}
                 )
@@ -276,7 +279,7 @@ class DecisionEngine:
                 if not 0 <= probability <= 1:
                     raise ValueError
             except (KeyError, ValueError, TypeError):
-                raise ProviderError("Jev returned invalid Noul probability") from None
+                raise ProviderError("Jev returned invalid Noul probability", kind="schema_error") from None
             same = probability >= 0.8
             reason = f"Jev Noul probability {probability:.4f}; threshold 0.8 requires validation"
         else:
@@ -293,63 +296,93 @@ class DecisionEngine:
         )
         return bool(same)
 
-    def verify(self, claims: list[Claim], articles: list[Article]) -> list[Claim]:
+    def _verify_llm(
+        self, claims: list[Claim], articles: list[Article], scope: dict[str, set[str]] | None,
+    ) -> tuple[list[Claim], int]:
+        source_sentences = {a.id: sentences(a.content)[:100] for a in articles}
+        scope_instructions = (
+            " Use 0-based sentence IDs and cite only the article IDs listed for each claim."
+            if scope is not None else ""
+        )
+        response = self.session.structured(
+            "verify",
+            "Classify every claim using ONLY the supplied source sentences: "
+            "supported, contradicted, not_mentioned or unclear. "
+            "Supported and contradicted require source pointers. "
+            "Confidence is an uncalibrated model assessment. Return every claim ID exactly once. "
+            "If no source explicitly supports the entire claim, do not label supported." + scope_instructions,
+            {
+                "claims": [
+                    {"id": c.id, "text": c.text}
+                    | ({"article_ids": sorted(scope.get(c.id, ()))} if scope is not None else {})
+                    for c in claims
+                ],
+                "sources": [
+                    {
+                        "article_id": aid,
+                        "sentences": [{"id": i, "text": s} for i, s in enumerate(parts)],
+                    }
+                    for aid, parts in source_sentences.items()
+                ],
+            },
+            VerificationOutput,
+        )
+        decisions: dict[str, list] = {c.id: [] for c in claims}
+        for row in response.decisions:
+            claim_id = row.get("claim_id") if isinstance(row, dict) else getattr(row, "claim_id", None)
+            if isinstance(claim_id, str) and claim_id in decisions:
+                decisions[claim_id].append(row)
+        amap = {a.id: a for a in articles}
+        result = []
+        blocked = 0
+        for claim in claims:
+            matches = decisions[claim.id]
+            allowed = amap if scope is None else scope.get(claim.id, ())
+            try:
+                decision = ClaimDecision.model_validate(matches[0]) if len(matches) == 1 else None
+            except ValidationError:
+                decision = None
+            if decision is None or any(
+                ptr.article_id not in allowed
+                or ptr.sentence_id >= len(source_sentences.get(ptr.article_id, ()))
+                for ptr in decision.evidence
+            ):
+                blocked += 1
+                result.append(claim.model_copy(update={
+                    "verdict": "unclear",
+                    "confidence": 0.0,
+                    "reason": "Invalid or omitted verifier pointer; blocked",
+                    "evidence": [],
+                    "verifier": "llm",
+                }))
+                continue
+            new = claim.model_copy(update={
+                "verdict": decision.verdict,
+                "confidence": decision.confidence,
+                "reason": decision.reason,
+                "evidence": [
+                    source_evidence(amap[ptr.article_id], ptr.sentence_id) for ptr in decision.evidence
+                ],
+                "verifier": "llm",
+            })
+            if new.verdict in {"supported", "contradicted"} and not validate_evidence(new, amap):
+                new = new.model_copy(update={
+                    "verdict": "unclear",
+                    "reason": "Invalid or suspicious evidence; publication blocked",
+                })
+            result.append(new)
+        return result, blocked
+
+    def verify(
+        self, claims: list[Claim], articles: list[Article], *, scope: dict[str, set[str]] | None = None,
+    ) -> list[Claim]:
         backend = self.verification_backend
+        diagnostics = {}
         if backend == "local":
             result = [local_verify(c, articles) for c in claims]
         elif backend == "llm":
-            response = self.session.structured(
-                "verify",
-                "Classify every claim using ONLY the supplied source sentences: "
-                "supported, contradicted, not_mentioned or unclear. Supported and contradicted require source pointers. "
-                "Confidence is an uncalibrated model assessment. Return every claim ID exactly once. "
-                "If no source explicitly supports the entire claim, do not label supported.",
-                {
-                    "claims": [{"id": c.id, "text": c.text} for c in claims],
-                    "sources": [
-                        {
-                            "article_id": a.id,
-                            "sentences": [{"id": i, "text": s} for i, s in enumerate(sentences(a.content))][
-                                :100
-                            ],
-                        }
-                        for a in articles
-                    ],
-                },
-                VerificationOutput,
-            )
-            if {r.claim_id for r in response.decisions} != {c.id for c in claims} or len(
-                response.decisions
-            ) != len(claims):
-                raise ProviderError("Verifier output omitted or duplicated claim IDs")
-            lookup = {r.claim_id: r for r in response.decisions}
-            amap = {a.id: a for a in articles}
-            result = []
-            for claim in claims:
-                r = lookup[claim.id]
-                evidence = []
-                for ptr in r.evidence:
-                    a = amap.get(ptr.article_id)
-                    if a is None or ptr.sentence_id >= min(100, len(sentences(a.content))):
-                        raise ProviderError("Verifier returned an invalid source pointer")
-                    evidence.append(source_evidence(a, ptr.sentence_id))
-                new = claim.model_copy(
-                    update={
-                        "verdict": r.verdict,
-                        "confidence": r.confidence,
-                        "reason": r.reason,
-                        "evidence": evidence,
-                        "verifier": "llm",
-                    }
-                )
-                if r.verdict in {"supported", "contradicted"} and not validate_evidence(new, amap):
-                    new = new.model_copy(
-                        update={
-                            "verdict": "unclear",
-                            "reason": "Invalid or suspicious evidence; publication blocked",
-                        }
-                    )
-                result.append(new)
+            result, blocked = self._verify_llm(claims, articles, scope)
+            diagnostics["blocked_claim_count"] = blocked
         elif backend == "jev":
             result = []
             for claim in claims:
@@ -376,7 +409,7 @@ class DecisionEngine:
                     ):
                         raise ValueError
                 except (KeyError, ValueError, TypeError):
-                    raise ProviderError("Jev returned invalid claim verdict") from None
+                    raise ProviderError("Jev returned invalid claim verdict", kind="schema_error") from None
                 # Jev chooses a relation, not evidence pointers. Retrieve a candidate quote separately.
                 pool = [
                     (overlap(claim.text, s), a, i)
@@ -406,6 +439,7 @@ class DecisionEngine:
                 "stage": "verification",
                 "backend": backend,
                 "decisions": [c.model_dump(mode="json") for c in result],
+                **diagnostics,
             }
         )
         return result

@@ -214,14 +214,20 @@ def test_live_pipeline_guardrail_and_translation(corpus, profile):
 
     def handler(request):
         payload = json.loads(request.content)
-        schema = json.loads(payload["messages"][1]["content"])["output_schema"]["title"]
+        inner = json.loads(payload["messages"][1]["content"])
+        schema = inner["output_schema"]["title"]
         calls.append(schema)
-        if schema in {"DraftOutput", "EditOutput"}:
+        if schema == "DraftOutput":
             result = {"summary": LEAD}
+        elif schema == "BatchEditOutput":
+            result = {"items": {item_id: {"summary": LEAD} for item_id in inner["data"]["items"]}}
         elif schema == "ClaimOutput":
             result = {"claims": [LEAD, WRONG_NUMBER]}
-        elif schema == "TranslationOutput":
-            result = {"translation": "Nhóm Orion đã triển khai 120 tấm pin mặt trời tại lưới điện siêu nhỏ mới."}
+        elif schema == "BatchTranslationOutput":
+            result = {"items": {
+                item_id: {"translation": "Nhóm Orion đã triển khai 120 tấm pin mặt trời tại lưới điện siêu nhỏ mới."}
+                for item_id in inner["data"]["items"]
+            }}
         else:
             pytest.fail(schema)
         return httpx.Response(
@@ -259,7 +265,7 @@ def test_live_pipeline_guardrail_and_translation(corpus, profile):
     assert item.status == "source_checked"
     assert item.summary == LEAD
     assert "120 tấm pin mặt trời" in item.translation
-    assert "EditOutput" in calls and "TranslationOutput" in calls
+    assert "BatchEditOutput" in calls and "BatchTranslationOutput" in calls
 
 
 def test_history_future_exclusions_and_no_verify_ablation(corpus, profile):

@@ -325,8 +325,8 @@ class Workbench:
             bridge.cancel()
         except WorkbenchError as error:
             terminal = error_events(error, started, stage)
-        except ProviderError:
-            terminal = error_events(WorkbenchError("provider_error"), started, stage)
+        except ProviderError as error:
+            terminal = error_events(WorkbenchError("provider_error", error_kind=error.kind), started, stage)
         except Exception:
             terminal = error_events(WorkbenchError("internal_error"), started, stage)
         finally:
@@ -495,7 +495,7 @@ class Workbench:
             pipeline.run = snapshot
             return ("result", result.model_dump(mode="json")), done
         error = error or WorkbenchError("internal_error").envelope()["error"]
-        error = {"code": error["code"], "message": redact(error["message"]), "stage": error.get("stage")}
+        error = {**error, "message": redact(error["message"]), "stage": error.get("stage")}
         return ("error", {"error": error}), done
 
     @staticmethod
@@ -510,6 +510,8 @@ class Workbench:
                 fields.update(
                     status=event["status"], duration_ms=event["duration_ms"], message=redact(event["message"])
                 )
+                if "error_kind" in event:
+                    fields.update(code=event["code"], error_kind=event["error_kind"])
             bridge.emit(kind, **fields)
 
     @staticmethod
