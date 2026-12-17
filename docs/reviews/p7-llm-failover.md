@@ -59,3 +59,28 @@ The pipeline copies the active provider into the run only as the graph exits. If
 `uv run ruff check .`, `uv run pytest -v` (1,044 passed in 66.38 s) and `git diff --check dev...HEAD` passed. The additional probes used synthetic credentials, HTTPX MockTransport and simulated DNS. Live provider behavior was outside this review.
 
 **Verdict · Fix 1 and 2 before merging.**
+
+## Re-review
+
+**Approve · High confidence.** I reviewed `3f167e3` and `1ac7427` against `6479bcb` and rechecked the full branch against P7-15. All four findings are resolved. I found no remaining blocker.
+
+**1. Cookie isolation.** `ProviderSession.structured` clears the cookie jar before each switch. I repeated the deployed shared-IP probe with a Gemini 401 that set a secure cookie containing its synthetic key. Neither Groq request carried a cookie. With a second such 401 from Groq, both OpenAI requests also arrived without cookies. Each request used its own authorization, Host and TLS hostname, with a fresh DNS check.
+
+**2. Editor budget.** The session now calculates the ceiling from the same limits used by the retry loop. Each remaining fallback adds two attempts to the final provider's three. The live pipeline reserves that ceiling plus one verification request. I reran the original three-story replay with one fallback. Every run completed with five supported claims, exact source quotes and one blocked-claim warning.
+
+| Call limit | Editor requests | Total requests | Outcome |
+| --- | --- | --- | --- |
+| 6 | 0 | 3 | Finalized the checked subset |
+| 7 | 0 | 3 | Finalized the checked subset |
+| 8 | 0 | 3 | Finalized the checked subset |
+| 9 | 5 | 9 | Reverified on the fallback after four editor 503s and a successful edit |
+
+With zero and two fallbacks, the same replay first admitted editing at limits seven and eleven respectively. Each used the last call for verification. Vietnamese runs also retained the five checked claims after a single targeted 429, a two-call budget that prevented the targeted request, and a nine-call run that exhausted its budget on rechecking. All three skipped translation.
+
+**3. Timeout persistence.** The switch callback publishes a redacted copy of the initial run with the active provider and count. I replayed the 0.35 s deadline with a 1.6 s Groq request, then held an OpenAI verification request past cleanup after a successful draft and two switches. Both streams ended in `timeout` without a result. The cancelled records kept the correct host, model and switch counts of one and two respectively, with empty items, trace, usage and decisions. Neither record changed when the worker exited.
+
+**4. Provider order.** The workbench iterates the mapping from `server_llm_providers()` and excludes the primary. Reversing the mapping with Groq as default yielded Groq → OpenAI → Gemini. Normal configuration retained Gemini → Groq → OpenAI. Credential parsing and HTTP retry logic remain shared. No dependency changed.
+
+**Regression checks.** BYOK, forced options, local mode, schema errors, secret echoes, cancellation and spent budgets stayed outside failover. HTTP 429, 401, 403 and 404 switched immediately. HTTP 503 and transport timeouts retried once after 0.3 s before switching. Persistent 503s produced two, two and three attempts across the chain and honored the last provider's `Retry-After`. The simulated 55 s deadline stopped further calls. Successful switches added no warning. Exhaustion kept the final `provider_error` classification with no demo result. Synthetic keys, base URLs and private paths stayed out of captured logs, SSE, errors and saved runs. The Evidence Gate is unchanged.
+
+**Local verification.** `uv run ruff check .`, `uv run pytest -v` (1,051 passed in 58.03 s) and `git diff --check dev...HEAD` passed. The independent replays used HTTPX MockTransport, simulated DNS and synthetic credentials. No live provider was contacted.
