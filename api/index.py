@@ -5,10 +5,11 @@ import re
 from collections.abc import AsyncGenerator
 from contextlib import closing, contextmanager
 from email.message import Message
+from typing import Annotated
 
 from anyio import CancelScope, create_task_group, to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
@@ -281,3 +282,14 @@ async def post_annotation(request: Request) -> dict[str, str]:
             return services.add_annotation(repository, entry.run_id, entry.claim_id, entry.label, entry.note)
 
     return {"id": await to_thread.run_sync(save)}
+
+
+@app.get("/api/dev/metrics/adlc")
+def get_adlc_metrics(
+    group_by: str = "prompt_version",
+    from_time: Annotated[str | None, Query(alias="from")] = None,
+    to_time: Annotated[str | None, Query(alias="to")] = None,
+) -> services.AdlcMetrics:
+    if not services.dev_mode():
+        raise WorkbenchError("not_found", message="Không tìm thấy tài nguyên được yêu cầu.")
+    return services.adlc_metrics(group_by, from_time, to_time)

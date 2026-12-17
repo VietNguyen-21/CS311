@@ -1,6 +1,7 @@
 """Persistence rules shared by the repository adapters."""
 
 import re
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
@@ -64,6 +65,33 @@ def _run_metrics(run: DigestRun) -> tuple[int, int, float | None]:
         run.metrics.get("contradicted_claims", 0),
         run.metrics.get("duration_ms"),
     )
+
+
+def _adlc_summary(
+    version: str,
+    runs: int,
+    supported: int,
+    contradicted: int,
+    avg_latency_ms: float | None,
+    p95_latency_ms: float | None,
+    feedback: Mapping[str, int],
+) -> dict:
+    claims = supported + contradicted
+    annotations = sum(feedback.values())
+    return {
+        "version": version,
+        "runs": runs,
+        "supported": supported,
+        "contradicted": contradicted,
+        "supported_ratio": supported / claims if claims else 0.0,
+        "contradicted_ratio": contradicted / claims if claims else 0.0,
+        "avg_latency_ms": avg_latency_ms,
+        "p95_latency_ms": p95_latency_ms,
+        "feedback_ratios": {
+            label: feedback.get(label, 0) / annotations if annotations else 0.0
+            for label in ("correct", "incorrect", "unsure")
+        },
+    }
 
 
 def _new_feedback(run_id: str, claim_id: str, label: str, note: str | None, now: datetime) -> Feedback:

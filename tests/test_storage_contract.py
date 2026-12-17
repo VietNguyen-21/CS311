@@ -550,6 +550,10 @@ def test_adlc_groups_by_requested_version_and_half_open_window(repo_factory):
         digest("new", status="completed", pipeline_version="0.2.0", metrics={"duration_ms": 24}, items=[item])
     )
     repo.save_run(digest("end", created_at=NOW + HOUR, prompt_version="outside"))
+    repo.add_feedback("old", "yes", "correct")
+    repo.add_feedback("old", "no", "correct")
+    repo.add_feedback("new", "yes", "unsure")
+    repo.add_feedback("end", "yes", "incorrect")
     assert repo.adlc_metrics("prompt_version", NOW - HOUR, NOW + HOUR) == [
         {
             "version": "p1",
@@ -557,7 +561,10 @@ def test_adlc_groups_by_requested_version_and_half_open_window(repo_factory):
             "supported": 1,
             "contradicted": 1,
             "supported_ratio": 0.5,
+            "contradicted_ratio": 0.5,
             "avg_latency_ms": 18,
+            "p95_latency_ms": 24,
+            "feedback_ratios": {"correct": 2 / 3, "incorrect": 0.0, "unsure": 1 / 3},
         },
     ]
     assert repo.adlc_metrics("pipeline_version", NOW, NOW + HOUR) == [
@@ -567,9 +574,27 @@ def test_adlc_groups_by_requested_version_and_half_open_window(repo_factory):
             "supported": 0,
             "contradicted": 0,
             "supported_ratio": 0,
+            "contradicted_ratio": 0,
             "avg_latency_ms": 24,
+            "p95_latency_ms": 24,
+            "feedback_ratios": {"correct": 0.0, "incorrect": 0.0, "unsure": 1.0},
         },
     ]
+
+
+def test_adlc_p95_uses_nearest_rank_and_skips_missing_durations(repo_factory):
+    repo = repo_factory()
+    for duration in range(1, 21):
+        repo.save_run(digest(f"run-{duration}", metrics={"duration_ms": duration}))
+    repo.save_run(digest("untimed", created_at=NOW.replace(tzinfo=None)))
+    repo.save_run(digest("untimed-group", prompt_version="p2"))
+
+    timed, untimed = repo.adlc_metrics("prompt_version", NOW, NOW + HOUR)
+    assert timed["runs"] == 21
+    assert timed["avg_latency_ms"] == 10.5
+    assert timed["p95_latency_ms"] == 19
+    assert untimed["avg_latency_ms"] is untimed["p95_latency_ms"] is None
+    assert untimed["feedback_ratios"] == {"correct": 0.0, "incorrect": 0.0, "unsure": 0.0}
 
 
 def test_pipeline_counts_only_valid_safe_verifier_contradictions(monkeypatch):

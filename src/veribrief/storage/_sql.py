@@ -13,6 +13,7 @@ from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Prof
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
     _SOURCE_ID_CONFLICT,
+    _adlc_summary,
     _article_key,
     _article_metadata,
     _content_hash,
@@ -429,22 +430,42 @@ class _SQLRepository(ABC):
             if group_by not in ("prompt_version", "pipeline_version"):
                 raise ValueError("Group by prompt_version or pipeline_version")
             rows = execute(
-                f"""select case when ? then prompt_version else pipeline_version end as version,
-                           count(*), sum(supported_count), sum(contradicted_count),
-                           coalesce(1.0 * sum(supported_count) / nullif(sum(supported_count + contradicted_count), 0), 0),
-                           avg(duration_ms)
-                    from main.runs where {_OWNED} and created_at >= ? and created_at < ?
-                    group by 1 order by 1""",
+                f"""with window_runs as (
+                        select case when ? then prompt_version else pipeline_version end as version,
+                               run_id, owner_id, supported_count, contradicted_count, duration_ms
+                        from main.runs where {_OWNED} and created_at >= ? and created_at < ?
+                    ), run_metrics as (
+                        select version, count(*) as runs, sum(supported_count) as supported,
+                               sum(contradicted_count) as contradicted, avg(duration_ms) as mean_latency
+                        from window_runs group by version
+                    ), ranked_durations as (
+                        select version, duration_ms,
+                               cume_dist() over (partition by version order by duration_ms) as cumulative_share
+                        from window_runs where duration_ms is not null
+                    ), percentiles as (
+                        select version, min(duration_ms) as p95_latency
+                        from ranked_durations where cumulative_share >= 0.95 group by version
+                    ), feedback_metrics as (
+                        select r.version,
+                               count(case when f.label = 'correct' then 1 end) as correct,
+                               count(case when f.label = 'incorrect' then 1 end) as incorrect,
+                               count(case when f.label = 'unsure' then 1 end) as unsure
+                        from window_runs r join main.feedback f on f.run_id = r.run_id
+                            and (f.owner_id = r.owner_id or (f.owner_id is null and r.owner_id is null))
+                        group by r.version
+                    )
+                    select version, runs, supported, contradicted, mean_latency, p95_latency,
+                           coalesce(correct, 0), coalesce(incorrect, 0), coalesce(unsure, 0)
+                    from run_metrics
+                    left join percentiles using (version)
+                    left join feedback_metrics using (version)
+                    order by version""",
                 (group_by == "prompt_version", *self._owner_params, self._time(start), self._time(end)),
             ).fetchall()
             return [
-                dict(
-                    version=version,
-                    runs=runs,
-                    supported=supported,
-                    contradicted=contradicted,
-                    supported_ratio=float(ratio),
-                    avg_latency_ms=latency,
+                _adlc_summary(
+                    version, runs, supported, contradicted, average, p95,
+                    {"correct": correct, "incorrect": incorrect, "unsure": unsure},
                 )
-                for version, runs, supported, contradicted, ratio, latency in rows
+                for version, runs, supported, contradicted, average, p95, correct, incorrect, unsure in rows
             ]

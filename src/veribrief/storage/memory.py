@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from math import ceil
 from statistics import mean
 from threading import Lock
 from typing import Literal
@@ -17,6 +18,7 @@ from veribrief.storage._common import (
     _SOURCE_ID_CONFLICT,
     OriginKey,
     Owner,
+    _adlc_summary,
     _article_key,
     _article_metadata,
     _expired,
@@ -223,27 +225,29 @@ class MemoryRepository:
     def adlc_metrics(
         self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
     ) -> list[dict]:
+        if group_by not in ("prompt_version", "pipeline_version"):
+            raise ValueError("Group by prompt_version or pipeline_version")
+        start = start.replace(tzinfo=start.tzinfo or UTC)
+        end = end.replace(tzinfo=end.tzinfo or UTC)
         groups: dict[str, list[_RunRow]] = defaultdict(list)
+        feedback: dict[str, Counter[str]] = defaultdict(Counter)
         with self._lock:
             for row in self._runs.values():
-                if start <= row.run.created_at < end:
-                    groups[getattr(row.run, group_by)].append(row)
+                created_at = row.run.created_at
+                if start <= created_at.replace(tzinfo=created_at.tzinfo or UTC) < end:
+                    version = getattr(row.run, group_by)
+                    groups[version].append(row)
+                    feedback[version].update(entry.label for entry in self._feedback.get(row.run.run_id, ()))
 
         results = []
         for version, rows in sorted(groups.items()):
-            supported = sum(row.supported for row in rows)
-            contradicted = sum(row.contradicted for row in rows)
-            durations = [row.duration_ms for row in rows if row.duration_ms is not None]
+            durations = sorted(row.duration_ms for row in rows if row.duration_ms is not None)
             results.append(
-                {
-                    "version": version,
-                    "runs": len(rows),
-                    "supported": supported,
-                    "contradicted": contradicted,
-                    "supported_ratio": supported / (supported + contradicted)
-                    if supported + contradicted
-                    else 0.0,
-                    "avg_latency_ms": mean(durations) if durations else None,
-                }
+                _adlc_summary(
+                    version, len(rows), sum(row.supported for row in rows), sum(row.contradicted for row in rows),
+                    mean(durations) if durations else None,
+                    durations[ceil(0.95 * len(durations)) - 1] if durations else None,
+                    feedback[version],
+                )
             )
         return results

@@ -408,7 +408,28 @@ a user never gets a different pipeline than they asked for); `/api/dev/*` return
 (dev only): `summary = ""`, claims are emitted with `published: false`, items have `status: "unverified"`,
 `export_markdown` is empty and export returns `409 export_unverified`.
 
-CLI (all via `services.Workbench`; names are contract-level):
+### 8.1 Chỉ số ADLC
+
+`GET /api/dev/metrics/adlc?group_by=prompt_version|pipeline_version&from=&to=` trả về `200` với đối tượng
+`{"series": [...]}`, sắp xếp theo `version`. `group_by` mặc định là `prompt_version`. `from` và `to` nhận ngày
+hoặc thời điểm ISO 8601. Thời điểm thiếu múi giờ được hiểu theo UTC. `to` mặc định là thời điểm hiện tại,
+`from` mặc định là 30 ngày trước `to`. Tính các phiên có `from <= created_at < to`. Yêu cầu `from < to` và
+khoảng thời gian tối đa 90 ngày. Tham số không hợp lệ trả về `422 invalid_request`. Khi tắt dev mode, route luôn
+trả về `404 not_found`.
+
+- Mỗi phần tử có `version`, `runs`, `supported`, `contradicted`, `supported_ratio`, `contradicted_ratio`,
+  `avg_latency_ms`, `p95_latency_ms` và `feedback_ratios: {correct, incorrect, unsure}`.
+- Hai tỉ lệ kiểm chứng dùng tổng `supported + contradicted` làm mẫu số. Tỉ lệ phản hồi dùng tổng số phản hồi
+  của các phiên trong nhóm, kể cả phản hồi được ghi sau khoảng thời gian đã chọn. Mỗi phản hồi được tính một
+  lần. Tỉ lệ bằng `0` khi mẫu số bằng `0`.
+- Độ trễ trung bình và p95 chỉ tính các phiên có giá trị độ trễ. P95 lấy giá trị tại hạng `ceil(0.95 * n)`
+  trong dãy độ trễ tăng dần. Cả hai là `null` nếu nhóm không có độ trễ.
+- Route dùng cùng kho SQLite dành cho dev mode như phần chú thích và chỉ trả dữ liệu tổng hợp của kho này.
+  Khi không có phiên phù hợp, kết quả là `{"series": []}`.
+
+### 8.2 CLI
+
+Các lệnh gọi qua `services.Workbench`. Tên lệnh là một phần của hợp đồng.
 
 | Command | Purpose |
 | :--- | :--- |
@@ -454,11 +475,10 @@ Trên Supabase, migration cho phép `veribrief_reader` đọc các nguồn dùng
 | `GET /api/briefs?limit=&cursor=` | — | `{items: [{run_id, created_at, status, supported_count, contradicted_count}], next_cursor}` (keyset on `created_at desc, run_id desc`) |
 | `GET /api/briefs/{run_id}` | — | `BriefResult`; purged articles → `SourceView.source_expired: true`, `source_sentences: []`, metadata fields nullable (§3.3) |
 | `GET /api/briefs/{run_id}/export?format=md\|json` | — | `text/markdown` or `application/json`, same rules as §6 |
-| `GET /api/metrics/adlc?group_by=prompt_version\|pipeline_version&from=&to=` | — | `{series: [{version, runs, supported, contradicted, supported_ratio, avg_latency_ms}]}` |
 
 `Source` = `{id, kind, locator, retention_hours, name, enabled, shared}`; `locator` is an https URL (`rss`/`web`),
 `owner/repo` (`github`) or a category such as `cs.CL` (`arxiv`); `retention_hours > 0`, omitted = system default.
-Field → column → method mapping: `docs/STORAGE_DESIGN.md` §4. Metrics aggregate only the caller's runs (RLS).
+Field → column → method mapping: `docs/STORAGE_DESIGN.md` §4.
 
 ## 10. Sequence Diagram — SSE Brief Flow
 

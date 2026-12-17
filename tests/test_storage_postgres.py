@@ -310,6 +310,22 @@ def test_history_keyset_and_metrics_are_in_sql(connection):
     assert NOW in params and NOW + HOUR in params
 
 
+def test_adlc_query_preserves_user_scope_and_decodes_aggregates(connection, monkeypatch):
+    monkeypatch.setattr(connection, "fetchall", lambda: [("p1", 2, 3, 1, 20.0, 28.0, 2, 0, 1)])
+    with SupabasePostgresRepository.connect(DSN, scope="user", owner_id=OWNER_A, jwt_claims=CLAIMS) as repo:
+        [metrics] = repo.adlc_metrics("pipeline_version", NOW, NOW + HOUR)
+
+    [statements] = connection.transactions
+    assert statements[0] == ("set local role authenticated", None)
+    sql, params = statements[-1]
+    assert params == (False, str(OWNER_A), False, NOW, NOW + HOUR)
+    assert "from public.runs where (owner_id = %s or (owner_id is null and %s))" in sql
+    assert "f.run_id = r.run_id and (f.owner_id = r.owner_id" in sql
+    assert metrics["supported_ratio"] == 0.75 and metrics["contradicted_ratio"] == 0.25
+    assert metrics["p95_latency_ms"] == 28.0
+    assert metrics["feedback_ratios"] == {"correct": 2 / 3, "incorrect": 0.0, "unsure": 1 / 3}
+
+
 def test_connection_closes_when_caller_raises(connection):
     with pytest.raises(RuntimeError, match="caller stopped"):
         with SupabasePostgresRepository.connect(DSN, scope="reader"):
