@@ -11,6 +11,7 @@ from test_api import (
     _saved_run_json,
     assert_error,
     assert_happy_stream,
+    assert_no_secrets,
     brief_payload,
     install_fakes,
     llm_success_handler,
@@ -19,11 +20,189 @@ from test_api import (
     patch_public_dns,
 )
 
+from veribrief.core import net
 from veribrief.core.config import server_llm_providers
 from veribrief.rag.providers import ProviderError, ProviderSession
 
 BRIEFS = "/api/briefs/stream"
 HEALTH = "/api/health"
+GEMINI_HOST = "generativelanguage.googleapis.com"
+GROQ_HOST = "api.groq.com"
+OPENAI_HOST = "api.openai.com"
+
+
+@pytest.fixture
+def server_chain(monkeypatch):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", "fixture-gemini-failover-key")
+    monkeypatch.setenv("GROQ_API_KEY", "fixture-groq-failover-key")
+    patch_public_dns(monkeypatch)
+    _, providers = server_llm_providers()
+    return providers["gemini"], providers["groq"]
+
+
+def assert_provider_failure(response, kind):
+    assert response.status_code == 200
+    frames = parse_sse(response.text)
+    assert [event for event, _ in frames[-2:]] == ["error", "done"]
+    events = dict(frames)
+    assert "result" not in events
+    assert events["run_started"]["run_mode"] == "byok"
+    assert events["done"]["status"] == "failed"
+    error = events["error"]["error"]
+    assert (error["code"], error["stage"], error["error_kind"]) == ("provider_error", "writer", kind)
+    return events["done"]["run_id"]
+
+
+@pytest.mark.parametrize(("status", "pauses"), [(503, [0.3]), (429, []), (401, []), (403, []), (404, [])])
+def test_automatic_server_failover_reissues_writer_and_stays_on_groq(
+    client, monkeypatch, server_chain, status, pauses,
+):
+    gemini, groq = server_chain
+    waits, resolved, seen = [], [], []
+    success = llm_success_handler([])
+
+    def resolve(host):
+        resolved.append(host)
+        return ["93.184.216.34"]
+
+    def handler(request):
+        seen.append(request)
+        if request.headers["host"] == GEMINI_HOST:
+            return httpx.Response(status, headers={"Retry-After": "60"})
+        return success(request)
+
+    monkeypatch.setattr(net, "resolve_public_host", resolve)
+    monkeypatch.setattr(net.RequestBudget, "pause", lambda _, delay: waits.append(delay))
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    events, result, _ = assert_happy_stream(client.post(BRIEFS, json=paste_payload()), run_mode="byok")
+
+    gemini_attempts = 2 if status == 503 else 1
+    assert waits == pauses
+    assert resolved == [GEMINI_HOST] * gemini_attempts + [GROQ_HOST] * (len(seen) - gemini_attempts)
+    assert len(seen) > gemini_attempts + 1
+    first_fallback = json.loads(seen[gemini_attempts].content)
+    assert first_fallback == json.loads(seen[0].content) | {"model": groq.llm_model}
+    for index, request in enumerate(seen):
+        credentials, host = (gemini, GEMINI_HOST) if index < gemini_attempts else (groq, GROQ_HOST)
+        assert request.url.host == "93.184.216.34"
+        assert request.url.path == httpx.URL(credentials.llm_base_url).path + "/chat/completions"
+        assert request.headers["host"] == request.extensions["sni_hostname"] == host
+        assert request.headers["authorization"] == f"Bearer {credentials.llm_api_key.get_secret_value()}"
+        assert json.loads(request.content)["model"] == credentials.llm_model
+    assert result["items"][0]["summary"]
+    assert result["warnings"] == [] and "warning" not in dict(events)
+    assert result["metrics"]["llm_failovers"] == 1
+    assert result["metrics"]["api_calls"] == len(seen)
+    saved = json.loads(_saved_run_json(result["run_id"]))
+    assert (saved["llm_provider_host"], saved["llm_model"]) == (GROQ_HOST, groq.llm_model)
+
+
+def test_automatic_failover_skips_primary_in_fallback_order(client, monkeypatch, server_chain):
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "openai")
+    hosts = []
+    success = llm_success_handler([])
+
+    def handler(request):
+        host = request.headers["host"]
+        hosts.append(host)
+        return success(request) if host == GROQ_HOST else httpx.Response(401)
+
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    _, result, _ = assert_happy_stream(client.post(BRIEFS, json=paste_payload()), run_mode="byok")
+    assert hosts[:2] == [OPENAI_HOST, GEMINI_HOST]
+    assert hosts[2:] and set(hosts[2:]) == {GROQ_HOST}
+    assert result["metrics"]["llm_failovers"] == 2
+
+
+def test_exhausted_server_chain_keeps_terminal_provider_error(client, monkeypatch, server_chain):
+    _, groq = server_chain
+    hosts, waits = [], []
+
+    def handler(request):
+        hosts.append(request.headers["host"])
+        return httpx.Response(503, headers={"Retry-After": "2"})
+
+    monkeypatch.setattr(net.RequestBudget, "pause", lambda _, delay: waits.append(delay))
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    run_id = assert_provider_failure(client.post(BRIEFS, json=paste_payload()), "http_error")
+    assert hosts == [GEMINI_HOST] * 2 + [GROQ_HOST] * 3
+    assert waits == [0.3, 2, 2]
+    saved = json.loads(_saved_run_json(run_id))
+    assert saved["mode"] == "live"
+    assert all(not item["summary"] and not item["claims"] for item in saved["items"])
+    assert saved["metrics"]["llm_failovers"] == 1
+    assert (saved["llm_provider_host"], saved["llm_model"]) == (GROQ_HOST, groq.llm_model)
+
+
+@pytest.mark.parametrize("echo_index", [None, 0, 1, 2, 3], ids=[
+    "success", "primary-key", "fallback-key", "primary-url", "fallback-url",
+])
+def test_failover_redacts_both_providers_in_output_and_logs(client, monkeypatch, server_chain, caplog, echo_index):
+    gemini, groq = server_chain
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)
+    secrets = (
+        gemini.llm_api_key.get_secret_value(), groq.llm_api_key.get_secret_value(),
+        gemini.llm_base_url, groq.llm_base_url,
+    )
+    confidential = " ".join(secrets)
+    hosts = []
+    success = llm_success_handler([])
+
+    def handler(request):
+        host = request.headers["host"]
+        hosts.append(host)
+        logger = logging.getLogger("httpcore.http11")
+        for secret in secrets:
+            logger.debug("upstream diagnostic %s", secret)
+        if host == GEMINI_HOST:
+            return httpx.Response(401, text=confidential)
+        if echo_index is not None:
+            return httpx.Response(200, json={"echo": secrets[echo_index]})
+        return success(request)
+
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    payload = brief_payload(profile={"interests": ["RAG evaluation"], "description": confidential})
+    with caplog.at_level(logging.DEBUG):
+        response = client.post(BRIEFS, json=payload)
+    if echo_index is not None:
+        run_id = assert_provider_failure(response, "provider_error")
+        assert hosts == [GEMINI_HOST, GROQ_HOST]
+    else:
+        _, result, _ = assert_happy_stream(response, run_mode="byok")
+        assert result["profile"]["description"] == " ".join(["[REDACTED]"] * len(secrets))
+        run_id = result["run_id"]
+    for output in (response.text, _saved_run_json(run_id), caplog.text):
+        assert_no_secrets(output, secrets)
+
+
+@pytest.mark.parametrize(("scope", "host", "kind"), [
+    ("byok", OPENAI_HOST, "http_error"),
+    ("provider", GEMINI_HOST, "http_error"),
+    ("model", GEMINI_HOST, "http_error"),
+    ("schema_error", GEMINI_HOST, "schema_error"),
+])
+def test_failover_exclusions(client, monkeypatch, server_chain, scope, host, kind):
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.headers["host"])
+        return httpx.Response(200, json={"choices": []}) if scope == "schema_error" else httpx.Response(401)
+
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    options = {"provider": {"provider": "gemini"}, "model": {"model": "fixture-model"}}.get(scope, {})
+    headers = {"X-LLM-Api-Key": FAKE_KEY} if scope == "byok" else {}
+    run_id = assert_provider_failure(client.post(BRIEFS, json=paste_payload(options=options), headers=headers), kind)
+    assert hosts == [host]
+    assert "llm_failovers" not in json.loads(_saved_run_json(run_id))["metrics"]
+
+
+def test_explicit_local_default_does_not_call_configured_providers(client, monkeypatch, server_chain):
+    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "local")
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(lambda _: pytest.fail("Unexpected LLM call")))
+    _, result, _ = assert_happy_stream(client.post(BRIEFS, json=paste_payload()))
+    assert "llm_failovers" not in result["metrics"]
 
 
 @pytest.mark.parametrize(
