@@ -247,6 +247,8 @@ data: {"run_id":"run_3f9c0a1b2c3d4e5f","seq":9,"ts":"2026-12-15T08:00:02Z","node
   that pass `validate_evidence()` **and** `not suspicious(c.text)` are copied there (dedup by `id`) before `edit()`
   drops them. Always `published: false`, never in `summary`, never exported; the UI shows the contradicting sentence.
 - `unclear` / `not_mentioned` claims are never sent (except `verify=false` dev runs, §8).
+- In live LLM verification, each pass can send one targeted retry request for blocked claims using only their allowed
+  sources, with a warning if any remain blocked.
 - Required `rag` change (Wave 1): `edit()`/`finalize()` keep `contradicted_claims`.
 
 `SourceView`: `{article_id, title, url, source, origin_type, published_at, content_kind, source_sentences,

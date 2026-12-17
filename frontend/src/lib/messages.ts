@@ -144,6 +144,8 @@ const WARNING_MESSAGES: Record<string, string> = {
     "Dữ liệu mô phỏng (demo): bộ mẫu phục vụ thử nghiệm, không phản ánh chất lượng thực tế.",
   verification_disabled:
     "Thử nghiệm tắt kiểm chứng: kết quả đầu ra ở trạng thái chưa được kiểm chứng.",
+  verifier_blocked:
+    "Bộ kiểm chứng đã chặn một số nhận định vì thiếu hoặc sai con trỏ câu nguồn; chỉ nhận định hợp lệ được xuất bản.",
   no_eligible_articles:
     "Không có bài viết phù hợp trong khoảng thời gian đã chọn. Hãy bổ sung nguồn hoặc mở rộng cửa sổ ngày.",
   dedup_budget_reached:
@@ -184,6 +186,8 @@ const SERVER_WARNING_TEXT_TO_CODE: Record<string, string> = {
   "Local verification checks exact source consistency and abstains on paraphrases; it is not an independent truth detector.":
     "local_verification",
   "ABLATION: verification is disabled; output is explicitly unverified.": "verification_disabled",
+  "The verifier blocked claims with missing, duplicate or invalid source decisions.":
+    "verifier_blocked",
   "No eligible articles in this time window. Collect sources or widen the date range.":
     "no_eligible_articles",
   "Dedup pair budget reached; remaining articles kept separate conservatively.":

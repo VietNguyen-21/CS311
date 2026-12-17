@@ -15,6 +15,18 @@ describe("NOTICE_CODES", () => {
 });
 
 describe("collectDisplayWarnings", () => {
+  it("localizes the verifier warning from both the stream and the result", () => {
+    const message = "The verifier blocked claims with missing, duplicate or invalid source decisions.";
+    const warnings = collectDisplayWarnings([{ code: "warning", message }], [message]);
+
+    expect(warnings).toEqual([{
+      key: "known:verifier_blocked",
+      code: "verifier_blocked",
+      message: "Bộ kiểm chứng đã chặn một số nhận định vì thiếu hoặc sai con trỏ câu nguồn; chỉ nhận định hợp lệ được xuất bản.",
+    }]);
+    expect(NOTICE_CODES.has("verifier_blocked")).toBe(false);
+  });
+
   it("keeps the original language warning alongside the disabled verification warning", () => {
     const translation = "Vietnamese translation needs an LLM API key. English text was retained.";
     const verification = "ABLATION: verification is disabled; output is explicitly unverified.";
