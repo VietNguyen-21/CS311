@@ -69,6 +69,11 @@ class Credentials(BaseModel):
         return bool(self.jev_api_key.get_secret_value())
 
     @property
+    def llm_provider_host(self) -> str | None:
+        host = urlsplit(self.llm_base_url).hostname
+        return host if host and ":" not in host else None
+
+    @property
     def llm_secrets(self) -> set[str]:
         secrets = {self.llm_api_key.get_secret_value(), self.llm_base_url}
         path = urlsplit(self.llm_base_url).path

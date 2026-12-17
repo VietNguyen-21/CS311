@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from asyncio import CancelledError
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -31,6 +31,7 @@ _QUIET_PROBE = ContextVar("quiet_provider_probe", default=False)
 _ACTIVE_PROVIDER_SECRETS = ContextVar("active_provider_secrets", default=())
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
 MAX_PROVIDER_ATTEMPTS = 3
+_ATTEMPTS_BEFORE_FAILOVER = 2
 _MAX_RETRY_AFTER_S = 30.0
 _RETRY_BACKOFF_S = 0.3
 _FAILOVER_ERRORS = {"rate_limit", "timeout", "http_error"}
@@ -131,9 +132,11 @@ class ProviderSession:
         deadline: float | None = None,
         cancel: Event | None = None,
         fallbacks: Sequence[Credentials] = (),
+        on_failover: Callable[[Credentials, int], None] | None = None,
     ):
         self.credentials = credentials
         self._fallbacks = list(fallbacks)
+        self._on_failover = on_failover
         self.failovers = 0
         self.max_calls = credentials.max_calls
         secrets = set()
@@ -158,6 +161,11 @@ class ProviderSession:
 
     def close(self):
         self.client.close()
+
+    @property
+    def max_structured_attempts(self) -> int:
+        """Retry ceiling for a standard call across the remaining providers."""
+        return len(self._fallbacks) * _ATTEMPTS_BEFORE_FAILOVER + MAX_PROVIDER_ATTEMPTS
 
     def _reject_secret_echo(self, value: Any) -> None:
         pending = [value]
@@ -189,7 +197,7 @@ class ProviderSession:
         try:
             attempts = MAX_PROVIDER_ATTEMPTS if retry_http else 1
             if prefer_fallback:
-                attempts = 2
+                attempts = _ATTEMPTS_BEFORE_FAILOVER
             for attempt in range(attempts):
                 self._budget.timeout(self.credentials.request_timeout)
                 wait = _RETRY_BACKOFF_S * 2**attempt
@@ -381,8 +389,12 @@ class ProviderSession:
                 if not can_failover or error.kind not in _FAILOVER_ERRORS or self.calls >= self.max_calls:
                     raise
                 self.check_active()
+                # Pinned URLs for different providers can share a cookie domain.
+                self.client.cookies.clear()
                 self.credentials = self._fallbacks.pop(0)
                 self.failovers += 1
+                if self._on_failover is not None:
+                    self._on_failover(self.credentials, self.failovers)
         try:
             choice = response["choices"][0]
             if choice.get("finish_reason") == "length":

@@ -107,9 +107,7 @@ def _server_credentials(options: BriefOptions) -> tuple[Credentials, tuple[Crede
         credentials = credentials.model_copy(update={"llm_model": options.model, "llm_large_model": options.model})
     if options.provider is not None or options.model is not None:
         return credentials, ()
-    fallbacks = tuple(
-        providers[name] for name in ("gemini", "groq", "openai") if name != provider and name in providers
-    )
+    fallbacks = tuple(config for name, config in providers.items() if name != provider)
     return credentials, fallbacks
 
 
@@ -245,14 +243,13 @@ class Workbench:
             llm_model=credentials.llm_model if credentials.has_llm else None,
         )
         corpus = self._read_corpus(run, web_inputs)
+        fallback = run.model_copy(deep=True)
 
         def work(bridge: SSEBridge, started: float) -> None:
             self._work(
                 bridge, run, credentials, web_inputs, articles, warnings, corpus, started,
-                fallbacks=fallbacks, redact=redact,
+                fallbacks=fallbacks, redact=redact, cancellation_snapshot=fallback,
             )
-
-        fallback = run.model_copy(deep=True)
 
         def save(snapshot: DigestRun | None, cancelled: bool, started: float) -> None:
             dev_store = self.anonymous_dev_store if dev_run else None
@@ -304,7 +301,17 @@ class Workbench:
         *,
         fallbacks: tuple[Credentials, ...],
         redact: Callable[[str], str],
+        cancellation_snapshot: DigestRun,
     ) -> None:
+        def record_failover(credentials: Credentials, count: int) -> None:
+            # Publish only run metadata so the reader can save it if the request outlives cleanup.
+            snapshot = cancellation_snapshot.model_copy(update={
+                "llm_provider_host": credentials.llm_provider_host,
+                "llm_model": credentials.llm_model,
+                "metrics": cancellation_snapshot.metrics | {"llm_failovers": count},
+            })
+            bridge.snapshot = self._snapshot(snapshot, redact)
+
         stage = "ingest"
         terminal = ()
         try:
@@ -312,6 +319,7 @@ class Workbench:
                 credentials, transport=self.provider_transport,
                 resolver=net.resolve_public_host if self.deployed else None,
                 deadline=bridge.deadline, cancel=bridge.cancel_event, fallbacks=fallbacks,
+                on_failover=record_failover,
             )) as session:
                 articles = self._ingest(bridge, run, web_inputs, articles, warnings, corpus, session)
                 if bridge.stopped():
