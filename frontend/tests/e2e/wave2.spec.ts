@@ -1,0 +1,259 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import type { AdlcMetricPoint, PersonalSource, RunSummary } from "../../src/api/types.ts";
+import { health, makeResult, sseForResult } from "../fixtures.ts";
+import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, railClick, usePageChecks } from "./workbench.ts";
+
+const email = "account@example.invalid";
+const accessToken = "wave2-access-token-fixture";
+const refreshToken = "wave2-refresh-token-fixture";
+const sessionKey = "sb-wave2-auth-token";
+const authorization = `Bearer ${accessToken}`;
+const result = makeResult();
+const personalProfile = {
+  ...result.profile,
+  name: "Hồ sơ tài khoản",
+  interests: ["học máy"],
+};
+const personalSource: PersonalSource = {
+  id: "82f800cb-bdfa-4a74-a4fa-c0de07653b43",
+  kind: "rss",
+  locator: "https://example.invalid/feed",
+  retention_hours: 48,
+  name: "Nguồn tài khoản",
+  enabled: true,
+  shared: false,
+};
+const savedRun: RunSummary = {
+  run_id: result.run_id,
+  created_at: result.created_at,
+  status: "completed",
+  supported_count: 2,
+  contradicted_count: 1,
+};
+
+usePageChecks(test);
+
+async function mockAuth(page: Page, appURL: string) {
+  await page.route("https://wave2.invalid/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const headers = {
+      "access-control-allow-origin": appURL,
+      "access-control-allow-headers": "authorization, apikey, content-type, x-client-info, x-supabase-api-version",
+      "access-control-allow-methods": "GET, POST, OPTIONS",
+    };
+    if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    switch (url.pathname) {
+      case "/auth/v1/otp":
+        expect(request.method()).toBe("POST");
+        expect(request.postDataJSON()).toMatchObject({ email, create_user: true });
+        expect(url.searchParams.get("redirect_to")).toBe(`${appURL}/`);
+        return route.fulfill({ json: {}, headers });
+      case "/auth/v1/user":
+        expect(request.headers().authorization).toBe(authorization);
+        return route.fulfill({ json: { id: "21f800cb-bdfa-4a74-a4fa-c0de07653b43", email }, headers });
+      case "/auth/v1/logout":
+        expect(request.method()).toBe("POST");
+        expect(request.headers().authorization).toBe(authorization);
+        return route.fulfill({ status: 204, headers });
+      default:
+        throw new Error(`Unexpected auth endpoint: ${url.pathname}`);
+    }
+  });
+  await page.route("**/api/health", (route) =>
+    route.fulfill({ json: { ...health(false), auth: { enabled: true } } }));
+}
+
+async function mockAccount(page: Page) {
+  let profile = personalProfile;
+  let source: PersonalSource | null = personalSource;
+  await page.route("**/api/me/**", async (route) => {
+    const request = route.request();
+    expect(request.headers().authorization).toBe(authorization);
+    const url = new URL(request.url());
+    const method = request.method();
+    switch (`${method} ${url.pathname}`) {
+      case "GET /api/me/profile":
+        return route.fulfill({ json: [profile] });
+      case "PUT /api/me/profile":
+        expect(request.postDataJSON()).toMatchObject({
+          id: profile.id, interests: ["học máy", "RAG"],
+        });
+        profile = { ...profile, interests: ["học máy", "RAG"] };
+        return route.fulfill({ json: profile });
+      case "GET /api/me/sources":
+        return route.fulfill({ json: source ? [source] : [] });
+      case "POST /api/me/sources":
+        expect(request.postDataJSON()).toMatchObject({
+          locator: personalSource.locator, enabled: false, retention_hours: 48,
+        });
+        source = { ...personalSource, enabled: false };
+        return route.fulfill({ status: 201, json: source });
+      case `DELETE /api/me/sources/${personalSource.id}`:
+        source = null;
+        return route.fulfill({ status: 204 });
+      case "GET /api/me/runs":
+        expect(url.searchParams.get("limit")).toBe("20");
+        return route.fulfill({ json: url.searchParams.has("cursor")
+          ? { items: [{ ...savedRun, run_id: "run_older_fixture" }], next_cursor: null }
+          : { items: [savedRun], next_cursor: "next-page-fixture" } });
+      case `GET /api/me/runs/${savedRun.run_id}`:
+        return route.fulfill({ json: result });
+      default:
+        throw new Error(`Unexpected account endpoint: ${method} ${url.pathname}`);
+    }
+  });
+}
+
+async function expectSessionPrivacy(page: Page, consoleMessages: string[]) {
+  const stores = await page.evaluate(() => ({
+    local: Object.entries(localStorage),
+    session: Object.entries(sessionStorage),
+  }));
+  expect(JSON.stringify(stores.local.find(([key]) => key === sessionKey))).toContain(accessToken);
+  for (const token of [accessToken, refreshToken]) {
+    expect(JSON.stringify(stores.local.filter(([key]) => key !== sessionKey))).not.toContain(token);
+    expect(JSON.stringify(stores.session)).not.toContain(token);
+    expect(JSON.stringify(await page.context().cookies())).not.toContain(token);
+    expect(page.url()).not.toContain(token);
+    expect(consoleMessages.join("\n")).not.toContain(token);
+  }
+}
+
+const metrics: AdlcMetricPoint = {
+  version: "prompt-wave2",
+  runs: 4,
+  supported: 6,
+  contradicted: 2,
+  supported_ratio: 0.75,
+  contradicted_ratio: 0.25,
+  avg_latency_ms: 210,
+  p95_latency_ms: 360,
+  feedback_ratios: { correct: 0.5, incorrect: 0.25, unsure: 0.25 },
+};
+
+for (const theme of ["light", "dark"] as const) {
+  test.describe(theme, () => {
+    test("magic link syncs profile, sources and history with an in-memory request token", async ({ page, baseURL }) => {
+      if (!baseURL) throw new Error("Expected the mock preview URL");
+      const consoleMessages: string[] = [];
+      page.on("console", (message) => consoleMessages.push(message.text()));
+      await mockAuth(page, baseURL);
+      await mockAccount(page);
+      await page.route("**/api/briefs/stream", (route) => {
+        expect(route.request().headers().authorization).toBe(authorization);
+        expect(route.request().postData()).not.toContain(accessToken);
+        return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
+      });
+
+      await gotoWorkbench(page, theme);
+      await railClick(page, "rail-auth-btn");
+      await page.getByTestId("auth-email-input").fill(email);
+      await page.getByTestId("auth-submit-btn").click();
+      await expect(page.getByTestId("auth-sent-notice")).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+      const fragment = new URLSearchParams({
+        access_token: accessToken, refresh_token: refreshToken,
+        expires_in: "3600", token_type: "bearer", type: "magiclink",
+      });
+      await page.goto(`/?callback=1#${fragment}`);
+      await expect.poll(() => new URL(page.url()).hash).toBe("");
+      if (theme === "dark") {
+        await railClick(page, "theme-switch-btn");
+        await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+      }
+
+      await railClick(page, "rail-nav-profile");
+      const profile = page.getByTestId(`profile-card-${personalProfile.id}`);
+      await expect(profile).toContainText(personalProfile.name);
+      const interest = profile.getByRole("textbox", { name: /Thêm chủ đề quan tâm/ });
+      await interest.fill("RAG");
+      const saved = page.waitForResponse((response) =>
+        response.url().endsWith("/api/me/profile") && response.request().method() === "PUT");
+      await interest.press("Enter");
+      expect((await saved).ok()).toBe(true);
+      await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
+      const pagination = page.waitForResponse((response) => new URL(response.url()).searchParams.has("cursor"));
+      await page.getByTestId("server-history-load-more").click();
+      expect(new URL((await pagination).url()).searchParams.get("cursor")).toBe("next-page-fixture");
+      await expect(page.getByTestId("server-history-item-run_older_fixture")).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+      await page.getByTestId(`server-history-restore-${savedRun.run_id}`).click();
+      await expect(page.getByTestId("claim-cl_supported")).toBeVisible();
+
+      await railClick(page, "rail-nav-sources");
+      const sourceId = `me-${personalSource.id}`;
+      const source = page.getByTestId(`source-preset-${sourceId}`);
+      await expect(source).toContainText(personalSource.name);
+      await expectNoHorizontalOverflow(page);
+      const toggle = page.getByTestId(`toggle-source-${sourceId}`);
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-checked", "false");
+      await page.getByTestId(`remove-source-${sourceId}`).click();
+      await expect(source).toHaveCount(0);
+
+      await railClick(page, "rail-nav-brief");
+      const stream = page.waitForResponse("**/api/briefs/stream");
+      await page.getByTestId("synthesize-btn").click();
+      expect((await stream).ok()).toBe(true);
+      await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      await expectSessionPrivacy(page, consoleMessages);
+
+      await railClick(page, "rail-account-btn");
+      await expect(page.getByTestId("auth-user-email")).toHaveText(email);
+      await page.getByTestId("auth-signout-btn").click();
+      await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), sessionKey)).toBeNull();
+      await railClick(page, "rail-nav-profile");
+      await expect(profile).toHaveCount(0);
+      await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
+      await expect(page.getByTestId("session-history-list")).toBeVisible();
+      expect(consoleMessages.join("\n")).not.toContain(accessToken);
+    });
+
+    test("renders stored ADLC metrics and bilingual clusters", async ({ page }) => {
+      await mockHealth(page, true);
+      const groups: string[] = [];
+      await page.route("**/api/dev/metrics/adlc?*", (route) => {
+        const { searchParams } = new URL(route.request().url());
+        const group = searchParams.get("group_by") ?? "";
+        groups.push(group);
+        const days = (Date.parse(searchParams.get("to")!) - Date.parse(searchParams.get("from")!)) / 86_400_000;
+        expect([7, 30]).toContain(days);
+        return route.fulfill({ json: { series: group === "prompt_version" ? []
+          : [metrics, { ...metrics, version: "pipeline-wave2", avg_latency_ms: 450 }] } });
+      });
+      const digest = makeResult();
+      const [bilingual, legacy] = digest.items;
+      bilingual.matched_clusters = ["ml"];
+      bilingual.matched_keywords = ["ml", "học máy", "machine learning"];
+      bilingual.title = "Học máy và machine learning";
+      await page.route("**/api/briefs/stream", (route) =>
+        route.fulfill({ contentType: "text/event-stream", body: sseForResult(digest) }));
+
+      await gotoWorkbench(page, theme);
+      await page.getByTestId("synthesize-btn").click();
+      const cluster = page.getByTestId(`matched-cluster-${bilingual.id}-0`);
+      await expect(cluster).toHaveText("ml");
+      await expect(page.getByTestId(`matched-clusters-${legacy.id}`)).toHaveCount(0);
+      await expectNoHorizontalOverflow(page);
+      await railClick(page, "dev-studio-btn");
+      await page.getByTestId("dev-tab-adlc").click();
+      await expect(page.getByTestId("dev-adlc-empty")).toBeVisible();
+      await page.getByTestId("adlc-group-by-select").selectOption("pipeline_version");
+      const server = page.getByTestId("dev-adlc-server-metrics");
+      await expect(server).toContainText("Được hỗ trợ (supported): 6 (75%)");
+      await expect(server).toContainText("Mâu thuẫn (contradicted): 2 (25%)");
+      await expect(server).toContainText("Độ trễ P95: 360 ms");
+      await expect(server.getByTestId("adlc-feedback-ratios")).toContainText("Chưa chắc (unsure): 25%");
+      await server.getByTestId("adlc-server-version-pipeline-wave2").click();
+      await expect(server).toContainText("Độ trễ TB: 450 ms");
+      await expect(server.getByRole("img")).toHaveCount(2);
+      const range = page.waitForResponse("**/api/dev/metrics/adlc?*");
+      await page.getByTestId("adlc-window-select").selectOption("7");
+      const query = new URL((await range).url()).searchParams;
+      expect(Date.parse(query.get("to")!) - Date.parse(query.get("from")!)).toBe(7 * 86_400_000);
+      expect(groups).toEqual(["prompt_version", "pipeline_version", "pipeline_version"]);
+    });
+  });
+}

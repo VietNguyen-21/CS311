@@ -109,6 +109,22 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(page.locator('button[data-testid^="citation-"]')).toHaveCount(checked);
       await expect(page.getByTestId("dev-studio-workspace")).toBeVisible();
       await expect(page.getByTestId("dev-annotations-panel")).toHaveCount(0);
+
+      const [adlc] = await Promise.all([
+        page.waitForResponse("**/api/dev/metrics/adlc?*"),
+        page.getByTestId("dev-tab-adlc").click(),
+      ]);
+      expect(adlc.ok()).toBe(true);
+      const { series } = await adlc.json();
+      expect(series[0]).toMatchObject({
+        supported_ratio: 1,
+        contradicted_ratio: 0,
+        feedback_ratios: { correct: 0, incorrect: 0, unsure: 0 },
+      });
+      expect(series[0].supported).toBeGreaterThanOrEqual(checked);
+      const server = page.getByTestId("dev-adlc-server-metrics");
+      await expect(server.getByRole("img")).toHaveCount(2);
+      await expect(server).toContainText(series[0].version);
     });
   });
 }

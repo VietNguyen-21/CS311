@@ -10,6 +10,7 @@ function mockApi(devMode = false, stream = () => new Response(successfulSse()), 
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/health") return Response.json(health(devMode, llm));
     if (url.startsWith("/api/dev/annotations?")) return Response.json([]);
+    if (url.startsWith("/api/dev/metrics/adlc?")) return Response.json({ series: [] });
     if (url === "/api/briefs/stream" && init) {
       runs(init);
       return stream();
@@ -44,6 +45,22 @@ function expectNoExports() {
   }
   expect(screen.queryByTestId("split-workbench")).toBeNull();
 }
+
+it("renders bilingual cluster labels as text and supports results without clusters", async () => {
+  const result = makeResult();
+  const [bilingual, legacy] = result.items;
+  bilingual.matched_clusters = ["ml", "<b>học máy</b>"];
+  bilingual.matched_keywords = ["ml", "học máy", "machine learning"];
+  mockApi(false, () => new Response(sseForResult(result)));
+  render(<App />);
+
+  await submit();
+  const clusters = screen.getByTestId(`matched-clusters-${bilingual.id}`);
+  expect(clusters.textContent).toContain("<b>học máy</b>");
+  expect(clusters.querySelector("b")).toBeNull();
+  expect(clusters.querySelector("mark")?.textContent).toBe("ml");
+  expect(screen.queryByTestId(`matched-clusters-${legacy.id}`)).toBeNull();
+});
 
 beforeEach(() => {
   localStorage.clear();

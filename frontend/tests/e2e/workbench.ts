@@ -114,7 +114,11 @@ export async function gotoWorkbench(page: Page, theme: Theme) {
 }
 
 export async function mockHealth(page: Page, devMode = false, llm?: HealthLlm) {
-  await page.route("**/api/health", (route) => route.fulfill({ json: health(devMode, llm) }));
+  await page.route("**/api/health", (route) =>
+    route.fulfill({ json: { ...health(devMode, llm), auth: { enabled: false } } }));
+  if (devMode) {
+    await page.route("**/api/dev/metrics/adlc?*", (route) => route.fulfill({ json: { series: [] } }));
+  }
 }
 
 export async function mockResult(page: Page, body = successfulSse()) {

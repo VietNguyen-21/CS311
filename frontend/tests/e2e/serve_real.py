@@ -20,6 +20,7 @@ def serve(data_dir: str) -> None:
         LLM_API_KEY="",
         TYPESAFE_API_KEY="",
         JEV_API_KEY="",
+        SUPABASE_URL="",
         VERIBRIEF_DATA_DIR=data_dir,
         VERIBRIEF_DEV_MODE="true",
         PYTHON_DOTENV_DISABLED="1",
