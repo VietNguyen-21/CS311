@@ -103,7 +103,10 @@ def refresh_shared_corpus() -> dict:
     started = time.monotonic()
     try:
         with _postgres_session(url, scope="cron", clock=utcnow) as repository, closing(SafeFetcher()) as fetcher:
-            result = refresh_corpus(repository, fetcher=fetcher, now=utcnow(), deadline=started + _CRON_BUDGET_S)
+            result = refresh_corpus(
+                repository, fetcher=fetcher, now=utcnow(),
+                deadline=started + _CRON_BUDGET_S, limit_storage=repository.time_budget,
+            )
     except psycopg.Error:
         raise WorkbenchError("storage_unavailable") from None
     return result | {"duration_ms": (time.monotonic() - started) * 1000.0}

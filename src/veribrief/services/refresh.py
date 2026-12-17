@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from asyncio import CancelledError
 from collections.abc import Callable
-from contextlib import closing, nullcontext
+from contextlib import AbstractContextManager, closing, nullcontext
 from datetime import datetime, timedelta
 
 import httpx
@@ -29,17 +29,20 @@ def _error_code(error: BaseException) -> str:
     return _safe_code(getattr(error, "code", None))
 
 
-def _storage_budget(repo: Repository, deadline: float | None):
+def _storage_budget(
+    limit_storage: Callable[[float], AbstractContextManager[None]] | None, deadline: float | None,
+) -> AbstractContextManager[None]:
     if deadline is None:
         return nullcontext()
     if time.monotonic() >= deadline:
         raise TimeoutError
-    return repo.time_budget(deadline)
+    return nullcontext() if limit_storage is None else limit_storage(deadline)
 
 
 def refresh_corpus(
     repo: Repository, *, fetcher: SafeFetcher, now: datetime, purge_only: bool = False,
     deadline: float | None = None,
+    limit_storage: Callable[[float], AbstractContextManager[None]] | None = None,
 ) -> dict:
     """Refresh enabled shared sources on a system-scope repo, then purge expired rows.
 
@@ -55,7 +58,7 @@ def refresh_corpus(
 
     if not purge_only:
         try:
-            with _storage_budget(repo, work_deadline):
+            with _storage_budget(limit_storage, work_deadline):
                 sources = repo.list_sources()
         except TimeoutError:
             if deadline is None:
@@ -69,7 +72,7 @@ def refresh_corpus(
             source_id = source.id if is_source_id(source.id) else "unknown"
             try:
                 url = source_url(source)
-                with _storage_budget(repo, work_deadline):
+                with _storage_budget(limit_storage, work_deadline):
                     crawl = repo.get_crawl(url)
                 if crawl is not None and crawl.expires_at <= now:
                     crawl = None
@@ -81,7 +84,7 @@ def refresh_corpus(
                     last_modified=crawl.last_modified if crawl is not None else None,
                     deadline=work_deadline,
                 )
-                with _storage_budget(repo, work_deadline):
+                with _storage_budget(limit_storage, work_deadline):
                     if not result.not_modified and result.warnings and not result.articles:
                         errors.append(
                             {"source_id": source_id, "code": _safe_code(result.warnings[0].get("code"))}
@@ -90,7 +93,7 @@ def refresh_corpus(
                     if not result.not_modified and result.articles:
                         inserted += repo.upsert_articles(result.articles, retention_hours=source.retention_hours)
                         fetched += len(result.articles)
-                with _storage_budget(repo, work_deadline):
+                with _storage_budget(limit_storage, work_deadline):
                     repo.put_crawl(
                         CrawlEntry(
                             url=url,
@@ -115,7 +118,7 @@ def refresh_corpus(
 
     purged = 0
     try:
-        with _storage_budget(repo, deadline):
+        with _storage_budget(limit_storage, deadline):
             purged = repo.purge_expired(now) or 0
     except TimeoutError:
         if deadline is None:

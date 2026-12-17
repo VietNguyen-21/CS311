@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from contextlib import AbstractContextManager
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
 
@@ -12,7 +11,6 @@ from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Prof
 
 @runtime_checkable
 class Repository(Protocol):
-    def time_budget(self, deadline: float) -> AbstractContextManager[None]: ...
     """Persistence contract. Each instance is bound to one owner."""
 
     def articles(self, dataset: str | None = None) -> list[Article]: ...

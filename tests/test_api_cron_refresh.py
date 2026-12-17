@@ -1,5 +1,5 @@
 import hmac
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -33,6 +33,7 @@ def test_cron_requires_configuration(client, monkeypatch):
 @pytest.fixture
 def cron_repo(client, monkeypatch):
     repo = MemoryRepository(clock=lambda: NOW)
+    monkeypatch.setattr(repo, "time_budget", lambda _deadline: nullcontext(), raising=False)
     repo.upsert_source(PRESET)
     monkeypatch.setenv("CRON_SECRET", "offline-fixture")
     monkeypatch.setenv("DATABASE_URL", "fake-dsn")
