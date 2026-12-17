@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source
+from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, RunWorkspace, Source
 
 
 @runtime_checkable
@@ -34,7 +34,9 @@ class Repository(Protocol):
     def list_feedback(self, run_id: str) -> list[Feedback]: ...
 
     def get_run(self, run_id: str) -> DigestRun | None: ...
-    def list_runs(self, limit: int, cursor: tuple[datetime, str] | None = None) -> list[DigestRun]: ...
+    def list_runs(
+        self, limit: int, cursor: tuple[datetime, str] | None = None, *, workspace: RunWorkspace | None = None
+    ) -> list[DigestRun]: ...
     def adlc_metrics(
         self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
     ) -> list[dict]: ...

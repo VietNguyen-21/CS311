@@ -180,6 +180,7 @@ class BriefRequest(Record):
     profile: ProfileInput
     inputs: list[BriefInput] = Field(min_length=1, max_length=20)
     options: BriefOptions = Field(default_factory=BriefOptions)
+    workspace: Literal["user", "dev"] = "user"
 
 
 class AnnotationInput(Record):
@@ -239,6 +240,7 @@ class BriefResult(Record):
     created_at: AwareDatetime
     status: Literal["completed"]
     verified: bool
+    workspace: Literal["user", "dev"] | None = None
     run_mode: RunMode
     backend: str
     verification_backend: str

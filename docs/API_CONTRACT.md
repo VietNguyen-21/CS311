@@ -132,6 +132,7 @@ The browser uses `fetch()` + `ReadableStream` (not `EventSource`, which cannot `
 | :--- | :--- | :--- | :--- |
 | `profile` | `ProfileInput` | yes | §5 |
 | `inputs` | `list[BriefInput]` | yes | 1–20, §2 |
+| `workspace` | `"user" \| "dev"` | no | Mặc định là `user`. Chỉ chế độ Dev chấp nhận `dev`. Các lượt dùng BYOK hoặc tùy chỉnh dành cho Dev được lưu với nguồn gốc `dev`. |
 | `options.top_k` | int | no | 1–20, default 10 (`RunOptions.top_k`) |
 | `options.days` | int | no | 1–90, default 7 (`RunOptions.days`) |
 | `options.language` | `"en" \| "vi"` | no | Output language, default `en`; `vi` → `RunOptions.translate = true` |
@@ -192,6 +193,7 @@ data: {"run_id":"run_3f9c0a1b2c3d4e5f","seq":9,"ts":"2026-12-15T08:00:02Z","node
 | :--- | :--- | :--- |
 | `run_id`, `created_at`, `status` | from `DigestRun` | `status == "completed"` |
 | `verified` | bool | From `DigestRun.options.verify`, including when `items` is empty |
+| `workspace` | `"user" \| "dev" \| null` | Không gian tạo phiên. Dữ liệu cũ chưa ghi nguồn gốc có giá trị `null`. |
 | `run_mode` | `"local" \| "byok"` | `"byok"` is the existing API value for runs with LLM credentials, including server AI |
 | `backend`, `verification_backend` | str | From `DigestRun` |
 | `profile` | `Profile` | Normalised profile actually used |
@@ -507,6 +509,8 @@ cho `rss` hoặc `web`, `owner/repo` cho `github`, hoặc danh mục như `cs.CL
 `created_at desc, run_id desc`. Gửi nguyên `next_cursor` để lấy trang tiếp theo. Giá trị `null`
 đánh dấu trang cuối. Nếu bài nguồn không còn trong kho khi mở lại, `source_expired` là `true` và
 `source_sentences` là danh sách rỗng (§3.3).
+Hai tuyến lịch sử Người dùng chỉ phục vụ phiên thuộc không gian `user`. Chi tiết phiên Dev, phiên
+chưa kiểm chứng hoặc phiên cũ chưa ghi nguồn gốc trả `404 not_found`.
 
 ## 10. Sequence Diagram — SSE Brief Flow
 

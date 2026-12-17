@@ -201,7 +201,7 @@ async function mockAccount(page: Page) {
           ? { items: [{ ...savedRun, run_id: "run_older_fixture" }], next_cursor: null }
           : { items: [savedRun], next_cursor: "next-page-fixture" } });
       case `GET /api/me/runs/${savedRun.run_id}`:
-        return route.fulfill({ json: result });
+        return route.fulfill({ json: { ...result, workspace: "user" } });
       default:
         throw new Error(`Unexpected account endpoint: ${method} ${url.pathname}`);
     }

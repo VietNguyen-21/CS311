@@ -9,7 +9,16 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, is_source_id
+from veribrief.core.models import (
+    Article,
+    CrawlEntry,
+    DigestRun,
+    Feedback,
+    Profile,
+    RunWorkspace,
+    Source,
+    is_source_id,
+)
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
     _SOURCE_ID_CONFLICT,
@@ -415,14 +424,17 @@ class _SQLRepository(ABC):
             ).fetchone()
             return DigestRun.model_validate(self._decode_json(row[0])) if row is not None else None
 
-    def list_runs(self, limit: int, cursor: tuple[datetime, str] | None = None) -> list[DigestRun]:
+    def list_runs(
+        self, limit: int, cursor: tuple[datetime, str] | None = None, *, workspace: RunWorkspace | None = None
+    ) -> list[DigestRun]:
         with self._transaction() as execute:
             after = "and (created_at, run_id) < (?, ?)" if cursor is not None else ""
             key = (self._time(cursor[0]), cursor[1]) if cursor is not None else ()
+            workspace_filter = "and payload ->> 'workspace' = ?" if workspace is not None else ""
             rows = execute(
-                f"""select payload from main.runs where {_OWNED} {after}
+                f"""select payload from main.runs where {_OWNED} {after} {workspace_filter}
                     order by created_at desc, run_id desc limit ?""",
-                (*self._owner_params, *key, max(0, limit)),
+                (*self._owner_params, *key, *((workspace,) if workspace is not None else ()), max(0, limit)),
             ).fetchall()
             return [DigestRun.model_validate(self._decode_json(payload)) for (payload,) in rows]
 

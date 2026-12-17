@@ -133,6 +133,7 @@ def result_from_published(
         created_at=snapshot.created_at,
         status="completed",
         verified=snapshot.options.verify,
+        workspace=snapshot.workspace,
         run_mode=run_mode,
         backend=snapshot.backend,
         verification_backend=snapshot.verification_backend,

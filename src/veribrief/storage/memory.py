@@ -12,7 +12,16 @@ from threading import Lock
 from typing import Literal
 from uuid import UUID
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, utcnow
+from veribrief.core.models import (
+    Article,
+    CrawlEntry,
+    DigestRun,
+    Feedback,
+    Profile,
+    RunWorkspace,
+    Source,
+    utcnow,
+)
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
     _SOURCE_ID_CONFLICT,
@@ -218,10 +227,15 @@ class MemoryRepository:
             row = self._runs.get(run_id)
             return row.run.model_copy(deep=True) if row is not None else None
 
-    def list_runs(self, limit: int, cursor: tuple[datetime, str] | None = None) -> list[DigestRun]:
+    def list_runs(
+        self, limit: int, cursor: tuple[datetime, str] | None = None, *, workspace: RunWorkspace | None = None
+    ) -> list[DigestRun]:
         with self._lock:
             runs = sorted((row.run for row in self._runs.values()), key=_run_key, reverse=True)
-        page = [run for run in runs if cursor is None or _run_key(run) < cursor][: max(0, limit)]
+        page = [
+            run for run in runs
+            if (workspace is None or run.workspace == workspace) and (cursor is None or _run_key(run) < cursor)
+        ][: max(0, limit)]
         return [run.model_copy(deep=True) for run in page]
 
     def adlc_metrics(

@@ -113,7 +113,7 @@ export function useRunSession(
         : null;
 
       const outcome = await streamBrief({
-        request: payload.request,
+        request: source === "dev" ? { ...payload.request, workspace: source } : payload.request,
         files: payload.files,
         byok,
         accessToken,

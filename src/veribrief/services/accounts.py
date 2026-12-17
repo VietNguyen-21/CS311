@@ -67,7 +67,7 @@ def delete_personal_source(repository: Repository, source_id: UUID) -> None:
 
 
 def list_personal_runs(repository: Repository, limit: int, cursor: str | None) -> RunPage:
-    runs = repository.list_runs(limit + 1, _parse_cursor(cursor) if cursor is not None else None)
+    runs = repository.list_runs(limit + 1, _parse_cursor(cursor) if cursor is not None else None, workspace="user")
     items = [RunSummary.from_run(run) for run in runs[:limit]]
     next_cursor = None
     if len(runs) > limit:
@@ -96,7 +96,7 @@ def _parse_cursor(cursor: str) -> tuple[datetime, str]:
 
 def get_personal_run(repository: Repository, run_id: str) -> BriefResult | RunSummary:
     run = repository.get_run(run_id) if "\x00" not in run_id else None
-    if run is None:
+    if run is None or run.workspace != "user" or not run.options.verify:
         raise WorkbenchError("not_found", message="Không tìm thấy phiên tổng hợp.")
     if run.status == "completed":
         return Workbench(repository).brief_result(run)

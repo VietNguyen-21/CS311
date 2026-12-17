@@ -201,7 +201,8 @@ class Workbench:
         if {"provider", "model"} & supplied and any(name.lower() == "x-llm-api-key" for name in headers):
             raise WorkbenchError("invalid_request", status=400)
         credentials = self.credentials_from_headers(headers)
-        if not self.dev_mode and supplied & DEV_OPTIONS:
+        dev_run = request.workspace == "dev" or bool(supplied & DEV_OPTIONS) or credentials.has_llm
+        if not self.dev_mode and dev_run:
             raise WorkbenchError("option_not_allowed")
         now = self.clock().astimezone(UTC)
         web_inputs = tuple(item for item in request.inputs if isinstance(item, WebInput))
@@ -230,6 +231,7 @@ class Workbench:
             created_at=now,
             profile=request.profile.to_profile(),
             options=options,
+            workspace="dev" if dev_run else "user",
             mode=mode,
             backend=backend,
             verification_backend=verifier,
@@ -303,6 +305,7 @@ class Workbench:
                 stage = None
                 pipeline = Pipeline(articles, run.profile, run.options, credentials, session=session)
                 pipeline.run.run_id = run.run_id
+                pipeline.run.workspace = run.workspace
                 pipeline.run.created_at = run.created_at
                 pipeline.run.llm_provider_host = run.llm_provider_host
                 pipeline.run.llm_model = run.llm_model

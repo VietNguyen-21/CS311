@@ -349,11 +349,11 @@ export function useAccountSync({
         if (!token || signal.aborted) return null;
         const detail = await getMyRunDetail(token, runId, signal);
         if (signal.aborted) return null;
-        if ("items" in detail && detail.status === "completed") {
+        if ("items" in detail && detail.status === "completed" && detail.workspace === "user" && detail.verified) {
           return detail;
         }
         callbacksRef.current.onNotify(
-          "Phiên này chưa hoàn tất nên không có bản tin để mở lại.",
+          "Phiên này không có bản tin đã kiểm chứng trong không gian Người dùng.",
         );
         return null;
       } catch (error: unknown) {

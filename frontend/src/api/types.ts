@@ -165,6 +165,7 @@ export interface BriefOptions {
 }
 
 export interface BriefRequest {
+  workspace?: "user" | "dev";
   profile: ProfileInput;
   inputs: BriefInput[];
   options?: BriefOptions;
@@ -236,6 +237,7 @@ export interface Trace {
 }
 
 export interface BriefResult {
+  workspace?: "user" | "dev" | null;
   run_id: string;
   created_at: string;
   status: "completed";

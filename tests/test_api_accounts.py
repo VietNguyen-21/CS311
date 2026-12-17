@@ -152,6 +152,27 @@ def test_account_storage_failure_is_sanitized(client, accounts, monkeypatch):
     assert "private diagnostic" not in response.text
 
 
+def test_user_history_excludes_dev_runs_even_after_dev_mode_is_disabled(client, accounts, monkeypatch):
+    _, alice, _ = accounts
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    dev_runs = []
+    for payload in (brief_payload() | {"workspace": "dev"}, brief_payload(options={"verify": False})):
+        response = client.post("/api/briefs/stream", headers=alice, json=payload)
+        assert response.status_code == 200
+        dev_runs.append(dict(parse_sse(response.text))["result"]["run_id"])
+    user_run = client.post("/api/briefs/stream", headers=alice, json=brief_payload())
+    user_id = dict(parse_sse(user_run.text))["result"]["run_id"]
+    for dev_mode in ("true", "false"):
+        monkeypatch.setenv("VERIBRIEF_DEV_MODE", dev_mode)
+        history = client.get("/api/me/runs", headers=alice, params={"limit": 1}).json()
+        assert [item["run_id"] for item in history["items"]] == [user_id]
+        assert history["next_cursor"] is None
+        for run_id in dev_runs:
+            assert_error(client.get(f"/api/me/runs/{run_id}", headers=alice), 404, "not_found")
+    detail = client.get(f"/api/me/runs/{user_id}", headers=alice).json()
+    assert detail["workspace"] == "user" and detail["verified"] is True
+
+
 def test_migration_enforces_account_owner_scope_and_feedback_run_ownership():
     migration = Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "0001_init.sql"
     sql = " ".join(migration.read_text(encoding="utf-8").lower().split())
