@@ -722,6 +722,12 @@ class Pipeline:
     def _passes_verification(self, claim: Claim) -> bool:
         return claim.verdict == "supported" and validate_evidence(claim, self.by_id)
 
+    def _insufficient_budget_after_verifier_retry(self, calls_needed: int) -> bool:
+        return (
+            any(record.get("verifier_retry_claims") for record in self.engine.records)
+            and self.session.calls + calls_needed > self.session.credentials.max_calls
+        )
+
     def _verify_live_claims(self) -> None:
         claims = [c for item in self.run.items for c in item.claims]
         if not claims:
@@ -761,8 +767,10 @@ class Pipeline:
             record.get("blocked_claim_count") for record in self.engine.records[record_start:]
         ):
             self.run.warnings.append(warning)
+        # A live edit needs enough budget for both the edit and its evidence check.
+        can_revise = not self._insufficient_budget_after_verifier_retry(2)
         return {
-            "needs_revision": needs and self.rounds < self.options.max_rounds,
+            "needs_revision": needs and self.rounds < self.options.max_rounds and can_revise,
             "message": f"Source comparison pass {self.rounds + 1}; revision required={needs}",
         }
 
@@ -808,18 +816,21 @@ class Pipeline:
         items = [item for item in self.run.items if item.claims]
         if not items:
             return
-        response = self.session.structured(
-            "translation",
-            "Translate the verified English sentences for each item to Vietnamese. "
-            "Return results keyed by the supplied item IDs. Preserve names, numbers and caveats exactly. "
-            "Add no facts.",
-            {"items": {item.id: {"verified_english": item.summary} for item in items}},
-            BatchTranslationOutput,
-        )
+        translations = {}
+        if not self._insufficient_budget_after_verifier_retry(1):
+            response = self.session.structured(
+                "translation",
+                "Translate the verified English sentences for each item to Vietnamese. "
+                "Return results keyed by the supplied item IDs. Preserve names, numbers and caveats exactly. "
+                "Add no facts.",
+                {"items": {item.id: {"verified_english": item.summary} for item in items}},
+                BatchTranslationOutput,
+            )
+            translations = response.items
         translated = 0
         for item in items:
-            if item.id in response.items:
-                item.translation = response.items[item.id].translation
+            if item.id in translations:
+                item.translation = translations[item.id].translation
                 translated += 1
         if translated < len(items):
             self.run.warnings.append(f"Vietnamese translation omitted {len(items) - translated} stories.")

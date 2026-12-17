@@ -23,6 +23,7 @@ STORIES = {
     "orbit": ("The Orbit compiler improved build times.", "The changes landed in the beta release."),
 }
 BLOCK_REASON = "Invalid or omitted verifier pointer; blocked"
+BLOCK_WARNING = "The verifier blocked claims with missing, duplicate or invalid source decisions."
 
 
 def completion(output):
@@ -53,10 +54,10 @@ def live_pipeline():
     ]
     profile = Profile(id="tech", name="Technology", interests=["technology"])
 
-    def run(handler):
+    def run(handler, *, credentials=CREDS):
         options = BriefOptions(language="vi").to_run_options(NOW)
-        with closing(ProviderSession(CREDS, transport=httpx.MockTransport(handler))) as session:
-            pipeline = Pipeline(articles, profile, options, CREDS, session)
+        with closing(ProviderSession(credentials, transport=httpx.MockTransport(handler))) as session:
+            pipeline = Pipeline(articles, profile, options, credentials, session)
             result = pipeline.execute(include_diagnostics=True)
             assert result.status == "completed", result.error
             return result
@@ -125,6 +126,7 @@ def test_default_live_pipeline_uses_five_calls_across_multiple_items(live_pipeli
     result = live_pipeline(handler)
     assert [u.stage for u in result.usage] == ["single_agent_writer", "verify", "editor", "verify", "translation"]
     assert result.metrics["api_calls"] == 5
+    assert [r["verifier_retry_claims"] for r in result.decisions if r["stage"] == "verification"] == [0, 0]
     first_pass, second_pass = verifier_claim_ids
     assert rejected_draft in first_pass and rejected_draft not in second_pass
     by_article = {item.article_ids[0]: item for item in result.items}
@@ -159,11 +161,14 @@ def test_live_verifier_blocks_only_defective_claim_and_keeps_valid_claims(live_p
         if schema == "VerificationOutput":
             verifier_calls += 1
             sources = {source["article_id"]: source for source in data["sources"]}
+            if verifier_calls == 2:
+                assert sources.keys() == {"atlas"}
+                assert [(c["text"], c["article_ids"]) for c in data["claims"]] == [(target, ["atlas"])]
             decisions = []
             for claim in data["claims"]:
                 decision = supported_decision(claim, sources)
                 if claim["text"] == target:
-                    assert verifier_calls == 1 and claim["article_ids"] == ["atlas"]
+                    assert verifier_calls in {1, 2} and claim["article_ids"] == ["atlas"]
                     if fault == "omitted":
                         continue
                     pointer = decision["evidence"][0]
@@ -200,7 +205,7 @@ def test_live_verifier_blocks_only_defective_claim_and_keeps_valid_claims(live_p
         pytest.fail(f"Unexpected stage schema: {schema}")
 
     result = live_pipeline(handler)
-    assert verifier_calls == 2
+    assert verifier_calls == 3
     items = {item.article_ids[0]: item for item in result.items}
     valid, blocked = items["atlas"].initial_claims
     assert valid.verdict == "supported" and valid.confidence == 0.9
@@ -211,10 +216,76 @@ def test_live_verifier_blocks_only_defective_claim_and_keeps_valid_claims(live_p
     assert items["atlas"].summary == valid.text and items["atlas"].claims == [valid]
     assert all(item.summary == " ".join(STORIES[aid]) for aid, item in items.items() if aid != "atlas")
     assert result.metrics["published_claim_count"] == 5
-    assert [r["blocked_claim_count"] for r in result.decisions if r["stage"] == "verification"] == [1, 0]
-    assert sum("verifier blocked claims" in warning for warning in result.warnings) == 1
+    records = [r for r in result.decisions if r["stage"] == "verification"]
+    assert [(r["blocked_claim_count"], r["verifier_retry_claims"]) for r in records] == [(1, 1), (0, 0)]
+    assert result.warnings.count(BLOCK_WARNING) == 1
     assert sum("translation omitted 1" in warning for warning in result.warnings) == 1
     assert not items["ember"].translation and items["atlas"].translation and items["orbit"].translation
+
+
+@pytest.mark.parametrize("retry_result", ["recovered", "http_error", "budget"])
+def test_verifier_retries_only_blocked_claims_and_keeps_first_pass_on_error(live_pipeline, retry_result):
+    omitted = STORIES["atlas"][1]
+    out_of_range = STORIES["ember"][1]
+    blocked = {omitted, out_of_range}
+    first_claims = []
+    first_sources = {}
+    prompts = []
+    final_claims = [text for parts in STORIES.values() for text in parts]
+    if retry_result != "recovered":
+        final_claims = [text for text in final_claims if text not in blocked]
+
+    def handler(request):
+        schema, data = request_data(request)
+        if schema == "BatchOutput":
+            return completion({"items": [
+                {"article_id": a["article_id"], "summary": a["text"]} for a in data["articles"]
+            ]})
+        if schema == "VerificationOutput":
+            prompts.append(json.loads(request.content)["messages"][0]["content"])
+            sources = {source["article_id"]: source for source in data["sources"]}
+            decisions = [supported_decision(c, sources) for c in data["claims"]]
+            if len(prompts) == 1:
+                first_claims.extend(data["claims"])
+                first_sources.update(sources)
+                by_text = {claim["text"]: decision for claim, decision in zip(first_claims, decisions, strict=True)}
+                by_text[out_of_range]["evidence"][0]["sentence_id"] = 2
+                return completion({"decisions": [row for text, row in by_text.items() if text != omitted]})
+            if len(prompts) == 2:
+                assert prompts[1] == prompts[0]
+                assert data["claims"] == [c for c in first_claims if c["text"] in blocked]
+                assert sources == {aid: first_sources[aid] for aid in ("atlas", "ember")}
+                if retry_result == "http_error":
+                    return httpx.Response(400)
+                assert retry_result == "recovered"
+            else:
+                assert retry_result == "http_error" and len(prompts) == 3
+                assert {c["text"] for c in data["claims"]} == set(final_claims)
+            return completion({"decisions": decisions})
+        if schema == "BatchEditOutput":
+            assert retry_result == "http_error"
+            return completion({"items": {}})
+        if schema == "BatchTranslationOutput":
+            return completion({"items": {item_id: {"translation": "Bản dịch."} for item_id in data["items"]}})
+        pytest.fail(f"Unexpected stage schema: {schema}")
+
+    credentials = CREDS.model_copy(update={"max_calls": 2}) if retry_result == "budget" else CREDS
+    result = live_pipeline(handler, credentials=credentials)
+    assert len(prompts) == {"recovered": 2, "http_error": 3, "budget": 1}[retry_result]
+    first_record = next(r for r in result.decisions if r["stage"] == "verification")
+    assert first_record["verifier_retry_claims"] == 2
+    assert first_record["blocked_claim_count"] == (0 if retry_result == "recovered" else 2)
+    assert result.warnings.count(BLOCK_WARNING) == (0 if retry_result == "recovered" else 1)
+    published = [c for item in result.items for c in item.claims]
+    assert {c.text for c in published} == set(final_claims)
+    assert result.metrics["published_claim_count"] == len(final_claims)
+    for item in result.items:
+        for claim in item.claims:
+            (evidence,) = claim.evidence
+            assert evidence.quote == STORIES[evidence.article_id][evidence.sentence_id] == claim.text
+    if retry_result == "budget":
+        assert "Vietnamese translation omitted 3 stories." in result.warnings
+        assert result.metrics["api_calls"] == 2
 
 
 class Output(BaseModel):

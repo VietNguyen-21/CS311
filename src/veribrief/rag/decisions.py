@@ -298,7 +298,27 @@ class DecisionEngine:
 
     def _verify_llm(
         self, claims: list[Claim], articles: list[Article], scope: dict[str, set[str]] | None,
-    ) -> tuple[list[Claim], int]:
+    ) -> tuple[list[Claim], int, int]:
+        result, blocked = self._verify_llm_batch(claims, articles, scope)
+        if not blocked:
+            return result, 0, 0
+
+        retry_claims = [claims[i] for i in blocked]
+        retry_articles = articles
+        if scope is not None:
+            allowed = {aid for claim in retry_claims for aid in scope.get(claim.id, ())}
+            retry_articles = [article for article in articles if article.id in allowed]
+        try:
+            retried, still_blocked = self._verify_llm_batch(retry_claims, retry_articles, scope)
+        except ProviderError:
+            return result, len(blocked), len(retry_claims)
+        for i, claim in zip(blocked, retried, strict=True):
+            result[i] = claim
+        return result, len(still_blocked), len(retry_claims)
+
+    def _verify_llm_batch(
+        self, claims: list[Claim], articles: list[Article], scope: dict[str, set[str]] | None,
+    ) -> tuple[list[Claim], list[int]]:
         source_sentences = {a.id: sentences(a.content)[:100] for a in articles}
         scope_instructions = (
             " Use 0-based sentence IDs and cite only the article IDs listed for each claim."
@@ -334,8 +354,8 @@ class DecisionEngine:
                 decisions[claim_id].append(row)
         amap = {a.id: a for a in articles}
         result = []
-        blocked = 0
-        for claim in claims:
+        blocked = []
+        for i, claim in enumerate(claims):
             matches = decisions[claim.id]
             allowed = amap if scope is None else scope.get(claim.id, ())
             try:
@@ -349,7 +369,7 @@ class DecisionEngine:
                 or len(pointers) != len(set(pointers))
                 or any(aid not in allowed or sid >= len(source_sentences.get(aid, ())) for aid, sid in pointers)
             ):
-                blocked += 1
+                blocked.append(i)
                 result.append(claim.model_copy(update={
                     "verdict": "unclear",
                     "confidence": 0.0,
@@ -381,8 +401,9 @@ class DecisionEngine:
         if backend == "local":
             result = [local_verify(c, articles) for c in claims]
         elif backend == "llm":
-            result, blocked = self._verify_llm(claims, articles, scope)
+            result, blocked, retried = self._verify_llm(claims, articles, scope)
             diagnostics["blocked_claim_count"] = blocked
+            diagnostics["verifier_retry_claims"] = retried
         elif backend == "jev":
             result = []
             for claim in claims:
