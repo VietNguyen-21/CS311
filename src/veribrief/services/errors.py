@@ -30,6 +30,7 @@ _ERRORS = {
     "storage_unavailable": (503, "Kho dữ liệu hiện không khả dụng."),
     "timeout": (500, "The brief exceeded the run deadline."),
     "unauthorized": (401, "Yêu cầu chưa được xác thực."),
+    "invalid_token": (401, "Phiên đăng nhập không hợp lệ hoặc đã hết hạn."),
 }
 
 

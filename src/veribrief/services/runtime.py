@@ -18,6 +18,7 @@ from veribrief.storage.memory import MemoryRepository
 from veribrief.storage.postgres import SupabasePostgresRepository
 from veribrief.storage.sqlite import SQLiteRepository
 
+from .auth import AuthenticatedUser, auth_issuer
 from .errors import WorkbenchError
 from .refresh import refresh_corpus
 from .workbench import Workbench
@@ -36,11 +37,15 @@ def _dev_repository(clock: Callable[[], datetime] = utcnow) -> SQLiteRepository:
 
 @contextmanager
 def _postgres_session(
-    url: str, *, scope: Literal["reader", "cron"], clock: Callable[[], datetime]
+    url: str, *, scope: Literal["reader", "cron", "user"], clock: Callable[[], datetime],
+    user: AuthenticatedUser | None = None,
 ) -> Iterator[SupabasePostgresRepository]:
+    identity = {"owner_id": user.owner_id, "jwt_claims": user.claims} if user is not None else {}
     with ExitStack() as stack:
         try:
-            repository = stack.enter_context(SupabasePostgresRepository.connect(url, scope=scope, clock=clock))
+            repository = stack.enter_context(
+                SupabasePostgresRepository.connect(url, scope=scope, clock=clock, **identity)
+            )
         except (ValueError, psycopg.Error):
             raise WorkbenchError("storage_unavailable") from None
         yield repository
@@ -49,20 +54,25 @@ def _postgres_session(
 @contextmanager
 def brief_session(
     *,
+    user: AuthenticatedUser | None = None,
     fetcher_factory: Callable[[], SafeFetcher] = SafeFetcher,
     provider_transport: httpx.BaseTransport | None = None,
     clock: Callable[[], datetime] = utcnow,
 ) -> Iterator[Workbench]:
     dev = dev_mode()
     url = os.environ.get("DATABASE_URL")
+    scope: Literal["user", "reader"] | None = None
     if url:
-        storage = _postgres_session(url, scope="reader", clock=clock)
+        scope = "user" if user is not None else "reader"
+        storage = _postgres_session(url, scope=scope, clock=clock, user=user)
+    elif user is not None:
+        raise WorkbenchError("storage_unavailable")
     else:
         storage = _dev_repository(clock) if dev else nullcontext(MemoryRepository(clock=clock))
     with storage as repository:
         yield Workbench(
             repository,
-            repository_scope="reader" if url else None,
+            repository_scope=scope,
             dev_mode=dev,
             deployed=True,
             fetcher_factory=fetcher_factory,
@@ -70,6 +80,18 @@ def brief_session(
             clock=clock,
             run_timeout_s=float(os.environ.get("VERIBRIEF_RUN_TIMEOUT_S", "55")),
         )
+
+
+@contextmanager
+def account_session(user: AuthenticatedUser) -> Iterator[SupabasePostgresRepository]:
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise WorkbenchError("storage_unavailable")
+    try:
+        with _postgres_session(url, scope="user", user=user, clock=utcnow) as repository:
+            yield repository
+    except psycopg.Error:
+        raise WorkbenchError("storage_unavailable") from None
 
 
 def refresh_shared_corpus() -> dict:
@@ -102,7 +124,7 @@ def health() -> dict:
                 status = "ok"
         except Exception:
             status = "unavailable"
-    return {
+    result = {
         "status": "degraded" if status == "unavailable" else "ok",
         "version": version("veribrief"),
         "dev_mode": dev,
@@ -111,6 +133,9 @@ def health() -> dict:
         "db_configured": bool(url),
         "llm": _llm_health(dev),
     }
+    if not dev:
+        result["auth"] = {"enabled": auth_issuer() is not None}
+    return result
 
 
 def _llm_health(dev: bool) -> dict:

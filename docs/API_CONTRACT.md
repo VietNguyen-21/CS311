@@ -15,7 +15,7 @@
 | Timestamps | ISO-8601 UTC with offset, e.g. `2026-12-15T08:00:00Z`; naive inputs → `422 invalid_request` |
 | IDs | Opaque strings (`run_…`, `item_…`, `cl_…`, `a_…`) |
 | Unknown fields | Rejected (`extra="forbid"`, same as `Record`) → `422 invalid_request` |
-| Auth (Wave 1) | None. Wave 2 adds Supabase JWT (§9). |
+| Auth | Supabase JWT cho tuyến cá nhân và tùy chọn cho luồng tạo bản tin (§9). |
 
 **Error envelope** (every non-2xx JSON response and every SSE `error` event payload):
 
@@ -36,7 +36,8 @@
 | 400 | `invalid_llm_endpoint` | `X-LLM-Base-URL` fails `Credentials.valid_endpoint` or the deployed-mode IP guard (§4), or base URL/model sent without key |
 | 400 | `option_not_allowed` | Dev-only option sent while `VERIBRIEF_DEV_MODE` is not `true` (§8) |
 | 400 | `option_unavailable` | Server provider is unavailable, or a dependency for the selected option is unavailable (e.g. `embedding: "sentence_transformer"` on Vercel) |
-| 401 | `unauthorized` | Missing/invalid JWT (Wave 2) or `CRON_SECRET` |
+| 401 | `unauthorized` | Thiếu token ở tuyến cá nhân, hoặc thiếu/sai `CRON_SECRET` |
+| 401 | `invalid_token` | Header xác thực hoặc token Supabase không hợp lệ (§9) |
 | 404 | `not_found` | Unknown route/resource; all `/api/dev/*` routes when dev mode is off |
 | 409 | `export_unverified` | Export of a `verify=false` (dev) run (§8) |
 | 413 | `payload_too_large` | Body > 4 MB, file > 1 MB, or legacy input counts above §2 limits |
@@ -46,7 +47,7 @@
 | 422 | `no_articles` | Ingestion produced zero valid articles (stream: `stage: "ingest"`) |
 | 500 | `internal_error` | Sanitised unexpected failure |
 | 503 | `cron_unavailable` | Chưa cấu hình `CRON_SECRET` |
-| 503 | `storage_unavailable` | Kho Supabase chưa sẵn sàng cho cron hoặc không đọc được dữ liệu trước khi mở luồng SSE |
+| 503 | `storage_unavailable` | Kho Supabase chưa sẵn sàng cho cron, tuyến cá nhân hoặc luồng SSE trước khi bắt đầu |
 | — (SSE) | `provider_error`, `pipeline_error`, `timeout`, `cancelled` | Failures after the stream started (§3) |
 
 Validation errors detected **before** the first SSE byte are returned as plain JSON with the HTTP status above. After
@@ -119,7 +120,7 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
 
 | Item | Value |
 | :--- | :--- |
-| Auth | None (Wave 2: optional JWT → run persisted with `owner_id`) |
+| Auth | Có thể gửi `Authorization: Bearer <access_token>` để lưu phiên theo tài khoản (§9). |
 | Request headers | `Content-Type: application/json` or `multipart/form-data`; `Accept: text/event-stream`; optional `X-LLM-Api-Key`, `X-LLM-Base-URL`, `X-LLM-Model` (§4) |
 | Response | `200`, `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`, `X-Accel-Buffering: no` |
 
@@ -360,8 +361,8 @@ To avoid two formatters, Markdown is rendered once by the `services` exporter an
   no published claims are listed as withheld with no text. No pre-verification text, no `contradicted_claims`, no keys.
 - `verify=false` (dev) runs cannot be exported: `export_markdown` is empty, the UI disables export, and the
   server export returns `409 export_unverified`.
-- Wave 2 adds `GET /api/briefs/{run_id}/export?format=md|json` for persisted history (§9), using the same exporter
-  on `services.public_run(run)`.
+- Để xuất phiên đã lưu, trình duyệt lấy `BriefResult` từ `GET /api/me/runs/{run_id}` (§9) và dùng
+  cùng quy tắc xuất Markdown hoặc JSON.
 
 ## 7. Ops
 
@@ -372,10 +373,11 @@ Auth none. Response `200`:
 {"status": "ok", "version": "0.1.0", "dev_mode": false,
  "modes": {"local": true, "byok": true, "llm_crawl": "byok_only"},
  "storage": {"backend": "supabase", "status": "ok"}, "db_configured": true,
- "llm": {"server_ai": true}}
+ "llm": {"server_ai": true}, "auth": {"enabled": true}}
 ```
 
 In User mode, `llm` contains only `server_ai: bool`, which is true when the default is usable or `local`.
+Ở chế độ Người dùng, `auth.enabled` cho biết máy chủ đã cấu hình địa chỉ HTTPS `SUPABASE_URL` để xác thực JWT.
 In Dev mode, `llm` has this shape:
 
 ```json
@@ -469,37 +471,42 @@ kể từ `fetched_at`. Lệnh giữ cấu hình của nguồn dùng chung đã 
 ngoại tuyến và in số nguồn trong danh mục. Sau khi thêm nguồn, chạy `veribrief refresh` để tải bài.
 Trên Supabase, migration cho phép `veribrief_reader` đọc các nguồn dùng chung (`owner_id IS NULL`).
 
-## 9. Wave 2 (contract sketch)
+## 9. Tài khoản Supabase và dữ liệu cá nhân (Wave 2)
 
-- **Auth:** `Authorization: Bearer <Supabase access token (JWT)>`, verified against Supabase JWKS. Repository calls run
-  with the user's JWT so RLS (`owner_id = auth.uid()`) applies. RLS-bypassing connections
-  (`SUPABASE_SERVICE_ROLE_KEY` or table owner) are used **only** by `/api/cron/refresh`.
-  **JWT verification (binding):** tokens are verified with Supabase JWKS — fetch the project JWKS, look up the signing
-  key by the token header `kid`, verify the RS256 signature, and require `iss` to be the Supabase project issuer
-  (`https://<project-ref>.supabase.co/auth/v1`) and `aud` to be `authenticated` (plus a valid `exp`). The JWKS is
-  cached in memory; on an unknown `kid` the cache is refreshed once and the lookup retried before rejecting with
-  `401 unauthorized`. No shared-secret (`SUPABASE_JWT_SECRET`) fallback.
-  Anonymous briefs (§3) keep working without auth on a per-request `MemoryRepository`; nothing from them is written
-  to Postgres or added to history.
-- **Persistence:** an authenticated run is stored once at its terminal state as `services.public_run(run)` (strips
-  `decisions`, `initial_claims`, pre-finalize `summary`); history and export read the same projection.
-- **Endpoints** (all `401` without JWT; other users' rows → `404`, never `403`, to avoid id probing):
+Gửi `Authorization: Bearer <access_token>` đến các tuyến `/api/me/*`. Máy chủ dùng
+`${SUPABASE_URL}/auth/v1/.well-known/jwks.json` để tra khóa theo `kid` và kiểm tra chữ ký ES256 hoặc RS256.
+Máy chủ kiểm tra `iss = ${SUPABASE_URL}/auth/v1`, đối tượng nhận `authenticated`, `sub` là UUID,
+`exp` và `nbf` (nếu có), với dung sai đồng hồ 60 giây. Bộ khóa có hiệu lực 10 phút trong bộ nhớ.
+Khi không tìm thấy `kid` trong bộ khóa còn hiệu lực, máy chủ tải lại một lần cho yêu cầu đó.
 
-| Method + path | Body / query | Response |
+Tuyến cá nhân trả `401 unauthorized` khi thiếu header xác thực. Cả tuyến cá nhân và tuyến tạo bản tin
+trả `401 invalid_token` khi header hoặc token không hợp lệ. Phản hồi từ tuyến cá nhân có
+`Cache-Control: no-store`. Truy vấn dữ liệu chạy dưới quyền `authenticated`,
+với `owner_id` lấy từ `sub` đã xác thực. ID của người khác cho kết quả giống ID không tồn tại (`404 not_found`).
+
+Máy chủ lưu phiên đã đăng nhập ở trạng thái cuối cùng dưới `owner_id = sub` và chỉ lưu bản công khai
+của kết quả. Phiên ẩn danh trên Supabase đọc bài viết dùng chung và không xuất hiện trong lịch sử.
+Khi chưa cấu hình `DATABASE_URL`, luồng ẩn danh vẫn dùng kho cục bộ.
+
+| Phương thức và đường dẫn | Nội dung hoặc tham số | Phản hồi |
 | :--- | :--- | :--- |
-| `GET /api/profiles` | — | `list[Profile]` |
-| `POST /api/profiles` | `ProfileInput` | `201 Profile` |
-| `PATCH /api/profiles/{id}` · `DELETE /api/profiles/{id}` | partial `ProfileInput` | `200 Profile` · `204` |
-| `GET /api/sources` · `POST /api/sources` | `SourceInput = {kind: "rss"\|"github"\|"arxiv"\|"web", locator: str, retention_hours?: int}` | `list[Source]` · `201 Source` |
-| `DELETE /api/sources/{id}` | — | `204` |
-| `POST /api/briefs/stream` | `BriefRequest` + `profile_id?`, `use_stored_corpus: bool` | SSE (§3); run persisted with `owner_id` |
-| `GET /api/briefs?limit=&cursor=` | — | `{items: [{run_id, created_at, status, supported_count, contradicted_count}], next_cursor}` (keyset on `created_at desc, run_id desc`) |
-| `GET /api/briefs/{run_id}` | — | `BriefResult`; purged articles → `SourceView.source_expired: true`, `source_sentences: []`, metadata fields nullable (§3.3) |
-| `GET /api/briefs/{run_id}/export?format=md\|json` | — | `text/markdown` or `application/json`, same rules as §6 |
+| `GET /api/me/profile` | — | `200 list[Profile]` |
+| `PUT /api/me/profile` | `ProfileInput` (§5); tên mặc định là «Bản tin của tôi» | `200 Profile`; cập nhật hoặc tạo theo `id` |
+| `GET /api/me/sources` | — | `200 list[Source]`; các nguồn cá nhân |
+| `POST /api/me/sources` | `{kind, locator, retention_hours?, name?, enabled?}` | `201 Source`; lưu theo `kind` và `locator`, giữ ID nếu nguồn đã tồn tại |
+| `DELETE /api/me/sources/{source_id}` | — | `204`; `source_id` là UUID |
+| `GET /api/me/runs?limit=&cursor=` | `limit` mặc định 20, từ 1 đến 100 | `200 {items: list[RunSummary], next_cursor: string \| null}` |
+| `GET /api/me/runs/{run_id}` | — | `200 BriefResult` khi hoàn tất, `200 RunSummary` ở các trạng thái còn lại |
 
-`Source` = `{id, kind, locator, retention_hours, name, enabled, shared}`; `locator` is an https URL (`rss`/`web`),
-`owner/repo` (`github`) or a category such as `cs.CL` (`arxiv`); `retention_hours > 0`, omitted = system default.
-Field → column → method mapping: `docs/STORAGE_DESIGN.md` §4.
+`Source` gồm `id, kind, locator, retention_hours, name, enabled, shared`. `locator` nhận URL HTTP(S)
+cho `rss` hoặc `web`, `owner/repo` cho `github`, hoặc danh mục như `cs.CL` cho `arxiv`.
+`retention_hours` là số nguyên dương và mặc định theo hệ thống. `name` dài tối đa 100 ký tự và mặc định là chuỗi rỗng,
+`enabled` mặc định là `true`. Máy chủ tạo `id` và xác định quyền sở hữu.
+
+`RunSummary` gồm `run_id, created_at, status, supported_count, contradicted_count`. Lịch sử xếp theo
+`created_at desc, run_id desc`. Gửi nguyên `next_cursor` để lấy trang tiếp theo. Giá trị `null`
+đánh dấu trang cuối. Nếu bài nguồn không còn trong kho khi mở lại, `source_expired` là `true` và
+`source_sentences` là danh sách rỗng (§3.3).
 
 ## 10. Sequence Diagram — SSE Brief Flow
 

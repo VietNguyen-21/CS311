@@ -254,9 +254,10 @@ class _SQLRepository(ABC):
                 sources.append(source.model_copy(update={"id": raw_id}))
             return sources
 
-    def upsert_source(self, source: Source) -> None:
+    def upsert_source(self, source: Source) -> Source:
         with self._transaction(write=True) as execute:
-            self._save_source_by_locator(execute, source, self._source_params(source))
+            source_id = self._save_source_by_locator(execute, source, self._source_params(source))
+            return source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
 
     def _source_params(self, source: Source) -> tuple:
         return (
@@ -270,18 +271,20 @@ class _SQLRepository(ABC):
             self._time(self._clock()),
         )
 
-    def _save_source_by_locator(self, execute: _Execute, source: Source, values: tuple) -> None:
+    def _save_source_by_locator(self, execute: _Execute, source: Source, values: tuple) -> str:
         saved = execute(
             f"""{_INSERT_SOURCE}
                 select ?, ?, ?, ?, ?, ?, ?, ?
                 where not exists (select 1 from main.sources where id = ?
                                   and (not coalesce({_OWNED}, false) or kind <> ? or locator <> ?))
                 on conflict ({self._conflict_owner}, kind, locator) do update set
-                    retention_hours = excluded.retention_hours, name = excluded.name, enabled = excluded.enabled""",
+                    retention_hours = excluded.retention_hours, name = excluded.name, enabled = excluded.enabled
+                returning id""",
             (*values, source.id, *self._owner_params, source.kind, source.locator),
-        ).rowcount
-        if not saved:
+        ).fetchone()
+        if saved is None:
             raise ValueError(_SOURCE_ID_CONFLICT)
+        return str(saved[0])
 
     def delete_source(self, source_id: str) -> bool:
         with self._transaction(write=True) as execute:

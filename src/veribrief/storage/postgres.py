@@ -113,7 +113,7 @@ class SupabasePostgresRepository(_SQLRepository):
         with self._transaction(write=True) as execute:
             self._save_run(execute, public_snapshot(run))
 
-    def upsert_source(self, source: Source) -> None:
+    def upsert_source(self, source: Source) -> Source:
         with self._transaction(write=True) as execute:
             values = self._source_params(source)
             # The primary-key arbiter also checks IDs of rows that RLS hides from SELECT.
@@ -127,8 +127,8 @@ class SupabasePostgresRepository(_SQLRepository):
                     raise
                 execute("rollback to savepoint source_id", ())
                 execute("release savepoint source_id", ())
-                self._save_source_by_locator(execute, source, values)
-                return
+                source_id = self._save_source_by_locator(execute, source, values)
+                return source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
             execute("release savepoint source_id", ())
             if not inserted:
                 updated = execute(
@@ -146,6 +146,7 @@ class SupabasePostgresRepository(_SQLRepository):
                 ).rowcount
                 if not updated:
                     raise ValueError(_SOURCE_ID_CONFLICT)
+            return source.model_copy(update={"shared": self._owner_id is None})
 
     @contextmanager
     def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:

@@ -48,7 +48,7 @@ class FakeConnection:
     def execute(self, sql, params=None):
         sql = " ".join(sql.lower().split())
         self.transactions[-1].append((sql, params))
-        self.result = (params[0],) if sql.endswith("returning uid") else None
+        self.result = (params[0],) if sql.endswith(("returning uid", "returning id")) else None
         return self
 
     def fetchone(self):

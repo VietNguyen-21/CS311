@@ -162,14 +162,16 @@ class MemoryRepository:
                 if owner is None or owner == self._owner_id
             ]
 
-    def upsert_source(self, source: Source) -> None:
+    def upsert_source(self, source: Source) -> Source:
         key = self._owner_id, source.kind, source.locator
         with self._lock:
             if any(other != key and row.id == source.id for other, row in self._sources.items()):
                 raise ValueError(_SOURCE_ID_CONFLICT)
             previous = self._sources.get(key)
             source_id = previous.id if previous is not None else source.id
-            self._sources[key] = source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
+            saved = source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
+            self._sources[key] = saved
+            return saved.model_copy()
 
     def delete_source(self, source_id: str) -> bool:
         with self._lock:

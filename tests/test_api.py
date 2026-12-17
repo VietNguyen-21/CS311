@@ -45,8 +45,8 @@ def install_fakes(monkeypatch, *, fetcher_factory=None, provider_transport=None)
         kwargs["fetcher_factory"] = fetcher_factory
 
     @contextmanager
-    def fake_session(**_ignored):
-        with _REAL_BRIEF_SESSION(**kwargs) as workbench:
+    def fake_session(**session_options):
+        with _REAL_BRIEF_SESSION(**(session_options | kwargs)) as workbench:
             yield workbench
 
     monkeypatch.setattr(services, "brief_session", fake_session)
@@ -320,7 +320,8 @@ def test_disconnect_during_fetch_saves_cancelled_run(client, monkeypatch, tmp_pa
     monkeypatch.setattr(runtime, "SQLiteRepository", TrackedRepository)
 
     @contextmanager
-    def held_session():
+    def held_session(*, user):
+        assert user is None
         with _REAL_BRIEF_SESSION(fetcher_factory=HeldFetcher) as workbench:
             if abort == "send-failure":
                 workbench.keepalive_s = 0.05
@@ -805,7 +806,11 @@ def test_explicit_local_default_ignores_server_env_key(client, monkeypatch):
 def assert_health(response, *, dev_mode, backend, storage_status, db_configured):
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"status", "version", "dev_mode", "modes", "storage", "db_configured", "llm"}
+    expected = {"status", "version", "dev_mode", "modes", "storage", "db_configured", "llm"}
+    if not dev_mode:
+        expected.add("auth")
+        assert body["auth"] == {"enabled": False}
+    assert set(body) == expected
     assert body["version"] == version("veribrief") and body["dev_mode"] is dev_mode
     assert body["modes"] == {"local": True, "byok": True, "llm_crawl": "byok_only"}
     assert set(body["storage"]) == {"backend", "status"}
