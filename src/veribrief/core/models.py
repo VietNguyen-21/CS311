@@ -7,7 +7,15 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+)
 
 from .text import normalize
 
@@ -199,6 +207,16 @@ class Trace(Record):
     message: str
     duration_ms: float
     timestamp: datetime = Field(default_factory=utcnow)
+    code: str | None = None
+    error_kind: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler):
+        fields = handler(self)
+        for key in ("code", "error_kind"):
+            if fields.get(key) is None:
+                fields.pop(key, None)
+        return fields
 
 
 RunWorkspace = Literal["user", "dev"]

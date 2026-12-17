@@ -9,6 +9,8 @@ import time
 from asyncio import CancelledError
 from collections.abc import Mapping
 from contextvars import ContextVar
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from threading import Event
 from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit
@@ -23,10 +25,12 @@ from veribrief.core.net import RequestBudget, Resolver, pin_request
 
 StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
 ProbeFailure = Literal["auth_failed", "not_found", "unreachable", "timeout", "bad_response"]
+ProviderErrorKind = Literal["provider_error", "rate_limit", "timeout", "schema_error", "http_error", "budget"]
 _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 _QUIET_PROBE = ContextVar("quiet_provider_probe", default=False)
 _ACTIVE_PROVIDER_KEY = ContextVar("active_provider_key", default="")
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
+_MAX_RETRY_AFTER_S = 30.0
 _SIZE_ERROR = "API response exceeded the size limit"
 _ENCODING_ERROR = "API response had invalid content encoding"
 
@@ -82,6 +86,10 @@ for _logger_name in (
 class ProviderError(RuntimeError):
     """Safe error text; never include HTTP response bodies or authorization values."""
 
+    def __init__(self, message: str, *, kind: ProviderErrorKind = "provider_error"):
+        super().__init__(message)
+        self.kind = kind
+
 
 class _ProviderEndpointError(ProviderError):
     pass
@@ -92,8 +100,23 @@ def _usage_counts(data: dict, input_key: str, output_key: str) -> tuple[int | No
     if not isinstance(usage, dict) or any(
         type(usage[key]) is not int or usage[key] < 0 for key in (input_key, output_key) if key in usage
     ):
-        raise ProviderError("API returned invalid usage metadata")
+        raise ProviderError("API returned invalid usage metadata", kind="schema_error")
     return usage.get(input_key), usage.get(output_key)
+
+
+def _retry_after(value: str | None) -> float | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if re.fullmatch(r"[0-9]+", value):
+        return float(value)
+    try:
+        date = parsedate_to_datetime(value)
+        if date.tzinfo is None:
+            date = date.replace(tzinfo=UTC)
+        return max(0.0, date.timestamp() - time.time())
+    except (ValueError, OverflowError, OSError):
+        return None
 
 
 class ProviderSession:
@@ -144,33 +167,52 @@ class ProviderSession:
 
     def _post(self, url: str, key: str, payload: dict) -> dict:
         if self.calls >= self.credentials.max_calls:
-            raise ProviderError("API call limit reached; reduce top-k or raise the configured budget")
-        for attempt in range(3):
-            self._budget.timeout(self.credentials.request_timeout)
-            if self.calls >= self.credentials.max_calls:
-                raise ProviderError("API call limit reached during retry")
-            try:
-                status, body = self._request(url, key, payload)
-            except httpx.HTTPError:
-                if attempt == 2:
-                    raise ProviderError("API connection failed or timed out; check the endpoint") from None
-                self._budget.pause(0.3 * 2**attempt)
-                continue
-            if status in {429, 500, 502, 503, 504, 529} and attempt < 2:
-                self._budget.pause(0.3 * 2**attempt)
-                continue
-            if not 200 <= status < 300:
-                raise ProviderError(f"API returned HTTP {status}; check key, endpoint and model")
-            self._reject_secret_echo(body.decode("utf-8", errors="replace"))
-            try:
-                data = json.loads(body)
-                self._reject_secret_echo(data)
-                if not isinstance(data, dict):
-                    raise ValueError
-            except (ValueError, TypeError):
-                raise ProviderError("API returned invalid JSON") from None
-            return data
-        raise ProviderError("API retry limit reached")
+            raise ProviderError(
+                "API call limit reached; reduce top-k or raise the configured budget", kind="budget",
+            )
+        try:
+            for attempt in range(3):
+                self._budget.timeout(self.credentials.request_timeout)
+                wait = 0.3 * 2**attempt
+                try:
+                    status, body, headers = self._request(url, key, payload)
+                except httpx.TimeoutException:
+                    error = ProviderError("API request timed out", kind="timeout")
+                except httpx.HTTPError:
+                    error = ProviderError("API connection failed; check the endpoint", kind="http_error")
+                else:
+                    if 200 <= status < 300:
+                        return self._decode_response(body)
+                    error = ProviderError(
+                        f"API returned HTTP {status}; check key, endpoint and model",
+                        kind="rate_limit" if status == 429 else "http_error",
+                    )
+                    if status not in {429, 500, 502, 503, 504, 529}:
+                        break
+                    retry_after = _retry_after(headers.get("Retry-After")) if status in {429, 503} else None
+                    if retry_after is not None:
+                        if retry_after > self._budget.timeout(_MAX_RETRY_AFTER_S):
+                            break
+                        wait = retry_after
+                if attempt == 2 or self.calls >= self.credentials.max_calls:
+                    break
+                self._budget.pause(wait)
+        except CancelledError:
+            if self._budget.cancel is not None and self._budget.cancel.is_set():
+                raise
+            raise ProviderError("API request deadline exceeded", kind="timeout") from None
+        raise error from None
+
+    def _decode_response(self, body: bytes) -> dict:
+        self._reject_secret_echo(body.decode("utf-8", errors="replace"))
+        try:
+            data = json.loads(body)
+            self._reject_secret_echo(data)
+            if not isinstance(data, dict):
+                raise ValueError
+        except (ValueError, TypeError, RecursionError):
+            raise ProviderError("API returned invalid JSON", kind="schema_error") from None
+        return data
 
     def probe(self) -> tuple[bool | None, ProbeFailure | None]:
         """Check the model listing with one bounded request."""
@@ -181,7 +223,7 @@ class ProviderSession:
         budget = RequestBudget(deadline, self._budget.cancel)
         token = _QUIET_PROBE.set(True)
         try:
-            status, body = self._request(
+            status, body, _ = self._request(
                 c.llm_base_url + "/models", c.llm_api_key.get_secret_value(), method="GET", budget=budget,
             )
         except (httpx.TimeoutException, CancelledError):
@@ -221,7 +263,7 @@ class ProviderSession:
     def _request(
         self, url: str, key: str, payload: dict | None = None, *,
         method: str = "POST", budget: RequestBudget | None = None,
-    ) -> tuple[int, bytes]:
+    ) -> tuple[int, bytes, httpx.Headers]:
         budget = self._budget if budget is None else budget
         headers = {"Authorization": f"Bearer {key}", "Accept-Encoding": "gzip, identity"}
         extensions = {}
@@ -231,7 +273,9 @@ class ProviderSession:
                     url, self._resolver, ascii_host=httpx.URL(url).raw_host.decode("ascii")
                 )
             except Exception:
-                raise _ProviderEndpointError("API endpoint does not resolve to an allowed address") from None
+                raise _ProviderEndpointError(
+                    "API endpoint does not resolve to an allowed address", kind="http_error",
+                ) from None
         timeout = budget.timeout(self.credentials.request_timeout)
         self.calls += 1
         token = _ACTIVE_PROVIDER_KEY.set(key)
@@ -240,7 +284,8 @@ class ProviderSession:
                 method, url, headers=headers, extensions=extensions, timeout=timeout, json=payload,
             ) as response:
                 budget.timeout(self.credentials.request_timeout)
-                return response.status_code, self._read_body(response, budget) if response.is_success else b""
+                body = self._read_body(response, budget) if response.is_success else b""
+                return response.status_code, body, response.headers
         finally:
             _ACTIVE_PROVIDER_KEY.reset(token)
 
@@ -251,11 +296,11 @@ class ProviderSession:
             check_content_length(response.headers.get("Content-Length"), limit)
             encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
             if encoding not in {"identity", "gzip"}:
-                raise ProviderError(_ENCODING_ERROR)
+                raise ProviderError(_ENCODING_ERROR, kind="schema_error")
             if response.is_stream_consumed:
                 # Mock transports may hand HTTPX a response already buffered and decoded.
                 if len(response.content) > limit or response.num_bytes_downloaded > limit:
-                    raise ProviderError(_SIZE_ERROR)
+                    raise ProviderError(_SIZE_ERROR, kind="schema_error")
                 return response.content
             return read_bounded(
                 response.iter_raw(),
@@ -268,7 +313,7 @@ class ProviderSession:
                 "length": "API response had invalid content length",
                 "size": _SIZE_ERROR,
                 "encoding": _ENCODING_ERROR,
-            }[exc.reason]) from None
+            }[exc.reason], kind="schema_error") from None
 
     def structured(
         self, stage: str, instructions: str, data: Any, schema: type[StructuredOutput], large: bool = False
@@ -306,8 +351,10 @@ class ProviderSession:
             # Inspect all decoded fields before the schema can discard or coerce any of them.
             self._reject_secret_echo(json.loads(content))
             parsed = schema.model_validate_json(content)
-        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
-            raise ProviderError("Model output failed schema validation; nothing was published") from None
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
+            raise ProviderError(
+                "Model output failed schema validation; nothing was published", kind="schema_error",
+            ) from None
         inp, out = _usage_counts(response, "prompt_tokens", "completion_tokens")
         cost = None
         # Larger model has a distinct price: leave unknown instead of applying the small model tariff.
@@ -355,7 +402,7 @@ class ProviderSession:
             if not isinstance(answer, dict):
                 raise TypeError
         except (KeyError, TypeError):
-            raise ProviderError("Jev returned an invalid answer envelope") from None
+            raise ProviderError("Jev returned an invalid answer envelope", kind="schema_error") from None
         inp, out = _usage_counts(response, "input_tokens", "output_tokens")
         self.usage.append(
             Usage(

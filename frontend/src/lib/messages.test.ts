@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { collectDisplayWarnings } from "./messages.ts";
+import { collectDisplayWarnings, formatErrorMessage } from "./messages.ts";
 
 describe("collectDisplayWarnings", () => {
   it("keeps the original language warning alongside the disabled verification warning", () => {
@@ -18,5 +18,38 @@ describe("collectDisplayWarnings", () => {
       ["translation_requires_byok", "Chế độ Local giữ nguyên ngôn ngữ gốc."],
       ["verification_disabled", "Thử nghiệm tắt kiểm chứng: kết quả đầu ra ở trạng thái chưa được kiểm chứng."],
     ]);
+  });
+});
+
+describe("formatErrorMessage", () => {
+  it.each([
+    ["rate_limit", /giới hạn tốc độ \(429\)/i],
+    ["timeout", /quá thời gian chờ/i],
+    ["schema_error", /định dạng cấu trúc/i],
+    ["http_error", /kết nối hoặc phản hồi HTTP/i],
+    ["budget", /giới hạn số lần gọi AI/i],
+  ] as const)("maps provider_error with error_kind=%s to a clear Vietnamese message", (errorKind, pattern) => {
+    const message = formatErrorMessage("provider_error", "raw upstream error", false, errorKind);
+    expect(message).toMatch(pattern);
+    expect(message).not.toContain("raw upstream error");
+  });
+
+  it.each([undefined, null, "", "provider_error", "unknown_kind"] as const)(
+    "falls back to existing provider_error messaging when error_kind is %j",
+    (errorKind) => {
+      const serverFallback = formatErrorMessage("provider_error", "raw", false, errorKind);
+      expect(serverFallback).toBe(formatErrorMessage("provider_error", "raw", false));
+      expect(serverFallback).toContain("Dịch vụ AI máy chủ gặp sự cố");
+
+      const byokFallback = formatErrorMessage("provider_error", "raw", true, errorKind);
+      expect(byokFallback).toBe(formatErrorMessage("provider_error", "raw", true));
+      expect(byokFallback).toContain("BYOK");
+    },
+  );
+
+  it("ignores error_kind for non-provider error codes", () => {
+    expect(formatErrorMessage("invalid_request", "raw", false, "rate_limit")).toBe(
+      formatErrorMessage("invalid_request", "raw", false),
+    );
   });
 });

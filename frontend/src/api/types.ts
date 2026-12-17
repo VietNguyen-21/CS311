@@ -56,6 +56,14 @@ export type ErrorCode =
   | "timeout"
   | "cancelled";
 
+export type ProviderErrorKind =
+  | "rate_limit"
+  | "timeout"
+  | "schema_error"
+  | "http_error"
+  | "budget"
+  | "provider_error";
+
 export type KnownWarningCode =
   | "content_too_short"
   | "future_dated"
@@ -234,6 +242,8 @@ export interface Trace {
   message: string;
   duration_ms: number;
   timestamp: string;
+  code?: ErrorCode | (string & {}) | null;
+  error_kind?: ProviderErrorKind | (string & {}) | null;
 }
 
 export interface BriefResult {
@@ -258,6 +268,7 @@ export interface ErrorDetail {
   code: ErrorCode | (string & {});
   message: string;
   stage?: string | null;
+  error_kind?: ProviderErrorKind | (string & {}) | null;
 }
 
 export interface ErrorEnvelope {
@@ -322,6 +333,8 @@ export interface NodeFinishedPayload extends FrameMeta {
   status: "ok" | "failed";
   duration_ms: number;
   message: string;
+  code?: ErrorCode | (string & {}) | null;
+  error_kind?: ProviderErrorKind | (string & {}) | null;
 }
 
 export interface WarningPayload extends FrameMeta {

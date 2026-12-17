@@ -174,7 +174,12 @@ export function useRunSession(
 
       const detail =
         error instanceof ApiError
-          ? { code: error.code, message: error.message, stage: error.stage }
+          ? {
+              code: error.code,
+              message: error.message,
+              stage: error.stage,
+              ...(error.error_kind ? { error_kind: error.error_kind } : {}),
+            }
           : {
               code: "transport_error",
               message: "Không thể kết nối tới máy chủ kiểm chứng.",

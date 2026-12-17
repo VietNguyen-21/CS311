@@ -150,7 +150,7 @@ DEV_OPTIONS = frozenset(
 
 
 class BriefOptions(Record):
-    top_k: int = Field(default=10, ge=1, le=20)
+    top_k: int = Field(default=5, ge=1, le=20)
     days: int = Field(default=7, ge=1, le=90)
     language: Literal["en", "vi"] = "en"
     provider: LLMProvider | None = None
@@ -161,8 +161,8 @@ class BriefOptions(Record):
     history: bool = True
     verify: bool = True
     routing: bool = True
-    multi_agent: bool = True
-    max_rounds: int = Field(default=2, ge=1, le=2)
+    multi_agent: bool = False
+    max_rounds: int = Field(default=1, ge=1, le=2)
     candidate_k: int = Field(default=50, ge=1, le=200)
     as_of: AwareDatetime | None = None
     dataset: Literal["demo", "live"] = "live"

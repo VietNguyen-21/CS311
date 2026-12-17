@@ -76,7 +76,7 @@ def test_streamed_body_reader_parity(monkeypatch, adapter, encoding, length, chu
                 return fetcher.fetch(URL).content
         monkeypatch.setattr(providers, "MAX_PROVIDER_RESPONSE_BYTES", CAP)
         with closing(ProviderSession(Credentials(), transport)) as provider:
-            _, body = provider._request(URL, "test-key", {})
+            _, body, _ = provider._request(URL, "test-key", {})
             return body
 
     if error is None:

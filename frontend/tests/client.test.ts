@@ -20,6 +20,22 @@ it("throws typed ApiError for a JSON envelope before SSE starts", async () => {
   expect(onFrame).not.toHaveBeenCalled();
 });
 
+it("preserves optional error_kind on ApiError from JSON error envelopes", async () => {
+  const envelope = {
+    error: {
+      code: "provider_error",
+      message: "Rate limited.",
+      stage: "writer",
+      error_kind: "rate_limit",
+    },
+  };
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json(envelope, { status: 502 })));
+  await expect(streamBrief({ request, onFrame: vi.fn() })).rejects.toMatchObject({
+    ...envelope.error,
+    status: 502,
+  });
+});
+
 it.each(["", "   "])("omits all BYOK headers when the key is %j even with model and base URL", async (apiKey) => {
   const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response(successfulSse()));
   vi.stubGlobal("fetch", fetchMock);

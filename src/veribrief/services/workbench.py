@@ -325,8 +325,8 @@ class Workbench:
             bridge.cancel()
         except WorkbenchError as error:
             terminal = error_events(error, started, stage)
-        except ProviderError:
-            terminal = error_events(WorkbenchError("provider_error"), started, stage)
+        except ProviderError as error:
+            terminal = error_events(WorkbenchError("provider_error", error_kind=error.kind), started, stage)
         except Exception:
             terminal = error_events(WorkbenchError("internal_error"), started, stage)
         finally:
@@ -375,10 +375,17 @@ class Workbench:
                         if fetcher is None:
                             fetcher = stack.enter_context(closing(self.fetcher_factory()))
                         if isinstance(entry, str):
-                            batch, notes = ingest_url(
-                                fetcher, entry, item.crawl, session, run.created_at,
-                                deadline=bridge.deadline, cancel=bridge.cancel_event,
-                            )
+                            try:
+                                batch, notes = ingest_url(
+                                    fetcher, entry, item.crawl, session, run.created_at,
+                                    deadline=bridge.deadline, cancel=bridge.cancel_event,
+                                )
+                            except ProviderError as error:
+                                self._record_ingest(
+                                    bridge, run, started, status="failed",
+                                    message="Stage failed; no verified brief was published", error=error,
+                                )
+                                raise
                         else:
                             batch, notes = ingest_source(
                                 fetcher, entry.to_source(), run.created_at,
@@ -393,16 +400,9 @@ class Workbench:
             if content not in seen_content:
                 by_id.setdefault(article.id, article)
                 seen_content.add(content)
-        trace = Trace(
-            stage="ingest",
-            status="ok" if by_id else "failed",
-            timestamp=self.clock(),
-            duration_ms=elapsed_ms(started),
+        self._record_ingest(
+            bridge, run, started, status="ok" if by_id else "failed",
             message=f"Ingested {len(by_id)} articles",
-        )
-        run.trace.append(trace)
-        bridge.emit(
-            "node_finished", node="ingest", round=None, **trace.model_dump(exclude={"stage", "timestamp"})
         )
         for warning in warnings:
             self._warning(bridge, warning, stage="ingest")
@@ -411,6 +411,24 @@ class Workbench:
         if not by_id:
             raise WorkbenchError("no_articles")
         return self._select_articles(run, by_id, corpus.articles)
+
+    def _record_ingest(
+        self, bridge: SSEBridge, run: DigestRun, started: float, *,
+        status: str, message: str, error: ProviderError | None = None,
+    ) -> None:
+        trace = Trace(
+            stage="ingest",
+            status=status,
+            timestamp=self.clock(),
+            duration_ms=elapsed_ms(started),
+            message=message,
+            code="provider_error" if error is not None else None,
+            error_kind=error.kind if error is not None else None,
+        )
+        run.trace.append(trace)
+        bridge.emit(
+            "node_finished", node="ingest", round=None, **trace.model_dump(exclude={"stage", "timestamp"})
+        )
 
     def _select_articles(
         self, run: DigestRun, supplied: dict[str, Article], stored_articles: Sequence[Article],
@@ -495,7 +513,7 @@ class Workbench:
             pipeline.run = snapshot
             return ("result", result.model_dump(mode="json")), done
         error = error or WorkbenchError("internal_error").envelope()["error"]
-        error = {"code": error["code"], "message": redact(error["message"]), "stage": error.get("stage")}
+        error = {**error, "message": redact(error["message"]), "stage": error.get("stage")}
         return ("error", {"error": error}), done
 
     @staticmethod
@@ -510,6 +528,8 @@ class Workbench:
                 fields.update(
                     status=event["status"], duration_ms=event["duration_ms"], message=redact(event["message"])
                 )
+                if "error_kind" in event:
+                    fields.update(code=event["code"], error_kind=event["error_kind"])
             bridge.emit(kind, **fields)
 
     @staticmethod

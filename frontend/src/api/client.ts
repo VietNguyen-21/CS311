@@ -18,6 +18,7 @@ import type {
   PersonalSourceInput,
   Profile,
   ProfileInput,
+  ProviderErrorKind,
   RunPage,
 } from "./types.ts";
 
@@ -27,18 +28,21 @@ const MAX_REQUEST_BYTES = 4_000_000;
 export class ApiError extends Error {
   readonly code: ErrorCode | (string & {});
   readonly stage: string | null;
+  readonly error_kind: ProviderErrorKind | (string & {}) | null;
   readonly status: number;
 
   constructor(params: {
     code: ErrorCode | (string & {});
     message: string;
     stage?: string | null;
+    error_kind?: ProviderErrorKind | (string & {}) | null;
     status: number;
   }) {
     super(params.message);
     this.name = "ApiError";
     this.code = params.code;
     this.stage = params.stage ?? null;
+    this.error_kind = params.error_kind ?? null;
     this.status = params.status;
   }
 }
@@ -63,6 +67,7 @@ async function parseApiError(response: Response): Promise<ApiError> {
         code: body.error.code,
         message: body.error.message,
         stage: typeof body.error.stage === "string" ? body.error.stage : null,
+        error_kind: typeof body.error.error_kind === "string" ? body.error.error_kind : null,
         status: response.status,
       });
     }
