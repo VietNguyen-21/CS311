@@ -14,7 +14,7 @@ import pytest
 from pydantic import ValidationError
 
 from veribrief.cli.main import main
-from veribrief.core.models import Article, CrawlEntry, Source
+from veribrief.core.models import CrawlEntry, Source
 from veribrief.ingestion.fetcher import SafeFetcher
 from veribrief.services import (
     BriefRequest,
@@ -23,7 +23,7 @@ from veribrief.services import (
     export_markdown,
     refresh_corpus,
 )
-from veribrief.services.dto import BriefResult
+from veribrief.services.dto import BriefResult, WebInput
 from veribrief.storage.memory import MemoryRepository
 from veribrief.storage.sqlite import SQLiteRepository
 
@@ -319,16 +319,12 @@ def test_refresh_sanitizes_legacy_ids_and_unknown_codes(monkeypatch):
 
 def test_citation_escapes_markdown_in_web_url():
     url = "https://example.test/[label](destination)"
-    article = Article(
-        id="a_safe",
-        url=url,
-        title="RAG evaluation",
-        source="example.test",
-        published_at=NOW,
-        content=STORY,
+    wb = Workbench(
+        dev_mode=True, clock=lambda: NOW,
+        fetcher_factory=lambda: _fetcher(lambda _: httpx.Response(200, text=STORY)),
     )
-    wb = Workbench(MemoryRepository([article], clock=lambda: NOW), dev_mode=True, clock=lambda: NOW)
-    result = _result(wb.stream_brief(_request(), {}))
+    request = _request().model_copy(update={"inputs": [WebInput(origin_type="web", urls=[url])]})
+    result = _result(wb.stream_brief(request, {}))
     citation, *_ = [
         line
         for line in export_markdown(result).splitlines()
