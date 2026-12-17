@@ -99,6 +99,13 @@ export function App() {
   const serverAuthAllowed = health?.auth?.enabled !== false;
   const auth = useSupabaseAuth(serverAuthAllowed);
   const isSignedIn = auth.status === "signed_in" && auth.user !== null;
+  const accountId = isSignedIn ? auth.user?.id ?? null : null;
+  const accountGeneration = useRef(0);
+
+  useLayoutEffect(() => {
+    accountGeneration.current += 1;
+  }, [accountId]);
+
   const workspace = isDevOpen && devMode ? "dev" : "user";
   const workspaceRef = useRef(workspace);
   const quickRun = resolveStudioRun("quick", devOptions, health?.llm, byok);
@@ -169,7 +176,7 @@ export function App() {
 
   const accountSync = useAccountSync({
     signedIn: isSignedIn,
-    userId: auth.user?.id ?? null,
+    userId: accountId,
     getAccessToken: auth.getAccessToken,
     onProfilesHydrated: handleProfilesHydrated,
     onSourcesHydrated: handleSourcesHydrated,
@@ -183,6 +190,7 @@ export function App() {
   const getCurrentAccessToken = useCallback(() => accessTokenRef.current, []);
 
   const userSession = useRunSession("user", notifyUser, {
+    accountId,
     getAccessToken: getCurrentAccessToken,
     onRunCompleted: () => {
       if (isSignedIn) {
@@ -191,6 +199,7 @@ export function App() {
     },
   });
   const devSession = useRunSession("dev", notifyDev, {
+    accountId,
     getAccessToken: getCurrentAccessToken,
   });
   const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
@@ -423,8 +432,9 @@ export function App() {
   };
 
   const handleRestoreServerRun = async (runId: string) => {
+    const generation = accountGeneration.current;
     const detail = await accountSync.openServerRun(runId);
-    if (!detail) return;
+    if (!detail || accountGeneration.current !== generation) return;
     userSession.restoreBriefResult(detail, USER_DEFAULT_ENGINE_LABEL);
     setIsDevOpen(false);
     setActiveNav("brief");

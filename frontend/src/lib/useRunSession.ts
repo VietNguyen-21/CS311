@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, streamBrief } from "../api/client.ts";
 import { isAbortError } from "../api/sse.ts";
 import type { BriefResult, ByokConfig, OutputLanguage } from "../api/types.ts";
@@ -18,6 +18,7 @@ export function useRunSession(
   source: SessionRunRecord["source"],
   notify: (message: string) => void,
   options?: {
+    accountId?: string | null;
     getAccessToken?: () => string | null;
     onRunCompleted?: (result: BriefResult) => void;
   },
@@ -25,6 +26,8 @@ export function useRunSession(
   const [runState, setRunState] = useState<PipelineRunState>(createInitialRunState);
   const [sessionHistory, setSessionHistory] = useState<SessionRunRecord[]>([]);
   const runAbortRef = useRef<AbortController | null>(null);
+  const accountId = options?.accountId ?? null;
+  const previousAccountId = useRef(accountId);
   const getAccessTokenRef = useRef(options?.getAccessToken);
   const onRunCompletedRef = useRef(options?.onRunCompleted);
   getAccessTokenRef.current = options?.getAccessToken;
@@ -39,11 +42,19 @@ export function useRunSession(
 
   useEffect(() => () => runAbortRef.current?.abort(), []);
 
-  const detachRun = () => {
+  const detachRun = useCallback(() => {
     const controller = runAbortRef.current;
     runAbortRef.current = null;
     controller?.abort();
-  };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (previousAccountId.current === accountId) return;
+    previousAccountId.current = accountId;
+    detachRun();
+    setRunState(createInitialRunState());
+    setSessionHistory([]);
+  }, [accountId, detachRun]);
 
   const handleCancelRun = () => {
     if (!runAbortRef.current) return;

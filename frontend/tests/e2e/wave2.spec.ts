@@ -204,10 +204,11 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByTestId("auth-user-email")).toHaveText(email);
       await page.getByTestId("auth-signout-btn").click();
       await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), sessionKey)).toBeNull();
+      await expect(page.getByTestId("claim-cl_supported")).toHaveCount(0);
       await railClick(page, "rail-nav-profile");
       await expect(profile).toHaveCount(0);
       await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
-      await expect(page.getByTestId("session-history-list")).toBeVisible();
+      await expect(page.getByTestId("session-history-empty")).toBeVisible();
       expect(consoleMessages.join("\n")).not.toContain(accessToken);
     });
 
