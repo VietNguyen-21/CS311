@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { AdlcMetricPoint, PersonalSource, RunSummary } from "../../src/api/types.ts";
 import { health, makeResult, sseForResult } from "../fixtures.ts";
-import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, railClick, usePageChecks } from "./workbench.ts";
+import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, railClick, usePageChecks } from "./workbench.ts";
 
 const email = "account@example.invalid";
 const accessToken = "wave2-access-token-fixture";
@@ -144,6 +144,27 @@ test("local sign-out survives a reload when remote revocation is unavailable", a
   await expect(page.getByTestId("toast-host")).toContainText("Chưa thể thu hồi phiên");
   await page.reload();
   await expect(page.getByTestId("rail-auth-btn")).toBeAttached();
+});
+
+test("signing out discards Dev credentials and account drafts", async ({ page, baseURL }) => {
+  await mockAuth(page, baseURL!, undefined, true);
+  await mockAccount(page);
+  await page.goto(magicLink());
+  await railClick(page, "rail-nav-profile");
+  await expect(page.getByTestId(`profile-card-${personalProfile.id}`)).toBeVisible();
+  const draft = page.getByTestId("profile-card-ai-rag")
+    .getByRole("textbox", { name: /Thêm chủ đề quan tâm/ });
+  await draft.fill("Bản nháp riêng");
+  await openByok(page);
+  await page.getByTestId("byok-api-key-input").fill("fake-byok-account-fixture");
+  await page.getByTestId("byok-save-btn").click();
+  await page.getByTestId("dev-exit-btn").click();
+  await railClick(page, "rail-account-btn");
+  await page.getByTestId("auth-signout-btn").click();
+  await railClick(page, "rail-nav-profile");
+  await expect(draft).toHaveValue("");
+  await openByok(page);
+  await expect(page.getByTestId("byok-api-key-input")).toHaveValue("");
 });
 
 async function mockAccount(page: Page) {
