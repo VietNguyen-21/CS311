@@ -356,6 +356,9 @@ class Workbench:
     ) -> list[Article]:
         started = time.monotonic()
         bridge.emit("node_started", node="ingest", round=None)
+        skipped_short = 0
+        skipped_future = 0
+        corpus_fallbacks = 0
         if not bridge.stopped() and web_inputs:
             with ExitStack() as stack:
                 fetcher = None
@@ -363,6 +366,7 @@ class Workbench:
                     for entry in item.sources or item.urls or ():
                         if bridge.stopped():
                             return []
+                        corpus_missed = False
                         if not isinstance(entry, str):
                             batch = corpus.presets.get((entry.kind, entry.locator))
                             if batch:
@@ -371,7 +375,7 @@ class Workbench:
                                     articles.extend(batch)
                                 continue
                             if batch is not None:
-                                warnings.append("corpus_miss")
+                                corpus_missed = True
                         if fetcher is None:
                             fetcher = stack.enter_context(closing(self.fetcher_factory()))
                         if isinstance(entry, str):
@@ -379,6 +383,7 @@ class Workbench:
                                 batch, notes = ingest_url(
                                     fetcher, entry, item.crawl, session, run.created_at,
                                     deadline=bridge.deadline, cancel=bridge.cancel_event,
+                                    respect_robots=item.respect_robots,
                                 )
                             except ProviderError as error:
                                 self._record_ingest(
@@ -386,13 +391,28 @@ class Workbench:
                                     message="Stage failed; no verified brief was published", error=error,
                                 )
                                 raise
+                            articles.extend(batch)
+                            warnings.extend(notes)
                         else:
                             batch, notes = ingest_source(
                                 fetcher, entry.to_source(), run.created_at,
                                 deadline=bridge.deadline, cancel=bridge.cancel_event,
+                                respect_robots=item.respect_robots,
                             )
-                        articles.extend(batch)
-                        warnings.extend(notes)
+                            articles.extend(batch)
+                            if batch:
+                                if corpus_missed:
+                                    corpus_fallbacks += 1
+                                skipped_short += notes.count("content_too_short")
+                                skipped_future += notes.count("future_dated")
+                                warnings.extend(
+                                    code for code in notes
+                                    if code not in {"content_too_short", "future_dated"}
+                                )
+                            else:
+                                if corpus_missed:
+                                    warnings.append("corpus_miss")
+                                warnings.extend(notes)
         by_id: dict[str, Article] = {}
         seen_content: set[str] = set()
         for article in articles:
@@ -400,9 +420,18 @@ class Workbench:
             if content not in seen_content:
                 by_id.setdefault(article.id, article)
                 seen_content.add(content)
+        message = f"Ingested {len(by_id)} articles"
+        if skipped_short:
+            message += f"; {skipped_short} short item{'s' if skipped_short != 1 else ''} skipped"
+        if skipped_future:
+            message += (
+                f"; {skipped_future} future-dated item{'s' if skipped_future != 1 else ''} skipped"
+            )
+        if corpus_fallbacks:
+            message += f"; {corpus_fallbacks} corpus fallback{'s' if corpus_fallbacks != 1 else ''}"
         self._record_ingest(
             bridge, run, started, status="ok" if by_id else "failed",
-            message=f"Ingested {len(by_id)} articles",
+            message=message,
         )
         for warning in warnings:
             self._warning(bridge, warning, stage="ingest")

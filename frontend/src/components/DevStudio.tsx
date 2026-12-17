@@ -24,8 +24,9 @@ import { InputComposer } from "./InputComposer.tsx";
 import { PipelineStepper } from "./PipelineStepper.tsx";
 import { SlidingTabs } from "./SlidingTabs.tsx";
 import { SplitWorkbench } from "./SplitWorkbench.tsx";
+import { StorageStatusPanel } from "./StorageStatusPanel.tsx";
 
-type DevSubTab = "overrides" | "inputs" | "annotations" | "trace" | "adlc";
+type DevSubTab = "overrides" | "inputs" | "annotations" | "trace" | "adlc" | "storage";
 
 interface DevStudioProps {
   accessToken?: string | null;
@@ -176,6 +177,7 @@ export function DevStudio({
           { id: "annotations", label: "Gán nhãn nhận định", testId: "dev-tab-annotations" },
           { id: "trace", label: "Trace & Độ trễ", testId: "dev-tab-trace" },
           { id: "adlc", label: "Bảng đo ADLC", testId: "dev-tab-adlc" },
+          { id: "storage", label: "Supabase & Kho dữ liệu", testId: "dev-tab-storage" },
         ]}
       />
 
@@ -540,6 +542,9 @@ export function DevStudio({
           setSelectedAdlcIdx={setSelectedAdlcIdx}
         />
       )}
+
+      {/* Tab 6: Supabase & Corpus Storage Diagnostics */}
+      {subTab === "storage" && <StorageStatusPanel />}
 
       {/* Live SSE Stepper + Error / Result Preview in Dev Studio */}
       <PipelineStepper

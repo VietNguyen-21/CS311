@@ -76,10 +76,29 @@ def test_reader_falls_back_when_seeded_corpus_is_expired_or_future(client, monke
     monkeypatch.setattr(corpus, "articles", lambda dataset: [*articles(dataset), future])
     install_fakes(monkeypatch, fetcher_factory=mock_fetcher(live_feed))
     events = post_sources(client, FOLLOWED)
-    assert [data["code"] for kind, data in events if kind == "warning" and data["stage"] == "ingest"] == [
-        "corpus_miss",
-    ]
+    assert [data["code"] for kind, data in events if kind == "warning" and data["stage"] == "ingest"] == []
+    ingest = next(
+        data for kind, data in events if kind == "node_finished" and data["node"] == "ingest"
+    )
+    assert "1 corpus fallback" in ingest["message"]
     assert [source["url"] for source in dict(events)["result"]["sources"]] == [LIVE_URL]
+
+
+def test_reader_warns_corpus_miss_when_direct_fallback_also_yields_nothing(client, monkeypatch, corpus):
+    corpus.upsert_articles([stored_article(STORED_URL, fetched_at=NOW - timedelta(hours=720))],
+                           retention_hours=720)
+
+    def failing_feed(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        assert request.url.path == "/blog/feed.xml"
+        return httpx.Response(500)
+
+    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(failing_feed))
+    events = post_sources(client, FOLLOWED)
+    codes = [data["code"] for kind, data in events if kind == "warning" and data["stage"] == "ingest"]
+    assert "corpus_miss" in codes
+    assert dict(events)["error"]["error"]["code"] == "no_articles"
 
 
 def test_reader_database_query_failure_is_503_before_stream(client, monkeypatch, corpus):

@@ -9,12 +9,15 @@ from .dto import (
     BriefRequest,
     BriefResult,
     ClaimView,
+    CorpusRefreshResult,
+    CorpusStats,
     DigestItemView,
     PastedArticleInput,
     PasteInput,
     ProfileInput,
     SourceSentence,
     SourceView,
+    StorageStatus,
     UploadInput,
     WebInput,
 )
@@ -22,7 +25,15 @@ from .errors import InvalidServiceInput, ValidationError, WorkbenchError
 from .export import export_json, export_markdown
 from .metrics import AdlcMetrics, adlc_metrics
 from .refresh import refresh_corpus
-from .runtime import annotation_store, brief_session, dev_mode, health, refresh_shared_corpus
+from .runtime import (
+    annotation_store,
+    brief_session,
+    corpus_stats,
+    dev_mode,
+    health,
+    refresh_shared_corpus,
+    storage_status,
+)
 from .workbench import Workbench
 
 __all__ = [
@@ -33,6 +44,8 @@ __all__ = [
     "BriefRequest",
     "BriefResult",
     "ClaimView",
+    "CorpusRefreshResult",
+    "CorpusStats",
     "DigestItemView",
     "InvalidServiceInput",
     "PasteInput",
@@ -40,6 +53,7 @@ __all__ = [
     "ProfileInput",
     "SourceSentence",
     "SourceView",
+    "StorageStatus",
     "UploadInput",
     "UploadPart",
     "ValidationError",
@@ -50,6 +64,7 @@ __all__ = [
     "adlc_metrics",
     "annotation_store",
     "brief_session",
+    "corpus_stats",
     "dev_mode",
     "export_json",
     "export_markdown",
@@ -57,4 +72,5 @@ __all__ = [
     "list_annotations",
     "refresh_corpus",
     "refresh_shared_corpus",
+    "storage_status",
 ]

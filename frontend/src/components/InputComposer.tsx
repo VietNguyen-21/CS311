@@ -34,6 +34,7 @@ interface ComposerDraft {
   fileError: string | null;
   urlsText: string;
   crawlMode: CrawlMode;
+  ignoreRobots: boolean;
   interestsText: string;
   excludedText: string;
   topK: number;
@@ -49,6 +50,7 @@ const INITIAL_DRAFT: ComposerDraft = {
   fileError: null,
   urlsText: "",
   crawlMode: "fetch",
+  ignoreRobots: false,
   interestsText: "RAG, LLM evaluation",
   excludedText: "",
   topK: DEFAULT_TOP_K,
@@ -70,7 +72,7 @@ export function InputComposer({
   const [draft, setDraft] = useState(INITIAL_DRAFT);
   const [validationError, setValidationError] = useState<string | null>(null);
   const {
-    pasteMode, singleText, articles, files, fileError, urlsText, crawlMode,
+    pasteMode, singleText, articles, files, fileError, urlsText, crawlMode, ignoreRobots,
     interestsText, excludedText, topK, days, outputLanguage,
   } = draft;
 
@@ -107,7 +109,12 @@ export function InputComposer({
         ? { tab: "paste" as const, mode: pasteMode, text: singleText, articles }
         : activeTab === "upload"
           ? { tab: "upload" as const, files }
-          : { tab: "web" as const, urlsText, crawl: effectiveCrawl };
+          : {
+              tab: "web" as const,
+              urlsText,
+              crawl: effectiveCrawl,
+              respectRobots: !ignoreRobots,
+            };
 
     const built = buildBriefRequest({
       source,
@@ -190,6 +197,8 @@ export function InputComposer({
           onUrlsTextChange={(urlsText) => patchDraft({ urlsText })}
           crawlMode={effectiveCrawl}
           onCrawlModeChange={(crawlMode) => patchDraft({ crawlMode })}
+          ignoreRobots={ignoreRobots}
+          onIgnoreRobotsChange={(ignoreRobots) => patchDraft({ ignoreRobots })}
           hasByok={hasByok}
           onOpenByok={onOpenByok}
         />

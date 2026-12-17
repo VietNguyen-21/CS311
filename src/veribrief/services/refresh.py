@@ -83,6 +83,7 @@ def refresh_corpus(
                     etag=crawl.etag if crawl is not None else None,
                     last_modified=crawl.last_modified if crawl is not None else None,
                     deadline=work_deadline,
+                    respect_robots=True,
                 )
                 with _storage_budget(limit_storage, work_deadline):
                     if not result.not_modified and result.warnings and not result.articles:

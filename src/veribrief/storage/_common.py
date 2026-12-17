@@ -8,11 +8,22 @@ from uuid import uuid4
 
 from veribrief.core.models import Article, DigestRun, Feedback, local_article_identity, public_run
 from veribrief.core.text import canonical_url, is_safe_article_url, normalize
+from veribrief.storage.base import CoverageStatus
 
 Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
 _SOURCE_ID_CONFLICT = "Source IDs must be unique"
+_COVERAGE_STALE_AFTER = timedelta(days=14)
+_COUNTED_TABLES = ("articles", "sources", "runs", "crawl_cache", "feedback", "profiles")
+
+
+def _coverage_status(live_count: int, latest: datetime | str | None, now: datetime) -> CoverageStatus:
+    if not live_count:
+        return "empty"
+    if isinstance(latest, str):
+        latest = datetime.fromisoformat(latest)
+    return "stale" if latest is not None and latest < now - _COVERAGE_STALE_AFTER else "healthy"
 
 
 def _article_metadata(

@@ -18,7 +18,7 @@ DEFAULT_SOURCES = tuple(
         ("arxiv", "cs.CL", "arXiv cs.CL"),
         ("github", "langchain-ai/langgraph", "LangGraph Releases"),
         ("rss", "https://blog.cloudflare.com/rss/", "Cloudflare Engineering"),
-        ("rss", "https://blog.python.org/feeds/posts/default?alt=rss", "Python Insider"),
+        ("rss", "https://blog.python.org/rss.xml", "Python Insider"),
         ("arxiv", "cs.AI", "arXiv cs.AI"),
         ("arxiv", "cs.LG", "arXiv cs.LG"),
         ("github", "huggingface/transformers", "Hugging Face Transformers"),

@@ -182,7 +182,7 @@ export function createInitialSources(): FollowedSource[] {
       id: "python-insider",
       name: "Python Insider",
       kind: "rss",
-      locator: "https://blog.python.org/feeds/posts/default?alt=rss",
+      locator: "https://blog.python.org/rss.xml",
       displayDomain: "blog.python.org",
       category: "infra",
       ttlLabel: "RSS · Tối đa 10 bài",

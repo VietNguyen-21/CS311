@@ -1,6 +1,12 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
-import { ApiError, streamBrief } from "../src/api/client.ts";
+import {
+  ApiError,
+  getCorpusStats,
+  getStorageStatus,
+  refreshDevCorpus,
+  streamBrief,
+} from "../src/api/client.ts";
 import type { BriefRequest } from "../src/api/types.ts";
 import { byokError, pasteText, successfulSse } from "./fixtures.ts";
 
@@ -108,4 +114,70 @@ it.each([4_000_000, 4_000_001])("checks JSON request size in UTF-8 at %i bytes",
     await expect(submitted).rejects.toMatchObject({ code: "payload_too_large", status: 413 });
     expect(fetchMock).not.toHaveBeenCalled();
   }
+});
+
+it("fetches corpus stats, dev storage status, and dev corpus refresh with ApiError mapping", async () => {
+  const statsPayload = {
+    storage_backend: "supabase",
+    generated_at: "2026-12-17T10:00:00Z",
+    sources: [],
+  };
+  const statusPayload = {
+    coverage: statsPayload,
+    tables: { articles: 10, sources: 12, runs: 2, crawl_cache: 5, feedback: 1, profiles: 1 },
+    deployment: {
+      storage_backend: "supabase",
+      db_configured: true,
+      supabase_host: "aws-0-example.pooler.supabase.com",
+      pooler_port: 6543,
+      transaction_pooler: true,
+      auth_enabled: true,
+      public_supabase_url: "https://example.supabase.co",
+      server_keys_status: {
+        gemini: "configured",
+        groq: "missing",
+        openai: "missing",
+        cron_secret: "configured",
+        service_role: "missing",
+      },
+    },
+  };
+  const refreshPayload = {
+    fetched: 42,
+    inserted: 17,
+    updated: 25,
+    purged: 9,
+    errors: [],
+    errors_count: 0,
+    duration_ms: 8120.4,
+  };
+
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/corpus/stats" && init?.method === "GET") return Response.json(statsPayload);
+    if (url === "/api/dev/storage/status" && init?.method === "GET") return Response.json(statusPayload);
+    if (url === "/api/dev/corpus/refresh" && init?.method === "POST") return Response.json(refreshPayload);
+    throw new Error(`Unexpected request: ${init?.method} ${url}`);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+
+  expect(await getCorpusStats()).toEqual(statsPayload);
+  expect(await getStorageStatus()).toEqual(statusPayload);
+  expect(await refreshDevCorpus()).toEqual(refreshPayload);
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ error: { code: "storage_unavailable", message: "DB unavailable." } }, { status: 503 }),
+    ),
+  );
+  await expect(getCorpusStats()).rejects.toMatchObject({ code: "storage_unavailable", status: 503 });
+  await expect(refreshDevCorpus()).rejects.toMatchObject({ code: "storage_unavailable", status: 503 });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({ error: { code: "not_found", message: "Dev mode off." } }, { status: 404 }),
+    ),
+  );
+  await expect(getStorageStatus()).rejects.toMatchObject({ code: "not_found", status: 404 });
 });

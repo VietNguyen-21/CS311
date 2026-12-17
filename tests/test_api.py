@@ -297,7 +297,7 @@ def test_disconnect_during_fetch_saves_cancelled_run(client, monkeypatch, tmp_pa
     body = json.dumps(brief_payload([{"origin_type": "web", "urls": urls}])).encode()
 
     class HeldFetcher:
-        def fetch(self, url, *, deadline, cancel):
+        def fetch(self, url, *, deadline, cancel, respect_robots=None):
             fetches.append(url)
             if url == urls[0]:
                 signals.append(cancel)

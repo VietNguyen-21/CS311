@@ -45,6 +45,51 @@ it.each([10, 11])("validates web input at %i URLs", (count) => {
   }
 });
 
+it("sends web.respect_robots: false only when explicitly disabled for URL inputs", () => {
+  const defaultBuilt = buildBriefRequest({
+    ...draft,
+    source: { tab: "web", urlsText: "https://example.com/post", crawl: "fetch" },
+  });
+  expect("request" in defaultBuilt).toBe(true);
+  if ("request" in defaultBuilt) {
+    expect(defaultBuilt.request.inputs[0]).toEqual({
+      origin_type: "web",
+      urls: ["https://example.com/post"],
+      crawl: "fetch",
+    });
+    expect(defaultBuilt.request.inputs[0]).not.toHaveProperty("respect_robots");
+  }
+
+  const ignoreRobotsBuilt = buildBriefRequest({
+    ...draft,
+    source: { tab: "web", urlsText: "https://example.com/post", crawl: "fetch", respectRobots: false },
+  });
+  expect(ignoreRobotsBuilt).toMatchObject({
+    request: {
+      inputs: [
+        {
+          origin_type: "web",
+          urls: ["https://example.com/post"],
+          crawl: "fetch",
+          respect_robots: false,
+        },
+      ],
+    },
+  });
+
+  const followedBuilt = buildBriefRequest({
+    ...draft,
+    source: {
+      tab: "sources",
+      sources: [{ kind: "rss", locator: "https://blog.python.org/rss.xml", name: "Python Insider" }],
+    },
+  });
+  expect("request" in followedBuilt).toBe(true);
+  if ("request" in followedBuilt) {
+    expect(followedBuilt.request.inputs[0]).not.toHaveProperty("respect_robots");
+  }
+});
+
 it("normalizes the request and omits disabled developer overrides", () => {
   const built = buildBriefRequest({
     ...draft,

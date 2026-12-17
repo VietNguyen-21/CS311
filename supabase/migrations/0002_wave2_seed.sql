@@ -13,7 +13,7 @@ values
     (null, 'arxiv', 'cs.CL', 720, 'arXiv cs.CL', true),
     (null, 'github', 'langchain-ai/langgraph', 720, 'LangGraph Releases', true),
     (null, 'rss', 'https://blog.cloudflare.com/rss/', 720, 'Cloudflare Engineering', true),
-    (null, 'rss', 'https://blog.python.org/feeds/posts/default?alt=rss', 720, 'Python Insider', true),
+    (null, 'rss', 'https://blog.python.org/rss.xml', 720, 'Python Insider', true),
     (null, 'arxiv', 'cs.AI', 720, 'arXiv cs.AI', true),
     (null, 'arxiv', 'cs.LG', 720, 'arXiv cs.LG', true),
     (null, 'github', 'huggingface/transformers', 720, 'Hugging Face Transformers', true),

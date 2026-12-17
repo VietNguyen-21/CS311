@@ -66,7 +66,7 @@ Wave 2 adds stored sources (§9).
 | :--- | :--- | :--- |
 | `paste` | `text: str` **or** `articles: list[PastedArticle]` (exactly one) | `text` ≤ 200 000 chars; `articles` 1–50 |
 | `upload` | `file_field: str` (name of a multipart part) | Multipart only; see limits |
-| `web` | `urls: list[str]` **or** `sources: list[WebSourceInput]` (exactly one), `crawl: "fetch" \| "llm"` (default `fetch`) | 1–10 URLs (HTTP(S), ≤ 2048 chars) or 1–10 sources; `sources` requires `fetch` |
+| `web` | `urls: list[str]` **or** `sources: list[WebSourceInput]` (exactly one), `crawl: "fetch" \| "llm"` (default `fetch`), `respect_robots: bool` (default `true`) | 1–10 URLs (HTTP(S), ≤ 2048 chars) or 1–10 sources; `sources` requires `fetch`; `respect_robots` applies only to `web.urls` page fetches / LLM Crawl and `kind: "web"` sources |
 
 `PastedArticle`: `title?: str (1–300)`, `content: str (≤ 200 000, required)`, `published_at?: datetime`.
 
@@ -82,24 +82,43 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
 **Web crawl:**
 - `WebSourceInput = {kind: "rss"|"arxiv"|"github"|"web", locator: str, name?: str}`. The locator follows
   `source_url()`: an HTTP(S) URL for RSS or web, a category such as `cs.CL` for arXiv, or `owner/repo` for GitHub.
-  Each source goes through the same `SafeFetcher` policy. Keep up to its 10 newest valid articles, each with
+  An arXiv category maps to `https://rss.arxiv.org/rss/<category>`. Each source goes through `SafeFetcher`
+  (see the robots policy below). Keep up to its 10 newest valid articles, each with
   `origin_type: "web"` and the article's own URL. The optional name labels the source. Failed sources emit
   existing ingestion `warning` codes and ingestion continues. Zero survivors → `no_articles`. Anonymous briefs
   do not persist the articles.
 - Khi có `DATABASE_URL`, `web.sources` trùng `kind` và `locator` với nguồn mặc định sẽ ưu tiên tối đa 10 bài mới
   nhất trong kho dùng chung, còn hạn lưu trữ và đã xuất bản tại thời điểm tạo bản tin. Khi nguồn thiếu bài phù hợp
-  về thời gian, luồng SSE phát cảnh báo `corpus_miss` ở bước `ingest` và lấy nguồn trực tiếp qua `SafeFetcher`.
+  về thời gian, luồng lấy nguồn trực tiếp qua `SafeFetcher`; cảnh báo `corpus_miss` ở bước `ingest` chỉ được phát
+  khi lần lấy trực tiếp này cũng không cho bài nào, còn lần lấy thành công được ghi trong `ingest` trace.
   URL và nguồn tự thêm vẫn được lấy trực tiếp. Phiên ẩn danh đọc kho qua vai trò `veribrief_reader` và không lưu
   bản tin vào `public.runs`. Khi không cấu hình Supabase, ứng dụng dùng Memory hoặc SQLite như trước.
 - Với dữ liệu `live`, chỉ bài từ các đầu vào đã chọn được đưa vào bản tin. Yêu cầu chỉ dán văn bản
   hoặc chỉ nhập URL lấy ứng viên từ chính văn bản hoặc URL đã gửi.
 - `crawl: "fetch"` — every URL goes through `ingestion.SafeFetcher`: `canonical_url()` first, DNS-resolved IP checks
   (loopback/private/link-local/metadata/multicast blocked) on the first request **and every redirect hop**, `robots.txt`
-  honoured, timeout and max-byte cap. A per-URL failure emits a `warning` (`fetch_blocked`, `robots_disallowed`,
+  honoured unless `respect_robots: false`, timeout and max-byte cap. A per-URL failure emits a `warning` (`fetch_blocked`, `robots_disallowed`,
   `fetch_failed`) and ingestion continues; zero survivors → `no_articles`.
 - `crawl: "llm"` (**LLM Crawl**) — BYOK-only: `services.Workbench` fetches pages with `SafeFetcher` (`ingestion`),
   then the caller's BYOK provider extracts article text through `ProviderSession` (`rag`). Without `X-LLM-Api-Key`, the request fails **before streaming** with
   `400 byok_required`. There is no silent downgrade to `fetch`.
+
+**Robots policy:** the SSRF IP guard (DNS-resolved public-IP check and pinning) is unconditional on every hop, with
+or without a robots check. `robots.txt` is honoured only for page crawls — `web.urls` page fetches, LLM Crawl, and
+`kind: "web"` sources — and only when `respect_robots: true` (the default). `rss`, `arxiv` and `github`
+feeds/APIs are fetched without a robots check. `robots_disallowed` is emitted only when a fetched `robots.txt`
+disallows the URL; a robots.txt network or 5xx failure is `fetch_failed` (4xx → allow-all), never
+`robots_disallowed`.
+
+**Warning policy (source-level):** per-item skips (`content_too_short`, `future_dated`) from a followed source are
+emitted as SSE `warning` only when that source yields **zero** surviving articles; otherwise they are counted in
+the `ingest` trace only. `corpus_miss` is emitted as `warning` only when the direct-fetch fallback also yields
+zero articles; a successful fallback is recorded in the `ingest` trace message only (e.g. `"Ingested 42 articles;
+3 short items skipped; 1 corpus fallback"`). Paste/upload per-item warnings are unchanged.
+
+Migration `0003_fix_default_sources.sql` updates the Python Insider locator to
+`https://blog.python.org/rss.xml`, inserts any missing shared catalog rows, and purges stale `crawl_cache`
+validators for the old arXiv export API, the old Python feed, and the Hugging Face feed.
 
 **Identity rule** (normaliser output is an `Article`):
 
@@ -414,7 +433,7 @@ Vercel Cron gọi tuyến này mỗi ngày lúc 23:00 UTC (06:00 giờ Việt Na
 cấu hình kết nối hoặc gặp lỗi cơ sở dữ liệu, máy chủ trả `503 storage_unavailable`.
 
 Tuyến này dùng kết nối cơ sở dữ liệu với quyền `cron` để đọc các nguồn dùng chung đang bật (`owner_id IS NULL`),
-lấy bài qua `SafeFetcher`, lưu với `retention_hours` của từng nguồn và dọn bài hết hạn trên mọi chủ sở hữu theo
+lấy bài qua `SafeFetcher` (các feed/API `rss`/`arxiv`/`github` không kiểm tra `robots.txt`, xem §2), lưu với `retention_hours` của từng nguồn và dọn bài hết hạn trên mọi chủ sở hữu theo
 `docs/STORAGE_DESIGN.md` §1.2. Ngân sách 45 giây bao gồm đọc, tải, ghi và dọn TTL. Cron dành hai giây
 cuối để dọn TTL và cập nhật thời gian chờ khóa, câu lệnh theo ngân sách còn lại. Khi hết ngân sách,
 cron trả `200` kèm `partial: true` và số liệu đã xử lý. Vercel giới hạn thời gian chạy hàm ở 60 giây.
@@ -426,6 +445,28 @@ cron trả `200` kèm `partial: true` và số liệu đã xử lý. Vercel gi�
 ```
 
 `updated = fetched - inserted`. `errors_count = len(errors)`.
+
+### 7.1 `GET /api/corpus/stats`
+
+Public, read-only and available in User mode. Uses `veribrief_reader` when `DATABASE_URL` is set.
+Local deployments use Memory or SQLite. The response has one entry per shared source, including
+sources with zero articles.
+
+```json
+{"storage_backend": "supabase", "generated_at": "2026-12-17T10:00:00Z",
+ "sources": [{"source_id": "5b1c9e2a-0d4f-4c1e-9a7b-3f2e1d0c9b8a", "name": "arXiv cs.CL",
+   "kind": "arxiv", "locator": "cs.CL", "article_count": 40, "live_count": 38,
+   "oldest_published_at": "2026-11-17T10:00:00Z", "latest_published_at": "2026-12-16T10:00:00Z",
+   "expires_at_min": "2026-12-18T10:00:00Z", "expires_at_max": "2027-01-15T10:00:00Z",
+   "status": "healthy"}]}
+```
+
+`storage_backend` is `supabase | sqlite | memory`. Counts and timestamp ranges include only
+shared articles attached to the source. `article_count` counts all those articles.
+`live_count` counts non-demo articles published by `generated_at` whose expiry is absent
+or later than `generated_at`. A timestamp bound is `null` when no corresponding value exists.
+The status is `empty` when `live_count` is zero, `stale` when the latest publication is more than
+14 days old, and `healthy` otherwise. Storage failures return `503 storage_unavailable`.
 
 ## 8. Dev Mode & CLI Split
 
@@ -487,6 +528,38 @@ mặc định trên giao diện Người dùng. Mỗi nguồn mới được b�
 kể từ `fetched_at`. Lệnh giữ cấu hình của nguồn dùng chung đã có cùng `kind` và `locator`, chạy được
 ngoại tuyến và in số nguồn trong danh mục. Sau khi thêm nguồn, chạy `veribrief refresh` để tải bài.
 Trên Supabase, migration cho phép `veribrief_reader` đọc các nguồn dùng chung (`owner_id IS NULL`).
+
+### 8.3 `GET /api/dev/storage/status`
+
+Requires dev mode and returns `404 not_found` when dev mode is off. The response contains
+`coverage` from §7.1 and global row counts for the six listed tables. In Postgres,
+`veribrief_reader` gets the counts through the `public.veribrief_table_counts()` function.
+Local deployments count rows through the active storage adapter.
+
+```json
+{"coverage": {"storage_backend": "supabase", "generated_at": "2026-12-17T10:00:00Z", "sources": []},
+ "tables": {"articles": 512, "sources": 12, "runs": 30, "crawl_cache": 12, "feedback": 4, "profiles": 2},
+ "deployment": {"storage_backend": "supabase", "db_configured": true,
+   "supabase_host": "aws-0-example.pooler.supabase.com", "pooler_port": 6543, "transaction_pooler": true,
+   "auth_enabled": true, "public_supabase_url": "https://example.supabase.co",
+   "server_keys_status": {"gemini": "configured", "groq": "missing", "openai": "missing",
+     "cron_secret": "configured", "service_role": "missing"}}}
+```
+
+The deployment reports only the parsed hostname and port from `DATABASE_URL`, or `null` for
+unavailable fields. `transaction_pooler` means the port is 6543. `auth_enabled` follows §7 health.
+`public_supabase_url` is the configured public `SUPABASE_URL` reduced to scheme and hostname,
+or `null` if unavailable. Key statuses report the presence of `GEMINI_API_KEY`, `GROQ_API_KEY`,
+`OPENAI_API_KEY`, `CRON_SECRET`, and `SUPABASE_SERVICE_ROLE_KEY` respectively.
+On storage failure, HTTP `200` still includes `deployment`, with `coverage: null`, `tables: null`,
+and `storage_status: "unavailable"`.
+
+### 8.4 `POST /api/dev/corpus/refresh`
+
+Requires dev mode and returns `404 not_found` when dev mode is off. The request body is ignored.
+Dev mode is the gate. The endpoint runs the shared corpus refresh with the same cron role, budget,
+TTL purge and JSON result as §7, including optional `partial`. Missing database configuration and
+storage failures return `503 storage_unavailable`.
 
 ## 9. Tài khoản Supabase và dữ liệu cá nhân (Wave 2)
 

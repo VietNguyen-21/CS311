@@ -36,7 +36,7 @@ def source_response(request):
             "Grounding benchmark", RSS_URL,
             "The RAG benchmark evaluates whether answers cite the original source documents.",
         )), headers={"Content-Type": "application/rss+xml"})
-    if request.url.path == "/api/query":
+    if request.url.path == "/rss/cs.CL":
         return httpx.Response(200, text=f"""
             <feed xmlns="http://www.w3.org/2005/Atom"><entry>
               <title>RAG retrieval study</title><id>{ARXIV_URL}</id><published>{NOW.isoformat()}</published>
@@ -125,7 +125,7 @@ def test_invalid_followed_sources_fail_before_streaming(client, entry):
 def test_web_input_round_trips_with_one_variant(entry):
     request = BriefRequest.model_validate(brief_payload([entry]))
     round_tripped = request.model_dump()
-    assert set(round_tripped["inputs"][0]) == set(entry) | {"crawl"}
+    assert set(round_tripped["inputs"][0]) == set(entry) | {"crawl", "respect_robots"}
     assert BriefRequest.model_validate(round_tripped) == request
 
 
@@ -160,6 +160,78 @@ def test_malformed_github_feed_does_not_abort_other_sources(client, monkeypatch)
     events = post_sources(client, GITHUB, RSS)
     assert any(kind == "warning" and data["code"] == "feed_rejected" for kind, data in events)
     assert dict(events)["result"]["sources"][0]["url"] == RSS_URL
+
+
+def _feed_route(feed):
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        assert request.url.path == "/feed.xml"
+        return httpx.Response(
+            200, content=feed, headers={"Content-Type": "application/rss+xml"}
+        )
+
+    return route
+
+
+def test_source_short_item_skip_is_trace_only_when_source_yields_articles(client, monkeypatch):
+    good = "".join(
+        rss_item(
+            f"RAG study {i}", f"https://news.example/studies/{i}",
+            f"RAG evaluation study {i} measures whether answers cite the original source documents.",
+        )
+        for i in range(9)
+    )
+    feed = rss_feed(good + rss_item("Short", "https://news.example/short", "short"))
+    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(_feed_route(feed)))
+    events = post_sources(client, RSS)
+    assert not [
+        data for kind, data in events
+        if kind == "warning" and data["code"] == "content_too_short"
+    ]
+    ingest = next(
+        data for kind, data in events if kind == "node_finished" and data["node"] == "ingest"
+    )
+    assert "1 short item skipped" in ingest["message"]
+    assert dict(events)["done"]["status"] == "completed"
+    assert dict(events)["run_started"]["input_articles"] == 9
+
+
+def test_source_short_items_warn_when_source_yields_nothing(client, monkeypatch):
+    feed = rss_feed(
+        rss_item("Short", "https://news.example/short", "short")
+        + rss_item("Tiny", "https://news.example/tiny", "tiny")
+    )
+    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(_feed_route(feed)))
+    events = post_sources(client, RSS)
+    codes = [data["code"] for kind, data in events if kind == "warning"]
+    assert codes.count("content_too_short") == 2
+    assert dict(events)["error"]["error"]["code"] == "no_articles"
+
+
+def test_web_urls_respect_robots_false_skips_the_robots_check(client, monkeypatch):
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /\n")
+        assert request.url.path == "/article"
+        return httpx.Response(
+            200, text="The new RAG evaluator audits claims against their citations."
+        )
+
+    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(route))
+    entry = {
+        "origin_type": "web",
+        "urls": ["https://news.example/article"],
+        "respect_robots": False,
+    }
+    response = client.post("/api/briefs/stream", json=brief_payload([entry]))
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert not [
+        data for kind, data in events
+        if kind == "warning" and data["code"] == "robots_disallowed"
+    ]
+    assert dict(events)["done"]["status"] == "completed"
 
 
 @pytest.mark.parametrize("stop", ["cancel", "deadline"])

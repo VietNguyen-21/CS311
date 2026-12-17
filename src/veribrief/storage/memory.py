@@ -30,6 +30,7 @@ from veribrief.storage._common import (
     _adlc_summary,
     _article_key,
     _article_metadata,
+    _coverage_status,
     _expired,
     _expires_at,
     _new_feedback,
@@ -38,7 +39,7 @@ from veribrief.storage._common import (
     _run_metrics,
     public_snapshot,
 )
-from veribrief.storage.base import SourceQuota
+from veribrief.storage.base import SourceCoverage, SourceQuota
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,46 @@ class MemoryRepository:
                     if dataset is None or dataset == ("demo" if article.is_demo else "live"):
                         visible[article.id] = article
         return [article.model_copy(deep=True) for article in visible.values()]
+
+    def corpus_stats(self, now: datetime) -> list[SourceCoverage]:
+        with self._lock:
+            sources = sorted(
+                (source for (owner, _, _), source in self._sources.items() if owner is None),
+                key=lambda source: source.id,
+            )
+            by_source: dict[str | None, list[_ArticleRow]] = defaultdict(list)
+            for row in self._articles.get(None, {}).values():
+                by_source[row.article.source_id].append(row)
+            coverage = []
+            for source in sources:
+                rows = by_source[source.id]
+                dates = [row.article.published_at for row in rows]
+                expiries = [row.expires_at for row in rows if row.expires_at is not None]
+                live = sum(
+                    not row.article.is_demo and row.article.published_at <= now
+                    and (row.expires_at is None or row.expires_at > now)
+                    for row in rows
+                )
+                latest = max(dates, default=None)
+                coverage.append(SourceCoverage(
+                    source_id=source.id, name=source.name, kind=source.kind, locator=source.locator,
+                    article_count=len(rows), live_count=live,
+                    oldest_published_at=min(dates, default=None), latest_published_at=latest,
+                    expires_at_min=min(expiries, default=None), expires_at_max=max(expiries, default=None),
+                    status=_coverage_status(live, latest, now),
+                ))
+            return coverage
+
+    def table_counts(self) -> dict[str, int]:
+        with self._lock:
+            return {
+                "articles": sum(len(rows) for rows in self._articles.values()),
+                "sources": len(self._sources),
+                "runs": len(self._runs),
+                "crawl_cache": len(self._crawl),
+                "feedback": sum(len(rows) for rows in self._feedback.values()),
+                "profiles": len(self._profiles),
+            }
 
     def upsert_articles(self, articles: Sequence[Article], retention_hours: int | None = None) -> int:
         retention = _retention_delta(self._retention, retention_hours)

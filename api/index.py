@@ -26,7 +26,7 @@ from starlette.types import Receive, Scope, Send
 import veribrief.services as services
 from veribrief.core.body import BodyLimitError, check_content_length
 from veribrief.core.models import Feedback, Profile, Source
-from veribrief.services import WorkbenchError
+from veribrief.services import WorkbenchError, runtime
 from veribrief.services.accounts import (
     PersonalProfileInput,
     PersonalSourceInput,
@@ -374,6 +374,26 @@ def cron_refresh(request: Request) -> dict:
     if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode("latin-1"), secret.encode("utf-8")):
         raise WorkbenchError("unauthorized")
     return services.refresh_shared_corpus()
+
+
+@app.get("/api/corpus/stats")
+def corpus_stats() -> services.CorpusStats:
+    return services.corpus_stats()
+
+
+@app.get("/api/dev/storage/status", response_model_exclude_unset=True)
+def storage_status(response: Response) -> services.StorageStatus:
+    if not services.dev_mode():
+        raise WorkbenchError("not_found")
+    response.headers["Cache-Control"] = "no-store"
+    return services.storage_status()
+
+
+@app.post("/api/dev/corpus/refresh", response_model_exclude_unset=True)
+def dev_corpus_refresh() -> services.CorpusRefreshResult:
+    if not services.dev_mode():
+        raise WorkbenchError("not_found")
+    return services.CorpusRefreshResult.model_validate(runtime.refresh_shared_corpus())
 
 
 @app.post("/api/byok/probe")

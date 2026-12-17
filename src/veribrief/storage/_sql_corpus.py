@@ -16,6 +16,18 @@ ARTICLE_FIELDS = (
     "is_pinned",
 )
 
+SELECT_CORPUS_STATS = """select cast(s.id as text), s.name, s.kind, s.locator,
+       count(a.article_id),
+       count(case when a.dataset = 'live' and a.published_at <= ?
+                  and (a.expires_at is null or a.expires_at > ?) then 1 end),
+       min(a.published_at), max(a.published_at), min(a.expires_at), max(a.expires_at)
+    from main.sources as s
+    left join main.articles as a on a.owner_id is null
+        and a.metadata ->> 'source_id' = cast(s.id as text)
+    where s.owner_id is null
+    group by s.id, s.name, s.kind, s.locator
+    order by s.id"""
+
 
 def select_articles(position: str, *, filter_dataset: bool) -> str:
     dataset = "and dataset = ?" if filter_dataset else ""

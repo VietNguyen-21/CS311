@@ -26,6 +26,7 @@ from veribrief.storage._common import (
     _article_key,
     _article_metadata,
     _content_hash,
+    _coverage_status,
     _expires_at,
     _new_feedback,
     _retention_delta,
@@ -34,11 +35,12 @@ from veribrief.storage._common import (
 )
 from veribrief.storage._sql_corpus import (
     ARTICLE_FIELDS,
+    SELECT_CORPUS_STATS,
     delete_expired_articles,
     select_articles,
     upsert_article,
 )
-from veribrief.storage.base import SourceQuota
+from veribrief.storage.base import SourceCoverage, SourceQuota
 
 _OWNED = "(owner_id = ? or (owner_id is null and ?))"
 _INSERT_SOURCE = """insert into main.sources
@@ -74,7 +76,7 @@ class _SQLRepository(ABC):
 
     @abstractmethod
     def _transaction(
-        self, *, write: bool = False, corpus: bool = False
+        self, *, write: bool = False, reader_allowed: bool = False
     ) -> AbstractContextManager[_Execute]: ...
 
     @staticmethod
@@ -96,13 +98,26 @@ class _SQLRepository(ABC):
         return self._decode_json(value)
 
     def articles(self, dataset: str | None = None) -> list[Article]:
-        with self._transaction(corpus=True) as execute:
+        with self._transaction(reader_allowed=True) as execute:
             now = self._time(self._clock())
             params = (self._owner_id, now, now) + ((dataset,) if dataset is not None else ())
             rows = execute(
                 select_articles(self._article_position, filter_dataset=dataset is not None), params
             ).fetchall()
             return [self._load_article(row) for row in rows]
+
+    def corpus_stats(self, now: datetime) -> list[SourceCoverage]:
+        timestamp = self._time(now)
+        with self._transaction(reader_allowed=True) as execute:
+            rows = execute(SELECT_CORPUS_STATS, (timestamp, timestamp)).fetchall()
+        return [
+            SourceCoverage(
+                source_id=source_id, name=name, kind=kind, locator=locator, article_count=total, live_count=live,
+                oldest_published_at=oldest, latest_published_at=latest, expires_at_min=first_expiry,
+                expires_at_max=last_expiry, status=_coverage_status(live, latest, now),
+            )
+            for source_id, name, kind, locator, total, live, oldest, latest, first_expiry, last_expiry in rows
+        ]
 
     def _load_article(self, row) -> Article:
         # No source_id/language columns in 0001_init.sql: SQL adapters keep those
@@ -242,7 +257,7 @@ class _SQLRepository(ABC):
             raise PermissionError("Postgres profile writes require a user owner")
 
     def list_sources(self) -> list[Source]:
-        with self._transaction(corpus=True) as execute:
+        with self._transaction(reader_allowed=True) as execute:
             rows = execute(
                 """select id, kind, locator, retention_hours, name, enabled, owner_id is null
                    from main.sources where owner_id is null or owner_id = ? order by created_at, id""",

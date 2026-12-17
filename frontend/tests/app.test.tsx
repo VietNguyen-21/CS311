@@ -9,6 +9,35 @@ function mockApi(devMode = false, stream = () => new Response(successfulSse()), 
   const runs = vi.fn<(init: RequestInit) => void>();
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/health") return Response.json(health(devMode, llm));
+    if (url === "/api/corpus/stats") {
+      return Response.json({
+        storage_backend: "memory",
+        generated_at: "2026-12-17T10:00:00Z",
+        sources: [],
+      });
+    }
+    if (url === "/api/dev/storage/status") {
+      return Response.json({
+        coverage: { storage_backend: "memory", generated_at: "2026-12-17T10:00:00Z", sources: [] },
+        tables: { articles: 0, sources: 0, runs: 0, crawl_cache: 0, feedback: 0, profiles: 0 },
+        deployment: {
+          storage_backend: "memory",
+          db_configured: false,
+          supabase_host: null,
+          pooler_port: null,
+          transaction_pooler: false,
+          auth_enabled: false,
+          public_supabase_url: null,
+          server_keys_status: {
+            gemini: "missing",
+            groq: "missing",
+            openai: "missing",
+            cron_secret: "missing",
+            service_role: "missing",
+          },
+        },
+      });
+    }
     if (url.startsWith("/api/dev/annotations?")) return Response.json([]);
     if (url.startsWith("/api/dev/metrics/adlc?")) return Response.json({ series: [] });
     if (url === "/api/briefs/stream" && init) {
@@ -953,6 +982,9 @@ it("uses natural Vietnamese headings and explanations without SSRF or 0-based ja
     const title = screen.getByTestId("topbar-title").textContent ?? "";
     expect(eyebrow).not.toMatch(/SSRF|0-based/i);
     expect(title).not.toMatch(/SSRF|0-based/i);
+    if (nav === "rail-nav-sources") {
+      expect(eyebrow).toBe("Thu thập nguồn công khai · Chặn truy cập mạng nội bộ");
+    }
   }
   click("rail-nav-brief");
   expect(screen.getByTestId("empty-state").textContent ?? "").not.toMatch(/0-based|SSRF/i);
@@ -985,7 +1017,7 @@ it("uses natural Vietnamese headings and explanations without SSRF or 0-based ja
   checkClean(screen.getByTestId("dev-studio-workspace").textContent ?? "");
 
   await submit("dev-quick-run-btn");
-  for (const tab of ["dev-tab-overrides", "dev-tab-inputs", "dev-tab-annotations", "dev-tab-trace", "dev-tab-adlc"] as const) {
+  for (const tab of ["dev-tab-overrides", "dev-tab-inputs", "dev-tab-annotations", "dev-tab-trace", "dev-tab-adlc", "dev-tab-storage"] as const) {
     click(tab);
     checkClean(screen.getByTestId("dev-studio-workspace").textContent ?? "");
   }
@@ -1071,4 +1103,87 @@ it("shows localized error_kind messaging in User UI and renders raw error_kind a
   await submit("dev-quick-run-btn");
   click("dev-tab-trace");
   expect(screen.getByTestId("dev-trace-pre").textContent).toContain("error_kind=rate_limit");
+});
+
+it("sends web.respect_robots: false from URL composer only when checked and never for followed feeds", async () => {
+  const { runs } = mockApi(true);
+  render(<App />);
+
+  // Followed feeds run never sends respect_robots
+  await submit("synthesize-btn");
+  const followedReq = JSON.parse(String(runs.mock.calls[0][0].body)) as BriefRequest;
+  expect(followedReq.inputs[0]).not.toHaveProperty("respect_robots");
+
+  // Dev Studio URL composer
+  await openDev();
+  click("dev-tab-inputs");
+  click("dev-tab-web");
+
+  const checkbox = screen.getByTestId<HTMLInputElement>("web-ignore-robots-checkbox");
+  expect(checkbox.checked).toBe(false);
+  expect(screen.getByText(/Bỏ qua robots\.txt cho các URL tôi chọn/)).toBeTruthy();
+  const helperId = checkbox.getAttribute("aria-describedby");
+  expect(helperId).toBeTruthy();
+  expect(document.getElementById(helperId!)?.textContent).toMatch(/SSRF/i);
+
+  fireEvent.change(screen.getByLabelText(/Danh sách URL bài viết/), {
+    target: { value: "https://example.com/article-1" },
+  });
+
+  // Unchecked submission omits respect_robots
+  click("dev-submit-inputs-btn");
+  await waitFor(() => expect(runs).toHaveBeenCalledTimes(2));
+  const defaultUrlReq = JSON.parse(String(runs.mock.calls[1][0].body)) as BriefRequest;
+  expect(defaultUrlReq.inputs[0]).toEqual({
+    origin_type: "web",
+    urls: ["https://example.com/article-1"],
+    crawl: "fetch",
+  });
+  expect(defaultUrlReq.inputs[0]).not.toHaveProperty("respect_robots");
+
+  // Checked submission sends respect_robots: false
+  fireEvent.click(checkbox);
+  expect(checkbox.checked).toBe(true);
+  click("dev-submit-inputs-btn");
+  await waitFor(() => expect(runs).toHaveBeenCalledTimes(3));
+  const ignoreRobotsReq = JSON.parse(String(runs.mock.calls[2][0].body)) as BriefRequest;
+  expect(ignoreRobotsReq.inputs[0]).toEqual({
+    origin_type: "web",
+    urls: ["https://example.com/article-1"],
+    crawl: "fetch",
+    respect_robots: false,
+  });
+});
+
+it("shows no warning banner when corpus_miss/content_too_short are only in trace, while keeping warning map entries", async () => {
+  const cleanResult = makeResult();
+  cleanResult.warnings = [];
+  cleanResult.trace = [
+    {
+      stage: "ingest",
+      status: "ok",
+      message: "Ingested 12 articles; 3 short items skipped; 1 corpus fallback",
+      duration_ms: 20,
+      timestamp: cleanResult.created_at,
+    },
+  ];
+  const zeroYieldResult = makeResult();
+  zeroYieldResult.warnings = ["corpus_miss", "content_too_short"];
+
+  mockApi(
+    false,
+    vi
+      .fn()
+      .mockImplementationOnce(() => new Response(sseForResult(cleanResult)))
+      .mockImplementationOnce(() => new Response(sseForResult(zeroYieldResult))),
+  );
+
+  render(<App />);
+  await submit();
+  expect(screen.queryByTestId("stepper-warnings")).toBeNull();
+
+  click("synthesize-btn");
+  const warningBanner = await screen.findByTestId("stepper-warnings");
+  expect(warningBanner.textContent).toContain("corpus_miss");
+  expect(warningBanner.textContent).toContain("content_too_short");
 });

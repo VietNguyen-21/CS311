@@ -74,12 +74,14 @@ class SafeFetcher:
         max_bytes: int = 2_000_000,
         max_redirects: int = 5,
         user_agent: str = "VeriBrief/0.1",
+        respect_robots: bool = True,
     ) -> None:
         self._resolver = resolver
         self._timeout = timeout
         self._max_bytes = max_bytes
         self._max_redirects = max_redirects
         self._user_agent = user_agent
+        self._respect_robots = respect_robots
         self._robots: dict[_OriginKey, RobotFileParser] = {}
         self._client = httpx.Client(
             transport=transport,
@@ -109,13 +111,17 @@ class SafeFetcher:
         accept: str = _DEFAULT_ACCEPT,
         deadline: float | None = None,
         cancel: Event | None = None,
+        respect_robots: bool | None = None,
     ) -> FetchResult:
         headers = {"Accept": accept}
         if etag is not None:
             headers["If-None-Match"] = etag
         if last_modified is not None:
             headers["If-Modified-Since"] = last_modified
-        return self._fetch(url, headers, RequestBudget(deadline, cancel))
+        return self._fetch(
+            url, headers, RequestBudget(deadline, cancel),
+            respect_robots=self._respect_robots if respect_robots is None else respect_robots,
+        )
 
     def _pin(self, url: str) -> _Target:
         try:
@@ -138,19 +144,19 @@ class SafeFetcher:
         if target.origin_key in self._robots:
             return self._robots[target.origin_key]
         parser = RobotFileParser()
-        try:
-            result = self._fetch(f"{target.origin}/robots.txt", {"Accept": "text/plain"}, budget, robots=True)
-            if 400 <= result.status_code < 500:
-                parser.allow_all = True
-            else:
-                parser.parse(result.content.decode("utf-8-sig", errors="replace").splitlines())
-        except FetchError:
-            parser.disallow_all = True
+        # Network/5xx robots failures propagate as fetch_failed (guard failures as
+        # fetch_blocked); only a fetched robots.txt may disallow. 4xx allows all.
+        result = self._fetch(f"{target.origin}/robots.txt", {"Accept": "text/plain"}, budget, robots=True)
+        if 400 <= result.status_code < 500:
+            parser.allow_all = True
+        else:
+            parser.parse(result.content.decode("utf-8-sig", errors="replace").splitlines())
         self._robots[target.origin_key] = parser
         return parser
 
     def _fetch(
-        self, url: str, headers: dict[str, str], budget: RequestBudget, *, robots: bool = False
+        self, url: str, headers: dict[str, str], budget: RequestBudget, *,
+        robots: bool = False, respect_robots: bool = False,
     ) -> FetchResult:
         previous_origin = None
         try:
@@ -160,8 +166,9 @@ class SafeFetcher:
                 if previous_origin is not None and previous_origin != target.origin_key:
                     headers = {name: value for name, value in headers.items() if name not in _VALIDATORS}
                 previous_origin = target.origin_key
-                if not robots and not self._robots_policy(target, budget).can_fetch(
-                    self._user_agent, target.url
+                if (
+                    respect_robots
+                    and not self._robots_policy(target, budget).can_fetch(self._user_agent, target.url)
                 ):
                     raise FetchError("robots_disallowed")
                 with self._client.stream(
