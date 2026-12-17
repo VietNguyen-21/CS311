@@ -226,6 +226,62 @@ async function expectSessionPrivacy(page: Page, consoleMessages: string[]) {
   }
 }
 
+test("source changes wait for the server ID and only confirm a successful deletion", async ({ page, baseURL }) => {
+  await mockAuth(page, baseURL!);
+  await mockAccount(page);
+  let releasePost: () => void = () => {};
+  let failDelete = true;
+  let source: PersonalSource | null = null;
+  const writes: boolean[] = [];
+  const feed = "https://persist.invalid/feed";
+  await page.route("**/api/me/sources**", async (route) => {
+    const request = route.request();
+    if (request.method() === "GET") return route.fulfill({ json: source ? [source] : [] });
+    if (request.method() === "POST") {
+      const input = request.postDataJSON();
+      writes.push(input.enabled);
+      if (writes.length <= 2) await new Promise<void>((resolve) => { releasePost = resolve; });
+      source = { ...personalSource, name: "persist.invalid", locator: feed, enabled: input.enabled };
+      return route.fulfill({ json: source, status: 201 });
+    }
+    expect(request.url()).toContain(personalSource.id);
+    if (failDelete) return route.fulfill({ status: 503, json: { error: { code: "storage_unavailable" } } });
+    source = null;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(magicLink());
+  await railClick(page, "rail-nav-sources");
+  await expect(page.getByTestId("sources-sync-badge")).toContainText("Đồng bộ tài khoản");
+  const row = page.getByTestId("sources-grid").getByRole("article").filter({ hasText: "persist.invalid" });
+  const toggle = row.getByRole("switch");
+  const remove = row.getByRole("button", { name: /Xóa nguồn/ });
+  await page.getByTestId("custom-source-url-input").fill(feed);
+  await page.getByTestId("add-source-submit-btn").click();
+  await expect.poll(() => writes.length).toBe(1);
+  await expect(remove).toBeDisabled();
+  await expect(toggle).toBeDisabled();
+  releasePost();
+  await toggle.click();
+  await expect.poll(() => writes.length).toBe(2);
+  await expect(toggle).toBeDisabled();
+  releasePost();
+  await toggle.click();
+  await expect.poll(() => writes).toEqual([true, false, true]);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  await remove.click();
+  await expect(page.getByTestId("sources-sync-error")).toBeVisible();
+  await expect(row).toBeVisible();
+  await expect(page.getByTestId("toast-host")).not.toContainText("Đã xóa nguồn");
+  failDelete = false;
+  await remove.click();
+  await expect(row).toHaveCount(0);
+  await expect(page.getByTestId("toast-host")).toContainText("Đã xóa nguồn");
+  await page.reload();
+  await railClick(page, "rail-nav-sources");
+  await expect(row).toHaveCount(0);
+});
+
 const metrics: AdlcMetricPoint = {
   version: "prompt-wave2",
   runs: 4,

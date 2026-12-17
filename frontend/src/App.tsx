@@ -131,6 +131,7 @@ function AccountWorkspace({
   const [days, setDays] = useState<number>(7);
   const [language, setLanguage] = useState<OutputLanguage>("vi");
   const [sources, setSources] = useState<FollowedSource[]>(createInitialSources);
+  const [pendingSources, setPendingSources] = useState<ReadonlySet<string>>(() => new Set());
 
   const [byok, setByok] = useState<ByokConfig>({ apiKey: "" });
   const [byokModalOpen, setByokModalOpen] = useState(false);
@@ -395,6 +396,22 @@ function AccountWorkspace({
     setProfiles((prev) => prev.map((p) => (p.id === profileId ? updater(p) : p)));
     if (isSignedIn && updated && updated !== existing) {
       void accountSync.syncProfile(updated);
+    }
+  };
+
+  const changeSource = async (id: string, save: () => Promise<boolean>, apply?: () => void) => {
+    if (pendingSources.has(id)) return;
+    setPendingSources((current) => new Set(current).add(id));
+    try {
+      if (await save() && accountActive.current) apply?.();
+    } finally {
+      if (accountActive.current) {
+        setPendingSources((current) => {
+          const next = new Set(current);
+          next.delete(id);
+          return next;
+        });
+      }
     }
   };
 
@@ -782,34 +799,31 @@ function AccountWorkspace({
                       serverAiUnavailable={serverAiUnavailable}
                       isSignedIn={isSignedIn}
                       syncing={accountSync.syncing}
+                      pendingSources={pendingSources}
                       syncError={accountSync.syncError}
                       onRetrySync={accountSync.refreshAll}
                       onToggleSource={(id) => {
                         const target = sources.find((item) => item.id === id);
                         if (!target) return;
                         const nextActive = !target.active;
-                        setSources((prev) =>
-                          prev.map((item) =>
-                            item.id === id ? { ...item, active: nextActive } : item,
-                          ),
+                        void changeSource(id, () => accountSync.syncSourceUpsert(target, nextActive), () =>
+                          setSources((prev) => prev.map((item) =>
+                            item.id === id ? { ...item, active: nextActive } : item)),
                         );
-                        if (isSignedIn) {
-                          void accountSync.syncSourceUpsert(target, nextActive);
-                        }
                       }}
                       onAddCustomSource={(source) => {
                         setSources((prev) => [source, ...prev]);
                         if (isSignedIn) {
-                          void accountSync.syncSourceUpsert(source, source.active);
+                          void changeSource(source.id, () => accountSync.syncSourceUpsert(source, source.active));
                         }
                       }}
                       onRemoveCustomSource={(id) => {
                         const target = sources.find((item) => item.id === id);
-                        setSources((prev) => prev.filter((item) => item.id !== id));
-                        if (isSignedIn && target) {
-                          void accountSync.syncSourceDelete(target);
-                        }
-                        notify("Đã xóa nguồn tin tùy chỉnh.");
+                        if (!target) return;
+                        void changeSource(id, () => accountSync.syncSourceDelete(target), () => {
+                          setSources((prev) => prev.filter((item) => item.id !== id));
+                          notifyUser("Đã xóa nguồn tin tùy chỉnh.");
+                        });
                       }}
                       onSynthesize={() => handleSynthesizeUserBrief(false)}
                       onOpenBrief={() => setActiveNav("brief")}

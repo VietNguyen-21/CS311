@@ -16,6 +16,7 @@ interface SourcesViewProps {
   serverAiUnavailable?: boolean;
   isSignedIn?: boolean;
   syncing?: boolean;
+  pendingSources?: ReadonlySet<string>;
   syncError?: string | null;
   onRetrySync?: () => void;
   onToggleSource: (sourceId: string) => void;
@@ -35,6 +36,7 @@ export function SourcesView({
   serverAiUnavailable = false,
   isSignedIn = false,
   syncing = false,
+  pendingSources,
   syncError = null,
   onRetrySync,
   onToggleSource,
@@ -56,6 +58,7 @@ export function SourcesView({
 
   const handleSubscribe = (event: FormEvent) => {
     event.preventDefault();
+    if (syncing) return;
     const raw = urlInput.trim();
     const invalid = validateWebUrl(raw);
     if (invalid) {
@@ -138,6 +141,7 @@ export function SourcesView({
             type="submit"
             className="btn btn-primary"
             data-testid="add-source-submit-btn"
+            disabled={syncing}
           >
             <Plus size={15} aria-hidden="true" />
             <span>Theo dõi nguồn tin</span>
@@ -189,7 +193,7 @@ export function SourcesView({
             <p style={{ margin: "2px 0 0" }}>{syncError}</p>
           </div>
           {onRetrySync && (
-            <button type="button" className="btn btn-sm" onClick={onRetrySync}>
+            <button type="button" className="btn btn-sm" disabled={!!pendingSources?.size} onClick={onRetrySync}>
               Thử lại
             </button>
           )}
@@ -219,6 +223,7 @@ export function SourcesView({
                     className="btn btn-sm btn-ghost"
                     data-testid={`remove-source-${source.id}`}
                     aria-label={`Xóa nguồn ${source.name}`}
+                    disabled={syncing || pendingSources?.has(source.id)}
                     onClick={() => onRemoveCustomSource(source.id)}
                   >
                     <Trash2 size={14} aria-hidden="true" />
@@ -231,6 +236,7 @@ export function SourcesView({
                   role="switch"
                   data-testid={`toggle-source-${source.id}`}
                   aria-checked={source.active}
+                  disabled={syncing || pendingSources?.has(source.id)}
                   aria-label={`${source.active ? "Tắt" : "Bật"} theo dõi ${source.name}`}
                   onClick={() => {
                     if (!source.active && activeCount >= MAX_WEB_SOURCES) {
