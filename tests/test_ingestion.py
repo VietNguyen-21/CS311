@@ -467,6 +467,18 @@ def test_web_uses_final_canonical_url_and_continues_after_failures():
     assert warnings == [{"code": "fetch_failed", "index": 0}, {"code": "future_dated", "index": 3}]
 
 
+def test_from_web_rejects_extracted_text_with_nul():
+    def route(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return text_response(TEXT.replace(". ", ".\x00 ", 1))
+
+    with fetcher_for(route) as fetcher:
+        articles, warnings = from_web(fetcher, [URL], now=NOW)
+    assert articles == []
+    assert warnings == [{"code": "content_too_short", "index": 0}]
+
+
 def test_supported_claim_passes_evidence_gate_for_synthetic_paste_url():
     article = from_paste_text(TEXT, now=NOW)[0][0]
     evidence = source_evidence(article, 1)

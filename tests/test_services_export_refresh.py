@@ -605,3 +605,42 @@ def test_refresh_sqlite_isolates_invalid_cached_validator_and_purges(tmp_path):
         assert summary["errors"] == [{"source_id": invalid_source.id, "code": "fetch_failed"}]
         assert [(host, url) for host, url, _ in calls] == [("b.example", "/feed.xml")]
         assert [article.title for article in repo.articles()] == ["B one"]
+
+
+def test_refresh_skips_nul_bearing_rss_page_and_continues_to_cleanup(tmp_path):
+    feed = FEED_A.replace(
+        f"<description><![CDATA[{BODY}]]></description>".encode(), b"", 1,
+    )
+    handler, _ = _handler_factory()
+    paths = []
+
+    def route(request):
+        path = request.url.path
+        paths.append((request.headers["Host"], path))
+        if path == "/a1":
+            before, after = BODY.split(". ", 1)
+            return httpx.Response(
+                200, text=f"<article>{before}.\x00 {after}</article>", headers={"Content-Type": "text/html"},
+            )
+        if request.headers["Host"] == "a.example":
+            return httpx.Response(200, content=feed, headers={"Content-Type": "application/rss+xml"})
+        return handler(request)
+
+    with SQLiteRepository(tmp_path / "corpus.db", clock=lambda: NOW) as repo:
+        repo.upsert_source(_source("src-a", "a.example"))
+        repo.upsert_source(_source("src-b", "b.example"))
+        repo.upsert_articles([
+            Article(
+                id="expired", title="Expired", source="Old feed", url="https://old.example/expired",
+                published_at=NOW - timedelta(hours=3), fetched_at=NOW - timedelta(hours=2), content=BODY,
+            ),
+        ], retention_hours=1)
+        with _fetcher(route) as fetcher:
+            summary = refresh_corpus(repo, fetcher=fetcher, now=NOW)
+        assert {article.title for article in repo.articles()} == {"A two", "B one"}
+    assert (summary["fetched"], summary["inserted"], summary["purged"]) == (2, 2, 1)
+    assert summary["errors"] == []
+    assert paths == [
+        ("a.example", "/feed.xml"), ("news.example", "/robots.txt"),
+        ("news.example", "/a1"), ("b.example", "/feed.xml"),
+    ]

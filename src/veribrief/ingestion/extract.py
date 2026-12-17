@@ -218,6 +218,8 @@ def normalize_lines(text: str) -> str:
 
 def extract_document(content: bytes, media_type: str | None) -> ExtractedText:
     text = content.decode("utf-8-sig", errors="replace")
-    if media_type in _MARKUP_TYPES:
-        return extract_html(text)
-    return ExtractedText(normalize_lines(text))
+    extracted = extract_html(text) if media_type in _MARKUP_TYPES else ExtractedText(normalize_lines(text))
+    # An unusable document follows the empty-text skip path for all page callers.
+    if any("\x00" in value for value in (extracted.text, extracted.title or "", extracted.language or "")):
+        return ExtractedText("")
+    return extracted
