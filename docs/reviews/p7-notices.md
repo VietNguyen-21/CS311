@@ -27,3 +27,13 @@ At a 320 px viewport in Chromium, the `supplementary_translation` message measur
 | Repository root | `uv run ruff check .`, `uv run pytest -v`, `git diff --check dev...HEAD` | Passed, 1,006 Python tests |
 
 Browser checks used mocked responses and Chromium's accessibility tree. Screen reader speech and live provider runs were outside this review.
+
+## Re-review
+
+**Approve · High confidence.** Reviewed `e783d61..4893502`. All three findings are resolved. No new blockers or regressions surfaced.
+
+- **Mobile layout.** At 320 px, Chromium measured the `supplementary_translation` message at 208 × 56 px in the production build, compared with 11 × 1,129 px before the fix. Warning and notice messages filled a separate line below the badge through 480 px and returned beside it at 481 px.
+- **Accessibility.** Chromium exposed the list “Lưu ý trong quá trình chạy” with three native list items, each containing one `note`. The `aria-label` is on the `ul` and the child `div` carries the note role. All eight decorative icons remained hidden from assistive technology.
+- **Shared CSS and visibility.** `frontend/src/index.css:1807–1859` groups list, row and badge layout while keeping separate colors. With mocked SSE and result data, all five yellow warnings retained `status` and all three neutral notices stayed visible. I checked both themes with the stepper expanded and collapsed at 320, 360, 390, 480, 481 and 1,440 px.
+
+**Local checks passed.** In `frontend/`, `npx tsc --noEmit`, `npm run test` (146 tests) and `npm run build` passed. At the repository root, `uv run ruff check .`, `uv run pytest -v` (1,006 tests) and `git diff --check e783d61..4893502` passed.
