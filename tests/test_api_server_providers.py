@@ -1,6 +1,9 @@
 import json
 import logging
+import time
 from contextlib import closing
+from threading import Event
+from threading import enumerate as active_threads
 
 import httpx
 import pytest
@@ -8,6 +11,7 @@ from pydantic import BaseModel
 from test_api import (
     BASE_WITH_TOKEN,
     FAKE_KEY,
+    NOW,
     _saved_run_json,
     assert_error,
     assert_happy_stream,
@@ -23,6 +27,8 @@ from test_api import (
 from veribrief.core import net
 from veribrief.core.config import server_llm_providers
 from veribrief.rag.providers import ProviderError, ProviderSession
+from veribrief.services import Workbench
+from veribrief.services.dto import BriefRequest
 
 BRIEFS = "/api/briefs/stream"
 HEALTH = "/api/health"
@@ -114,6 +120,100 @@ def test_automatic_failover_skips_primary_in_fallback_order(client, monkeypatch,
     assert hosts[:2] == [OPENAI_HOST, GEMINI_HOST]
     assert hosts[2:] and set(hosts[2:]) == {GROQ_HOST}
     assert result["metrics"]["llm_failovers"] == 2
+
+
+def test_automatic_failover_uses_configured_provider_order(client, monkeypatch, server_chain):
+    monkeypatch.setenv("OPENAI_API_KEY", FAKE_KEY)
+    _, providers = server_llm_providers()
+    ordered = {name: providers[name] for name in ("openai", "groq", "gemini")}
+    monkeypatch.setattr("veribrief.services.workbench.server_llm_providers", lambda: ("gemini", ordered))
+    hosts = []
+    success = llm_success_handler([])
+
+    def handler(request):
+        host = request.headers["host"]
+        hosts.append(host)
+        return httpx.Response(401) if host == GEMINI_HOST else success(request)
+
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    assert_happy_stream(client.post(BRIEFS, json=paste_payload()), run_mode="byok")
+    assert hosts[0] == GEMINI_HOST and set(hosts[1:]) == {OPENAI_HOST}
+
+
+def test_failover_clears_cookies_on_shared_pinned_ip(client, monkeypatch, server_chain):
+    gemini, groq = server_chain
+    primary_key = gemini.llm_api_key.get_secret_value()
+    fallback_key = groq.llm_api_key.get_secret_value()
+    seen = []
+    success = llm_success_handler([])
+
+    def handler(request):
+        seen.append(request)
+        if request.headers["host"] == GEMINI_HOST:
+            # HTTPX keys this host-only cookie by the pinned IP shared by both providers.
+            return httpx.Response(401, headers={"Set-Cookie": f"session={primary_key}; Path=/; Secure"})
+        return success(request)
+
+    install_fakes(monkeypatch, provider_transport=httpx.MockTransport(handler))
+    assert_happy_stream(client.post(BRIEFS, json=paste_payload()), run_mode="byok")
+    primary, *fallback_requests = seen
+    assert primary.headers["host"] == GEMINI_HOST
+    assert len(fallback_requests) >= 2
+    for request in fallback_requests:
+        assert request.url.host == primary.url.host == "93.184.216.34"
+        assert request.headers["host"] == request.extensions["sni_hostname"] == GROQ_HOST
+        assert request.headers["authorization"] == f"Bearer {fallback_key}"
+        assert "cookie" not in request.headers
+
+
+def test_timeout_persists_fallback_while_its_request_outlives_cleanup(server_chain):
+    gemini, groq = server_chain
+    entered, release = Event(), Event()
+    seen = []
+    success = llm_success_handler([])
+
+    def handler(request):
+        seen.append(request)
+        if len(seen) == 1:
+            return success(request)  # Drafted content must stay out of the cancelled snapshot.
+        if request.headers["host"] == GEMINI_HOST:
+            return httpx.Response(401)
+        entered.set()
+        release.wait(5)
+        return success(request)
+
+    timeout = 0.60
+    workbench = Workbench(
+        clock=lambda: NOW, deployed=True, run_timeout_s=timeout, keepalive_s=0.05,
+        provider_transport=httpx.MockTransport(handler),
+    )
+    stream = workbench.stream_brief(BriefRequest.model_validate(paste_payload()), {})
+    started = time.monotonic()
+    first = next(stream)
+    run_id = parse_sse(first)[0][1]["run_id"]
+    worker = next(thread for thread in active_threads() if thread.name == f"veribrief-{run_id}")
+    try:
+        frames = parse_sse(first + "".join(stream))
+        assert entered.is_set() and worker.is_alive()
+        assert time.monotonic() - started < timeout + 1.5
+        assert [request.headers["host"] for request in seen] == [GEMINI_HOST, GEMINI_HOST, GROQ_HOST]
+        assert 0 < seen[-1].extensions["timeout"]["read"] <= timeout + 1e-6
+        assert [kind for kind, _ in frames[-2:]] == ["error", "done"]
+        events = dict(frames)
+        assert events["error"]["error"]["code"] == "timeout" and "result" not in events
+        assert events["done"]["status"] == "failed"
+        saved = workbench.repository.get_run(run_id)
+        assert saved is not None and saved.status == "cancelled"
+        assert (saved.llm_provider_host, saved.llm_model) == (GROQ_HOST, groq.llm_model)
+        assert saved.metrics["llm_failovers"] == 1
+        assert not (saved.items or saved.usage or saved.decisions)
+        assert_no_secrets(saved.model_dump_json(), (*gemini.llm_secrets, *groq.llm_secrets))
+    finally:
+        release.set()
+        stream.close()
+        worker.join(2)
+    assert not worker.is_alive() and len(seen) == 3
+    assert workbench.repository.get_run(run_id) == saved
 
 
 def test_exhausted_server_chain_keeps_terminal_provider_error(client, monkeypatch, server_chain):
