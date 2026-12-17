@@ -30,6 +30,7 @@ export interface PipelineRunState {
   phase: RunPhase;
   runId: string | null;
   runMode: RunMode | null;
+  submittedByok: boolean;
   engineLabel: string | null;
   backend: string | null;
   verificationBackend: string | null;
@@ -63,6 +64,7 @@ export function createInitialRunState(): PipelineRunState {
     phase: "idle",
     runId: null,
     runMode: null,
+    submittedByok: false,
     engineLabel: null,
     backend: null,
     verificationBackend: null,
@@ -84,6 +86,7 @@ export function createRunningState(
     ...createInitialRunState(),
     phase: "running",
     runMode,
+    submittedByok: runMode === "byok",
     engineLabel,
   };
 }

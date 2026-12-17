@@ -49,15 +49,25 @@ export const CONTENT_KIND_LABELS: Record<FilterContentKind, string> = {
 
 export const MISSING_SOURCES_MESSAGE = "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin.";
 
-const ERROR_MESSAGES: Record<string, string> = {
+const BYOK_ERROR_MESSAGES: Record<string, string> = {
   byok_required:
-    "Tính năng trích xuất bằng LLM (BYOK) yêu cầu khóa API. Vui lòng mở “Cấu hình BYOK” để nhập khóa hoặc chuyển sang “Tải trực tiếp (fetch)”.",
+    "Để trích xuất bằng LLM, hãy nhập khóa API trong cấu hình BYOK hoặc chuyển sang tải trực tiếp.",
   invalid_llm_endpoint:
     "Cấu hình BYOK không hợp lệ (khóa phải dài 16–512 ký tự ASCII in được, Base URL phải dùng HTTPS công khai hợp lệ và không gửi Base URL/Model khi chưa có khóa).",
+  provider_error:
+    "Nhà cung cấp LLM trả về lỗi hoặc vượt giới hạn phản hồi. Hãy kiểm tra khóa API, Base URL và mã mô hình trong cấu hình BYOK.",
+};
+
+const SERVER_OPTION_UNAVAILABLE =
+  "Máy chủ chưa hỗ trợ tùy chọn này. Hãy liên hệ quản trị viên nếu sự cố tiếp diễn.";
+
+const ERROR_MESSAGES: Record<string, string> = {
+  byok_required: SERVER_OPTION_UNAVAILABLE,
+  invalid_llm_endpoint: SERVER_OPTION_UNAVAILABLE,
   option_not_allowed:
     "Tùy chọn dành riêng cho nhà phát triển không được phép khi máy chủ đang tắt chế độ phát triển.",
   option_unavailable:
-    "Nhà cung cấp AI máy chủ hoặc tùy chọn được yêu cầu hiện chưa được cấu hình trên môi trường này.",
+    SERVER_OPTION_UNAVAILABLE,
   unauthorized:
     "Yêu cầu chưa được xác thực hoặc thông tin xác thực không hợp lệ.",
   not_found: "Không tìm thấy tài nguyên hoặc tuyến API được yêu cầu.",
@@ -76,7 +86,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   internal_error:
     "Đã xảy ra lỗi nội bộ trên máy chủ. Vui lòng thử lại sau ít phút.",
   provider_error:
-    "Nhà cung cấp LLM trả về lỗi hoặc vượt giới hạn phản hồi. Vui lòng kiểm tra khóa API, Base URL và tên mô hình.",
+    "Dịch vụ AI máy chủ gặp sự cố. Hãy thử lại sau ít phút hoặc liên hệ quản trị viên nếu lỗi tiếp diễn.",
   pipeline_error:
     "Tiến trình kiểm chứng gặp sự cố khi xử lý tài liệu. Vui lòng thử lại.",
   stream_incomplete:
@@ -88,7 +98,7 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 const WARNING_MESSAGES: Record<string, string> = {
   translation_requires_byok:
-    "Bản dịch tiếng Việt yêu cầu khóa BYOK. Hệ thống tiếp tục xuất bản kết quả bằng ngôn ngữ gốc ở chế độ Local.",
+    "Chế độ Local giữ nguyên ngôn ngữ gốc của kết quả đã kiểm chứng.",
   content_too_short:
     "Một hoặc nhiều mục có nội dung ngắn hơn 30 ký tự sau chuẩn hóa nên đã được bỏ qua.",
   future_dated:
@@ -185,8 +195,8 @@ function resolveKnownWarning(code: string, message: string): DisplayWarning | nu
   return null;
 }
 
-export function formatErrorMessage(code: string, serverMessage?: string): string {
-  const mapped = ERROR_MESSAGES[code];
+export function formatErrorMessage(code: string, serverMessage?: string, useByokAdvice = false): string {
+  const mapped = (useByokAdvice ? BYOK_ERROR_MESSAGES[code] : undefined) ?? ERROR_MESSAGES[code];
   if (mapped) {
     return mapped;
   }

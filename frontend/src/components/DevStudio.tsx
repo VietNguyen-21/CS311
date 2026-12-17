@@ -550,7 +550,11 @@ export function DevStudio({
             <strong>Không thể hoàn tất lượt chạy thử ({runState.error.code})</strong>
             <p style={{ margin: "4px 0 0" }}>
               {runState.localValidationMessage
-                ?? formatErrorMessage(runState.error.code, runState.error.message)}
+                ?? formatErrorMessage(
+                  runState.error.code,
+                  runState.error.message,
+                  runState.submittedByok || runState.error.code === "byok_required",
+                )}
             </p>
           </div>
         </div>

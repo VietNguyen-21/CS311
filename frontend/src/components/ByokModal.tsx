@@ -32,7 +32,7 @@ function validateByokDraft(draft: ByokConfig, requireKey: boolean): string | nul
       return "Vui lòng nhập X-LLM-Api-Key (16–512 ký tự ASCII in được).";
     }
     if (baseUrl.length > 0 || model.length > 0) {
-      return "Vui lòng nhập API Key khi cấu hình Base URL hoặc Model (hoặc chuyển sang AI Máy chủ Miễn phí).";
+      return "Hãy nhập khóa API để dùng Base URL hoặc mã mô hình đã nhập, hoặc chọn cấu hình của máy chủ.";
     }
     return null;
   }
@@ -75,8 +75,8 @@ export function ByokModal({
   returnFocusRef,
   fallbackFocusRef,
 }: ByokModalProps) {
-  const [mode, setMode] = useState<"local" | "byok">(
-    value.apiKey.trim().length > 0 ? "byok" : "local",
+  const [mode, setMode] = useState<"server" | "byok">(
+    value.apiKey.trim().length > 0 ? "byok" : "server",
   );
   const [apiKey, setApiKey] = useState("");
   const [baseUrl, setBaseUrl] = useState(value.baseUrl ?? "");
@@ -107,14 +107,13 @@ export function ByokModal({
     if (open) {
       setProbing(false);
       const hasExistingKey = value.apiKey.trim().length > 0;
-      setMode(hasExistingKey ? "byok" : "local");
+      setMode(hasExistingKey ? "byok" : "server");
       setApiKey(value.apiKey);
       setBaseUrl(value.baseUrl ?? "");
       setModel(value.model ?? "");
       setShowKey(false);
       setError(null);
       setProbeFeedback(null);
-      setClearedNotice(false);
       if (keyInput) {
         keyInput.value = value.apiKey;
       }
@@ -216,7 +215,7 @@ export function ByokModal({
       if (probeAbortRef.current !== controller || controller.signal.aborted || isAbortError(err)) return;
       const msg =
         err instanceof ApiError
-          ? formatErrorMessage(err.code, err.message)
+          ? formatErrorMessage(err.code, err.message, true)
           : "Không thể gửi yêu cầu kiểm tra kết nối tới /api/byok/probe.";
       setProbeFeedback({ ok: false, message: msg });
     } finally {
@@ -229,7 +228,7 @@ export function ByokModal({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (mode === "local") {
+    if (mode === "server") {
       if (keyInputRef.current) keyInputRef.current.value = "";
       setApiKey("");
       setError(null);
@@ -257,7 +256,7 @@ export function ByokModal({
     setModel("");
     setError(null);
     setClearedNotice(true);
-    setMode("local");
+    setMode("server");
     onClear();
   };
 
@@ -319,7 +318,7 @@ export function ByokModal({
               Mô hình AI truy xuất &amp; kiểm chứng
             </h2>
             <p className="feed-desc">
-              Chọn dịch vụ AI miễn phí của máy chủ VeriBrief hoặc dùng API Key riêng của bạn.
+              Dùng cấu hình AI của máy chủ VeriBrief hoặc dùng khóa API riêng cho phiên này.
             </p>
           </div>
           <button
@@ -336,23 +335,22 @@ export function ByokModal({
 
         <button
           type="button"
-          className={`engine-option${mode === "local" ? " selected" : ""}`}
+          className={`engine-option${mode === "server" ? " selected" : ""}`}
           data-testid="engine-option-local"
-          aria-pressed={mode === "local"}
+          aria-pressed={mode === "server"}
           onClick={() => {
-            if (mode !== "local") invalidateProbe();
-            setMode("local");
+            if (mode !== "server") invalidateProbe();
+            setMode("server");
             setError(null);
           }}
         >
           <span className="engine-radio" aria-hidden="true" />
           <span>
             <strong style={{ display: "block", fontSize: "14px" }}>
-              AI Máy chủ (Miễn phí) — Mặc định
+              AI máy chủ
             </strong>
             <span className="feed-desc">
-              Mô hình truy xuất &amp; kiểm chứng miễn phí do máy chủ VeriBrief cung cấp (BM25 + LSA
-              nhẹ, không cần khóa API).
+              Xử lý theo cấu hình của máy chủ VeriBrief.
             </span>
           </span>
         </button>
@@ -512,8 +510,7 @@ export function ByokModal({
 
         {clearedNotice && (
           <p role="status" aria-live="polite" className="probe-result ok">
-            Đã xóa khóa API, Base URL và Model khỏi bộ nhớ phiên. Hệ thống đang ở chế độ AI Máy chủ
-            (Miễn phí).
+            Đã xóa thông tin BYOK khỏi bộ nhớ phiên. Đã trở về cấu hình của máy chủ.
           </p>
         )}
 
@@ -521,7 +518,7 @@ export function ByokModal({
           <span className="feed-domain" data-testid="byok-mode-summary">
             {mode === "byok"
               ? ["Đang chọn: BYOK", modelIdForLabel(model), "Chỉ lưu trong RAM"].filter(Boolean).join(" · ")
-              : "Đang chọn: AI Máy chủ (Miễn phí)"}
+              : "Đang chọn cấu hình AI của máy chủ"}
           </span>
           <button
             type="submit"

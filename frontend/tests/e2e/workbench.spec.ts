@@ -174,11 +174,12 @@ for (const theme of ["light", "dark"] as const) {
         const banner = page.getByTestId("error-banner");
         await expect(banner).toContainText("Không thể hoàn tất bản tin");
         await expect(banner).toContainText(error);
-        await expect(banner).toContainText(error === "byok_required" ? /khóa API/i : /kiểm chứng/i);
+        await expect(banner).toContainText(error === "byok_required" ? /liên hệ quản trị viên/i : /kiểm chứng/i);
         await expect(page.getByTestId("split-workbench")).toHaveCount(0);
         await expect(page.getByTestId("synthesize-btn")).toBeEnabled();
         await expectNoHorizontalOverflow(page);
         if (error === "byok_required") {
+          await expect(banner).not.toContainText(/khóa API|Base URL|mã mô hình/i);
           await banner.scrollIntoViewIfNeeded();
           await capture(page, "error");
         }

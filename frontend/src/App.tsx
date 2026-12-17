@@ -674,7 +674,8 @@ export function App() {
           }}
           onClear={() => {
             setByok({ apiKey: "" });
-            notifyDev("Đã xóa khóa BYOK khỏi bộ nhớ phiên Dev Studio.");
+            setDevOptions((current) => ({ ...current, provider: "", model: "" }));
+            notifyDev("Đã trở về cấu hình AI của máy chủ.");
           }}
           onClose={() => setByokModalOpen(false)}
           returnFocusRef={byokOpenerRef}

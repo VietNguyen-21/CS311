@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
-import { configuredStudioLlm, makeResult, pasteText, sseForResult, successfulSse } from "../fixtures.ts";
-import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, openMobileRail, railClick, usePageChecks } from "./workbench.ts";
+import { configuredStudioLlm, encodeFrames, makeResult, pasteText, sseForResult, successfulSse } from "../fixtures.ts";
+import { expandStepper, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult, openByok, openMobileRail, railClick, usePageChecks } from "./workbench.ts";
 
 usePageChecks(test);
 
@@ -107,6 +107,57 @@ test("Studio hides URL-shaped model labels while preserving the BYOK model heade
   expect(runs[0].headers["x-llm-model"]).toBe(urlModel);
   await page.getByTestId("dev-tab-adlc").click();
   await expect(studio).not.toContainText(urlModel);
+});
+
+test("User provider errors give server recovery advice and Local explains the language fallback", async ({ page }) => {
+  await mockHealth(page);
+  await mockResult(page, encodeFrames([
+    ["error", { error: { code: "provider_error", message: "Fixture provider failure.", stage: "writer" } }],
+    ["done", { status: "failed", duration_ms: 10 }],
+  ]));
+  await gotoWorkbench(page, "light");
+  await page.getByTestId("synthesize-btn").click();
+  const error = page.getByTestId("error-banner");
+  await expect(error).toContainText(/AI máy chủ.*thử lại.*quản trị viên/i);
+  await expect(error).not.toContainText(/khóa|Base URL|mô hình/i);
+
+  await mockResult(page, sseForResult(makeResult(), [
+    ["warning", {
+      code: "translation_requires_byok",
+      message: "Vietnamese translation needs an LLM API key. English text was retained.",
+      stage: "finalize",
+    }],
+  ]));
+  await page.getByTestId("synthesize-btn").click();
+  await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+  await expandStepper(page);
+  const warnings = page.getByTestId("stepper-warnings");
+  await expect(warnings).toContainText("Chế độ Local giữ nguyên ngôn ngữ gốc");
+  await expect(warnings).not.toContainText(/khóa|Base URL|mô hình/i);
+});
+
+test("Clearing Studio BYOK restores the Gemini server settings", async ({ page }) => {
+  await mockHealth(page, true, configuredStudioLlm);
+  const runs = await observeRuns(page);
+  await gotoWorkbench(page, "light");
+  await railClick(page, "dev-studio-btn");
+  const provider = page.getByTestId("dev-provider-select");
+  await provider.selectOption("local");
+  await openByok(page);
+  await page.getByTestId("byok-api-key-input").fill("fixture-clear-byok-key");
+  await page.getByTestId("byok-save-btn").click();
+  await openByok(page);
+  const serverOption = page.getByTestId("engine-option-local");
+  await expect(serverOption).toContainText("cấu hình của máy chủ");
+  await expect(serverOption).not.toContainText(/miễn phí|BM25|LSA/i);
+  await page.getByTestId("byok-clear-btn").click();
+  await expect(page.getByTestId("byok-modal").getByRole("status")).toContainText("Đã trở về cấu hình của máy chủ");
+  await page.getByTestId("byok-close-btn").click();
+  await expect(provider).toHaveValue("");
+  await expect(page.getByTestId("dev-quick-engine")).toContainText("Gemini · gemini-3.5-flash-lite");
+  await page.getByTestId("dev-quick-run-btn").click();
+  await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+  expectNoLlmOverrides(runs[0]);
 });
 
 function expectNoLlmOverrides(run: Awaited<ReturnType<typeof observeRuns>>[number]) {
