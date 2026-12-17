@@ -31,14 +31,15 @@
 
 | HTTP | `code` | When |
 | :--- | :--- | :--- |
-| 400 | `byok_required` | LLM Crawl (`crawl: "llm"`) requested without `X-LLM-Api-Key` (§2, §4) |
+| 400 | `invalid_request` | `options.provider` or `options.model` sent with `X-LLM-Api-Key`, or a model sent for the `local` provider (§4) |
+| 400 | `byok_required` | LLM Crawl or BYOK probe requested without `X-LLM-Api-Key` (§2, §4) |
 | 400 | `invalid_llm_endpoint` | `X-LLM-Base-URL` fails `Credentials.valid_endpoint` or the deployed-mode IP guard (§4), or base URL/model sent without key |
 | 400 | `option_not_allowed` | Dev-only option sent while `VERIBRIEF_DEV_MODE` is not `true` (§8) |
-| 400 | `option_unavailable` | Option valid but not installable on this deployment (e.g. `embedding: "sentence_transformer"` on Vercel) |
+| 400 | `option_unavailable` | Server provider is unavailable, or a dependency for the selected option is unavailable (e.g. `embedding: "sentence_transformer"` on Vercel) |
 | 401 | `unauthorized` | Missing/invalid JWT (Wave 2) or `CRON_SECRET` |
 | 404 | `not_found` | Unknown route/resource; all `/api/dev/*` routes when dev mode is off |
 | 409 | `export_unverified` | Export of a `verify=false` (dev) run (§8) |
-| 413 | `payload_too_large` | Body > 4 MB, file > 1 MB, or counts above §2 limits |
+| 413 | `payload_too_large` | Body > 4 MB, file > 1 MB, or legacy input counts above §2 limits |
 | 415 | `unsupported_media_type` | Upload not `.txt`/`.md` or MIME not `text/plain`/`text/markdown` |
 | 422 | `invalid_request` | Schema/constraint violation (field path in `message`) |
 | 422 | `invalid_encoding` | Upload/paste is not valid UTF-8 |
@@ -61,7 +62,7 @@ Wave 2 adds stored sources (§9).
 | :--- | :--- | :--- |
 | `paste` | `text: str` **or** `articles: list[PastedArticle]` (exactly one) | `text` ≤ 200 000 chars; `articles` 1–50 |
 | `upload` | `file_field: str` (name of a multipart part) | Multipart only; see limits |
-| `web` | `urls: list[str]`, `crawl: "fetch" \| "llm"` (default `fetch`) | 1–10 URLs, each `http(s)`, ≤ 2048 chars |
+| `web` | `urls: list[str]` **or** `sources: list[WebSourceInput]` (exactly one), `crawl: "fetch" \| "llm"` (default `fetch`) | 1–10 URLs (HTTP(S), ≤ 2048 chars) or 1–10 sources; `sources` requires `fetch` |
 
 `PastedArticle`: `title?: str (1–300)`, `content: str (≤ 200 000, required)`, `published_at?: datetime`.
 
@@ -75,12 +76,18 @@ ingestion → `422 no_articles`.
 strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are never stored.
 
 **Web crawl:**
+- `WebSourceInput = {kind: "rss"|"arxiv"|"github"|"web", locator: str, name?: str}`. The locator follows
+  `source_url()`: an HTTP(S) URL for RSS or web, a category such as `cs.CL` for arXiv, or `owner/repo` for GitHub.
+  Each source goes through the same `SafeFetcher` policy. Keep up to its 10 newest valid articles, each with
+  `origin_type: "web"` and the article's own URL. The optional name labels the source. Failed sources emit
+  existing ingestion `warning` codes and ingestion continues. Zero survivors → `no_articles`. Anonymous briefs
+  do not persist the articles.
 - `crawl: "fetch"` — every URL goes through `ingestion.SafeFetcher`: `canonical_url()` first, DNS-resolved IP checks
   (loopback/private/link-local/metadata/multicast blocked) on the first request **and every redirect hop**, `robots.txt`
   honoured, timeout and max-byte cap. A per-URL failure emits a `warning` (`fetch_blocked`, `robots_disallowed`,
   `fetch_failed`) and ingestion continues; zero survivors → `no_articles`.
 - `crawl: "llm"` (**LLM Crawl**) — BYOK-only: `services.Workbench` fetches pages with `SafeFetcher` (`ingestion`),
-  then the user's LLM extracts article text through `ProviderSession` (`rag`); `ingestion` never imports `rag`. In Local mode (no `X-LLM-Api-Key`) the request fails **before streaming** with
+  then the caller's BYOK provider extracts article text through `ProviderSession` (`rag`). Without `X-LLM-Api-Key`, the request fails **before streaming** with
   `400 byok_required`. There is no silent downgrade to `fetch`.
 
 **Identity rule** (normaliser output is an `Article`):
@@ -89,9 +96,9 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
 | :--- | :--- | :--- |
 | `id` | `stable_id(origin_type + "\n" + normalize(content), "a_")` | `stable_id(canonical_url(url), "a_")` |
 | `url` | `veribrief://<origin_type>/<id>` — synthetic, **never** passed to `canonical_url()`/`safe_link()` | `canonical_url(url)` (strict HTTP(S)) |
-| `title` | given title → filename (upload) → first sentence truncated to 120 chars | extracted page title |
-| `source` | `"Pasted text"` / original filename (basename only) | hostname |
-| `published_at` | given value, else request receipt time | extracted date, else fetch time |
+| `title` | given title → filename (upload) → first sentence truncated to 120 chars | page or feed item title |
+| `source` | `"Pasted text"` / original filename (basename only) | provided source name or hostname |
+| `published_at` | given value, else request receipt time | feed item date or extracted page date (page fallback: fetch time) |
 | `origin_type` (typed `Article.origin_type`) | `"paste"` / `"upload"` | `"web"` |
 
 - Identical content within one request collapses to one article (`Pipeline.load` rejects duplicate ids).
@@ -120,24 +127,29 @@ The browser uses `fetch()` + `ReadableStream` (not `EventSource`, which cannot `
 | `options.top_k` | int | no | 1–20, default 10 (`RunOptions.top_k`) |
 | `options.days` | int | no | 1–90, default 7 (`RunOptions.days`) |
 | `options.language` | `"en" \| "vi"` | no | Output language, default `en`; `vi` → `RunOptions.translate = true` |
+| `options.provider` | `"gemini" \| "groq" \| "openai" \| "local" \| null` | no | Dev mode only. Omit or use `null` to select the server default (§4). |
+| `options.model` | `str \| null` | no | Dev mode only. A model ID has 1–100 characters from `[A-Za-z0-9._:/-]`. Omit or use `null` for the provider's configured model. |
 | `options.*` (other `RunOptions` fields) | — | no | Dev mode only (§8) |
 
 `days` and `language` are per-request and never stored on the profile.
+
+Each `web` input supplies exactly one of `urls` or `sources`. With `sources`, invalid locators, counts outside
+1–10, or `crawl: "llm"` return `422 invalid_request` before streaming (§2).
 
 ```json
 {
   "profile": {"interests": ["LLM evaluation", "RAG"], "excluded_topics": ["crypto"], "filters": {"content_kinds": ["full_text"]}},
   "inputs": [
     {"origin_type": "paste", "articles": [{"title": "Eval note", "content": "OpenAI released a new eval suite. It covers RAG faithfulness."}]},
-    {"origin_type": "web", "urls": ["https://example.com/post"], "crawl": "fetch"}
+    {"origin_type": "web", "urls": ["https://example.com/post"], "crawl": "fetch"},
+    {"origin_type": "web", "sources": [{"kind": "arxiv", "locator": "cs.CL", "name": "arXiv"}], "crawl": "fetch"}
   ],
   "options": {"top_k": 5, "days": 7, "language": "en"}
 }
 ```
 
-Server mapping: `RunOptions(dataset="live", mode="auto", backend="auto", top_k, days=options.days, translate=options.language=="vi")`;
-`Credentials` are built **only** from `X-LLM-*` headers — never `Credentials.from_env()` (the server's own
-`LLM_API_KEY` must not turn an anonymous Local request into a paid one).
+The server maps brief options to `RunOptions` with defaults `dataset="live"`, `mode="auto"`, and `backend="auto"`.
+It uses `options.language` for `RunOptions.translate` and resolves `options.provider` and `options.model` separately as credentials (§4).
 
 ### 3.2 Frames
 
@@ -172,7 +184,7 @@ data: {"run_id":"run_3f9c0a1b2c3d4e5f","seq":9,"ts":"2026-12-15T08:00:02Z","node
 | :--- | :--- | :--- |
 | `run_id`, `created_at`, `status` | from `DigestRun` | `status == "completed"` |
 | `verified` | bool | From `DigestRun.options.verify`, including when `items` is empty |
-| `run_mode` | `"local" \| "byok"` | Derived from key presence |
+| `run_mode` | `"local" \| "byok"` | `"byok"` is the existing API value for runs with LLM credentials, including server AI |
 | `backend`, `verification_backend` | str | From `DigestRun` |
 | `profile` | `Profile` | Normalised profile actually used |
 | `items` | `list[DigestItemView]` | Ranked order |
@@ -218,7 +230,35 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
   `anyio.to_thread`) and interleaves `: ping` keepalives.
 - `ProviderError` → `error` `provider_error` (`stage` = failing node), message already redacted by `providers.py`.
 
-## 4. Local Mode + BYOK
+## 4. Server AI, Local Mode, and BYOK
+
+The User app uses the server's default provider. The Dev Studio can select a provider and model when
+`VERIBRIEF_DEV_MODE=true`. The API also accepts BYOK headers in either mode.
+
+1. With `X-LLM-Api-Key`, use the BYOK headers below. Including `options.provider` or `options.model` in the
+   same request returns `400 invalid_request`.
+2. Without `X-LLM-Api-Key` in User mode, the server selects its default provider. Supplying either option
+   returns `400 option_not_allowed`.
+3. Without `X-LLM-Api-Key` in Dev mode, `options.provider` selects the provider or inherits the server default.
+   `options.model` overrides the configured model for the run, including calls that route to the large model.
+   A model ID with `local` returns `400 invalid_request`.
+
+`DEFAULT_LLM_PROVIDER` accepts `gemini`, `groq`, `openai`, or `local`. When unset or blank, the server selects
+the first provider with a configured key in order `gemini`, `groq`, `openai`, then uses `local` if no keys are
+configured. A selected remote provider without a key or an unrecognized default returns `400 option_unavailable`
+with `The server AI provider is not configured.` A Dev request with an explicit provider can bypass an unavailable default.
+
+| Provider | API key setting | Model setting and default | Base URL |
+| :--- | :--- | :--- | :--- |
+| `gemini` | `GEMINI_API_KEY` | `GEMINI_MODEL` → `gemini-3.5-flash-lite` | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| `groq` | `GROQ_API_KEY` | `GROQ_MODEL` → `qwen/qwen3.8-27b` | `https://api.groq.com/openai/v1` |
+| `openai` | `OPENAI_API_KEY`, fallback `LLM_API_KEY` | `OPENAI_MODEL`, fallback `LLM_MODEL` → `gpt-4.1-mini` | `LLM_BASE_URL` → `https://api.openai.com/v1` |
+| `local` | — | — | — |
+
+Gemini and Groq use the same model for standard and large-model requests and report unknown token prices.
+OpenAI also accepts `LLM_LARGE_MODEL` and the existing `LLM_*_USD_PER_MILLION` price settings.
+`local` uses deterministic BM25 + LSA and local verification by default. The persisted `DigestRun.mode` is
+`"demo"` for this path and the API reports `run_mode: "local"`.
 
 | Header | Rule |
 | :--- | :--- |
@@ -226,17 +266,15 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
 | `X-LLM-Base-URL` | Optional; validated by `Credentials.valid_endpoint` (HTTPS, or HTTP only for `localhost`/`127.0.0.1`/`::1`; no userinfo/query/fragment). Default `https://api.openai.com/v1` |
 | `X-LLM-Model` | Optional; 1–100 chars `[A-Za-z0-9._:/-]`. Default `Credentials.llm_model` |
 
-- **Local mode is the default**: no headers → BM25 + LSA retrieval, `local` decision/verification backend, zero keys.
-  The `RunOptions.mode`/`DigestRun.mode` value for this path is the legacy name `"demo"`; API clients read `run_mode`.
-- Base URL or model without a key → `400 invalid_llm_endpoint` (avoids silently running Local while the user expects BYOK).
-- BYOK-only features: LLM Crawl (`byok_required` error), Vietnamese translation (`language: "vi"` in Local mode runs
-  but emits `warning` `translation_requires_byok`, matching current `finalize` behaviour).
+- A BYOK base URL or model header without the key header returns `400 invalid_llm_endpoint`.
+- LLM Crawl requires the caller's `X-LLM-Api-Key` header. Vietnamese translation uses the selected LLM credentials.
+  In Local mode, `language: "vi"` emits `translation_requires_byok` and retains the English verified text.
 - Server-side LLM SSRF guard: an `http://localhost` base URL is allowed by `valid_endpoint` for local CLI use only.
   In **deployed** mode the `X-LLM-Base-URL` host is DNS-resolved before any connection and rejected with
   `400 invalid_llm_endpoint` if any resolved IP is loopback/private/link-local/metadata/multicast/reserved. The guard
   is the single pure-stdlib helper `veribrief.core.net.resolve_public_host(host)` (`socket` + `ipaddress`), also used
   by `SafeFetcher`; `services` calls it before building `Credentials` (`api` only parses headers and calls
-  `services`). `ProviderSession` keeps `follow_redirects=False`.
+  `services`). `ProviderSession` applies the deployed DNS guard to server provider requests as well and disables redirects.
 - Provider responses are limited to 2,000,000 bytes on the wire and after decoding. Exceeding either limit closes
   the response stream and returns a fixed provider error.
 
@@ -246,8 +284,26 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
   logs/headers dumps), never in `Trace`, `Usage`, `decisions`, SSE frames, exports, or persisted runs.
 - Persisted runs store `llm_provider_host` (hostname only) and `llm_model`; the full base URL is never stored because
   its path may embed tokens. Field names: see `docs/STORAGE_DESIGN.md`.
-- Frontend: key lives only in React state (`useState`); never `localStorage`, `sessionStorage`, cookies, URL, or
-  service-worker caches. It is cleared on tab close.
+- BYOK clients keep their keys in memory for the request. The User app uses server credentials.
+
+### 4.1 BYOK connection probe — `POST /api/byok/probe` (**Wave 1**)
+
+No auth or dev mode required. Send no body or an empty JSON object. `X-LLM-Api-Key` is required
+(missing → `400 byok_required`); `X-LLM-Base-URL` and `X-LLM-Model` are optional. The same header
+validation and deployed-mode DNS guard as briefs apply (disallowed endpoint → `400 invalid_llm_endpoint`).
+
+The probe sends one pinned `GET <base>/models` through `ProviderSession`, with no redirects, a timeout of
+at most 10 s, and the same 2 MB response cap. Provider outcomes return `200`:
+
+```json
+{"ok": true, "provider_host": "api.openai.com", "model": "gpt-4.1-mini", "model_listed": true, "latency_ms": 42.0}
+{"ok": false, "reason": "auth_failed", "latency_ms": 42.0}
+```
+
+`model_listed` is `true` or `false` when the provider returns a model list, and `null` when a list is absent.
+Failure reasons are `auth_failed` (401/403), `not_found` (404), `unreachable`, `timeout`, and `bad_response`
+(including redirects, invalid JSON, and oversize responses). The response and logs never contain the key,
+the base-URL path, or upstream headers or bodies.
 
 ## 5. Profile Filters & Relevance
 
@@ -302,12 +358,24 @@ Auth none. Response `200`:
 ```json
 {"status": "ok", "version": "0.1.0", "dev_mode": false,
  "modes": {"local": true, "byok": true, "llm_crawl": "byok_only"},
- "storage": {"backend": "supabase", "status": "ok"}, "db_configured": true}
+ "storage": {"backend": "supabase", "status": "ok"}, "db_configured": true,
+ "llm": {"server_ai": true}}
 ```
 
+In User mode, `llm` contains only `server_ai: bool`, which is true when the default is usable or `local`.
+In Dev mode, `llm` has this shape:
+
+```json
+{"default_provider": "gemini", "default_model": "gemini-3.5-flash-lite", "configured_providers": ["gemini"]}
+```
+
+`default_provider` is `gemini`, `groq`, `openai`, `local`, or `unavailable` for an unrecognized default.
+`default_model` is a model ID or `null`, including for `local` and unavailable defaults. `configured_providers`
+lists configured remote provider names in selection order. `modes.byok` remains `true` in both modes.
+
 `storage.backend`: `memory | sqlite | supabase`; `storage.status`: `ok | unavailable | not_configured`;
-`db_configured: bool` = `DATABASE_URL` is set (the value is never returned). Never includes
-`DATABASE_URL`, hosts, keys, env values, or provider endpoints. Degraded storage → `"status": "degraded"`, still `200`.
+`db_configured: bool` reports whether `DATABASE_URL` is set. Health omits connection strings, hosts, keys,
+and provider endpoints. Degraded storage returns `"status": "degraded"` with HTTP `200`.
 
 ### `GET|POST /api/cron/refresh` (**Wave 2**)
 Vercel Cron issues `GET`; `POST` is accepted for manual triggers. Header `Authorization: Bearer <CRON_SECRET>` compared
@@ -329,7 +397,7 @@ by cron; they are refreshed on demand when that user runs a brief.
 
 `VERIBRIEF_DEV_MODE=true` (server env) enables:
 - `options.*` overrides in `BriefRequest`: `backend`, `embedding`, `deduplicate`, `history`, `verify`, `routing`,
-  `multi_agent`, `max_rounds`, `candidate_k`, `as_of`, `dataset` (`demo` allowed only here).
+  `multi_agent`, `max_rounds`, `candidate_k`, `as_of`, `dataset` (`demo` allowed only here), `provider`, and `model`.
 - `GET /api/dev/annotations?run_id=` (→ `list[Feedback]`) and `POST /api/dev/annotations` (`{run_id, claim_id,
   label: "correct" | "incorrect" | "unsure", note?}`) → `201 {"id": str}`. Stored via `Repository.add_feedback` /
   `list_feedback` (Memory/SQLite locally in Wave 1; Postgres in Wave 2).
@@ -343,7 +411,7 @@ CLI (all via `services.Workbench`; names are contract-level):
 
 | Command | Purpose |
 | :--- | :--- |
-| `veribrief brief --profile P --input FILE\|URL… [--json]` | Same as `POST /api/briefs/stream`, prints progress + result |
+| `veribrief brief --profile P --input FILE\|URL… [--json]` | Uses the shared brief workflow and prints progress and result. Defaults to Local unless supplied a BYOK header via CLI flags. |
 | `veribrief export RUN_ID --format md\|json` | Same exporter as §6 |
 | `veribrief refresh [--purge-only]` | Same as `/api/cron/refresh` |
 | `veribrief eval --dataset demo\|live` | Offline evaluation metrics |
@@ -417,7 +485,7 @@ sequenceDiagram
         WB-->>API: queue drain
         API-->>Browser: SSE node_started, node_finished
     end
-    LG->>PS: writer, then claim_extractor (Local or BYOK)
+    LG->>PS: writer, then claim_extractor (server AI or BYOK)
     LG-->>WB: node_started then node_finished (writer, claim_extractor)
     WB-->>API: queue drain
     API-->>Browser: SSE node_started, node_finished
@@ -438,10 +506,11 @@ sequenceDiagram
 
 | AGENTS.md §2 Wave 1 item | Satisfied by |
 | :--- | :--- |
-| 1. Flexible inputs (`upload \| paste \| web`, no false `canonical_url` rejection) | `BriefRequest.inputs[].origin_type`, §2 identity rule (`veribrief://` synthetic URLs) |
+| 1. Flexible inputs (`upload \| paste \| web`, no false `canonical_url` rejection) | `BriefRequest.inputs[].origin_type`, §2 identity rule (`veribrief://` synthetic URLs); followed sources via `web.sources` (§2, §3.1) |
 | 2. Interactive Citation | `result.sources[].source_sentences`, `ClaimView.evidence[].sentence_id`, invariant in §3.3; contradicted claims with `published: false` |
 | 3. Real-time LangGraph SSE | `POST /api/briefs/stream`, `node_started`/`node_finished` with `round`, `duration_ms` |
-| 4. Local default + BYOK | No headers = Local; `X-LLM-Api-Key`/`X-LLM-Base-URL`/`X-LLM-Model`; §4 redaction |
+| 4. Local mode + BYOK | Server AI defaults to Local when automatic selection finds zero keys. BYOK headers remain available (§4). |
+| 4. BYOK connection check | `POST /api/byok/probe` (§4.1) |
 | 5. Quick export (Markdown/JSON) | `result.export_markdown`, client JSON export (§6) |
 | 6a. Vietnamese Unicode tokenizer | Transparent: affects `matched_keywords`, retrieval; no API field |
 | 6b. Interest expansion | `matched_keywords` includes synonyms; `match_tier` |
