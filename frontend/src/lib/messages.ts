@@ -56,7 +56,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   option_not_allowed:
     "Tùy chọn dành riêng cho nhà phát triển không được phép khi máy chủ đang tắt chế độ phát triển.",
   option_unavailable:
-    "Tùy chọn này hiện không khả dụng trên môi trường triển khai hiện tại.",
+    "Nhà cung cấp AI máy chủ hoặc tùy chọn được yêu cầu hiện chưa được cấu hình trên môi trường này.",
   unauthorized:
     "Yêu cầu chưa được xác thực hoặc thông tin xác thực không hợp lệ.",
   not_found: "Không tìm thấy tài nguyên hoặc tuyến API được yêu cầu.",

@@ -9,7 +9,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { USER_DEFAULT_ENGINE_LABEL } from "../lib/llmProviders.ts";
 
 export type UserNavTab = "brief" | "sources" | "profile";
 
@@ -25,17 +26,14 @@ interface LeftRailProps {
   isMobileDrawerOpen?: boolean;
   theme: "light" | "dark";
   themeAnim: "none" | "to-night" | "to-day";
-  hasByok: boolean;
-  byokModel?: string;
+  serverAiUnavailable?: boolean;
   briefCount: number;
   activeFeedCount: number;
   historyCount: number;
   onSelectNav: (nav: UserNavTab) => void;
   onToggleCollapse: (collapsed: boolean) => void;
-  onOpenByok: (trigger?: HTMLElement | null) => void;
   onToggleTheme: () => void;
   onToggleDevStudio: () => void;
-  byokTriggerRef: RefObject<HTMLButtonElement | null>;
 }
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -57,17 +55,14 @@ export function LeftRail({
   isMobileDrawerOpen = false,
   theme,
   themeAnim,
-  hasByok,
-  byokModel,
+  serverAiUnavailable = false,
   briefCount,
   activeFeedCount,
   historyCount,
   onSelectNav,
   onToggleCollapse,
-  onOpenByok,
   onToggleTheme,
   onToggleDevStudio,
-  byokTriggerRef,
 }: LeftRailProps) {
   const railRef = useRef<HTMLElement>(null);
   const navBtnRefs = useRef<Record<UserNavTab, HTMLButtonElement | null>>({
@@ -263,37 +258,37 @@ export function LeftRail({
       </nav>
 
       <div className="rail-footer">
-        <button
-          ref={byokTriggerRef}
-          type="button"
-          className="rail-util-btn"
-          data-testid="rail-engine-btn"
-          aria-label="Cài đặt mô hình AI và BYOK"
-          onClick={(event) => {
-            if (railCollapsed) {
-              onToggleCollapse(false);
-            }
-            onOpenByok(event.currentTarget);
-          }}
+        <div
+          className={`rail-status-item${serverAiUnavailable ? " is-unavailable" : ""}`}
+          data-testid="rail-ai-status"
+          role="status"
+          aria-label={
+            serverAiUnavailable ? "AI máy chủ chưa được cấu hình" : USER_DEFAULT_ENGINE_LABEL
+          }
+          title={
+            railCollapsed
+              ? serverAiUnavailable
+                ? "AI máy chủ chưa được cấu hình"
+                : USER_DEFAULT_ENGINE_LABEL
+              : undefined
+          }
         >
           <span className="rail-icon" aria-hidden="true">
             <Cpu size={18} strokeWidth={1.9} />
-            <span className={`engine-dot${hasByok ? " byok" : ""}`} />
+            <span className={`engine-dot${serverAiUnavailable ? " unavailable" : ""}`} />
           </span>
           <span className="rail-label-wrap">
             <span className="util-meta">
-              <span className="util-title">
-                {hasByok ? "Dùng Key riêng (BYOK)" : "AI Máy chủ (Miễn phí)"}
-              </span>
-              <span className="util-sub">
-                {hasByok ? byokModel?.trim() || "BYOK · RAM" : "Truy xuất BM25 + LSA"}
-              </span>
+              <span className="util-title">{USER_DEFAULT_ENGINE_LABEL}</span>
+              {serverAiUnavailable && (
+                <span className="util-sub">Chưa được cấu hình</span>
+              )}
             </span>
           </span>
           <span className="rail-tooltip">
-            {hasByok ? `BYOK · ${byokModel?.trim() || "OpenAI-compatible"}` : "AI Máy chủ (Miễn phí)"}
+            {serverAiUnavailable ? "AI máy chủ chưa được cấu hình" : USER_DEFAULT_ENGINE_LABEL}
           </span>
-        </button>
+        </div>
 
         <button
           type="button"

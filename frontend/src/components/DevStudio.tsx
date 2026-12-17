@@ -1,6 +1,18 @@
-import { AlertCircle, Ban, Play } from "lucide-react";
+import { AlertCircle, Ban, KeyRound, Play } from "lucide-react";
 import { useState } from "react";
-import type { BriefResult } from "../api/types.ts";
+import type { RefObject } from "react";
+import type { BriefResult, HealthLlm, ServerLlmProvider } from "../api/types.ts";
+import {
+  PROVIDER_LABELS,
+  SERVER_PROVIDER_OPTIONS,
+  formatDevEngineLabel,
+  formatServerDefaultHelper,
+  getModelPresetsForSelection,
+  getUnconfiguredRemoteProviders,
+  isModelInputDisabled,
+  isServerProviderConfigured,
+  validateModelId,
+} from "../lib/llmProviders.ts";
 import { formatDurationMs, formatErrorMessage } from "../lib/messages.ts";
 import type { PipelineRunState } from "../lib/pipelineState.ts";
 import type { SessionRunRecord } from "../lib/presets.ts";
@@ -18,11 +30,13 @@ type DevSubTab = "overrides" | "inputs" | "annotations" | "trace" | "adlc";
 interface DevStudioProps {
   devOptions: DevOptionsDraft;
   onDevOptionsChange: (next: DevOptionsDraft) => void;
+  healthLlm?: HealthLlm;
   hasByok: boolean;
   byokModel?: string;
   runState: PipelineRunState;
   activeResult: BriefResult | null;
   sessionRuns: readonly SessionRunRecord[];
+  byokTriggerRef: RefObject<HTMLButtonElement | null>;
   onOpenByok: (trigger?: HTMLElement | null) => void;
   onRunWithDevInputs: (payload: SubmitBriefPayload) => void;
   onInvalidDevInputs: () => void;
@@ -45,11 +59,13 @@ const NODE_TOGGLES: ReadonlyArray<{
 export function DevStudio({
   devOptions,
   onDevOptionsChange,
+  healthLlm,
   hasByok,
   byokModel,
   runState,
   activeResult,
   sessionRuns,
+  byokTriggerRef,
   onOpenByok,
   onRunWithDevInputs,
   onInvalidDevInputs,
@@ -65,6 +81,48 @@ export function DevStudio({
   const patch = (partial: Partial<DevOptionsDraft>) => {
     onDevOptionsChange({ ...devOptions, enabled: true, ...partial });
   };
+
+  const modelDisabled = isModelInputDisabled(devOptions.provider, healthLlm, hasByok);
+  const modelPresets = getModelPresetsForSelection(devOptions.provider, healthLlm);
+  const modelValidationError = !modelDisabled ? validateModelId(devOptions.model) : null;
+  const unconfiguredProviders = getUnconfiguredRemoteProviders(healthLlm);
+  const defaultHelperText = formatServerDefaultHelper(healthLlm);
+
+  const effectiveDevOptions: DevOptionsDraft = hasByok
+    ? { ...devOptions, provider: "", model: "" }
+    : modelDisabled
+      ? { ...devOptions, model: "" }
+      : devOptions;
+
+  const idleEngineLabel = formatDevEngineLabel({
+    hasByok,
+    byokModel,
+    devOptions: effectiveDevOptions,
+    llm: healthLlm,
+  });
+
+  const handleProviderChange = (nextProvider: "" | ServerLlmProvider) => {
+    patch({
+      provider: nextProvider,
+      model: nextProvider === devOptions.provider ? devOptions.model : "",
+    });
+  };
+
+  const modelPlaceholder =
+    devOptions.provider === "local" || (devOptions.provider === "" && healthLlm?.default_provider === "local")
+      ? "Không áp dụng cho Local"
+      : modelPresets[0] || healthLlm?.default_model || "Mặc định của nhà cung cấp";
+
+  const modelHelperText = hasByok
+    ? "Đang vô hiệu hóa do BYOK đang bật."
+    : devOptions.provider === "local" || (devOptions.provider === "" && healthLlm?.default_provider === "local")
+      ? "Chế độ Local không sử dụng Model ID."
+      : "Để trống để dùng mô hình mặc định; chấp nhận A-Z, 0-9 và . _ : / - (1–100 ký tự).";
+
+  const defaultProviderUnavailable =
+    !hasByok &&
+    devOptions.provider === "" &&
+    healthLlm?.default_provider === "unavailable";
 
   const traceRows = activeResult?.trace ?? [];
   const totalTraceMs = traceRows.reduce((sum, r) => sum + (Number(r.duration_ms) || 0), 0);
@@ -125,9 +183,141 @@ export function DevStudio({
         ]}
       />
 
-      {/* Tab 1: Pipeline Overrides (§8 options + exact DTO bounds FE-08) */}
+      {/* Tab 1: Pipeline Overrides (§8 options + exact DTO bounds FE-08 + Server Provider/Model + BYOK) */}
       {subTab === "overrides" && (
-        <div className="dev-grid-2" data-testid="dev-overrides-panel">
+        <div className="dev-overrides-stack" data-testid="dev-overrides-panel">
+          <div className="glass-surface dev-panel">
+            <div className="article-meta-row">
+              <div>
+                <h3 className="dev-section-title">Nhà cung cấp AI máy chủ &amp; Mô hình</h3>
+                <p className="feed-desc" data-testid="dev-provider-helper">
+                  {defaultHelperText}
+                  {unconfiguredProviders.length > 0 && (
+                    <>
+                      {" "}
+                      Chưa cấu hình khóa trên máy chủ:{" "}
+                      {unconfiguredProviders.map((p) => PROVIDER_LABELS[p]).join(", ")}.
+                    </>
+                  )}
+                </p>
+              </div>
+              <button
+                ref={byokTriggerRef}
+                type="button"
+                className={`btn btn-sm dev-byok-btn${hasByok ? " is-active" : ""}`}
+                data-testid="dev-byok-btn"
+                onClick={(event) => onOpenByok(event.currentTarget)}
+              >
+                <KeyRound size={14} aria-hidden="true" />
+                <span>
+                  {hasByok
+                    ? `BYOK (thử nghiệm) · ${byokModel?.trim() || "Đang bật"}`
+                    : "BYOK (thử nghiệm)"}
+                </span>
+              </button>
+            </div>
+
+            {hasByok && (
+              <p className="dev-info-note" role="status" data-testid="dev-byok-active-note">
+                Đang bật khóa BYOK trong bộ nhớ RAM của phiên này. Tùy chọn Server Provider và Model
+                ID tạm thời bị vô hiệu hóa vì máy chủ không chấp nhận dùng đồng thời.
+              </p>
+            )}
+
+            {defaultProviderUnavailable && (
+              <p className="warning-row" role="status" data-testid="dev-default-unavailable-warning">
+                Mặc định máy chủ: Chưa cấu hình (DEFAULT_LLM_PROVIDER không khả dụng). Hãy chọn một
+                nhà cung cấp đã cấu hình hoặc Local để chạy thử nghiệm.
+              </p>
+            )}
+
+            <div className="dev-form-grid">
+              <div className="dev-field">
+                <label htmlFor="dev-provider-select">Server Provider</label>
+                <select
+                  id="dev-provider-select"
+                  data-testid="dev-provider-select"
+                  className="glass-select"
+                  disabled={hasByok}
+                  value={devOptions.provider}
+                  onChange={(event) =>
+                    handleProviderChange(event.target.value as "" | ServerLlmProvider)
+                  }
+                >
+                  <option value="">Mặc định server</option>
+                  {SERVER_PROVIDER_OPTIONS.map((opt) => {
+                    const available = isServerProviderConfigured(opt.value, healthLlm);
+                    return (
+                      <option key={opt.value} value={opt.value} disabled={!available}>
+                        {available
+                          ? opt.label
+                          : `${opt.label} (chưa cấu hình trên máy chủ)`}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div className="dev-field">
+                <label htmlFor="dev-model-input">Model ID</label>
+                <input
+                  id="dev-model-input"
+                  data-testid="dev-model-input"
+                  type="text"
+                  className="glass-input"
+                  disabled={modelDisabled}
+                  value={modelDisabled ? "" : devOptions.model}
+                  onChange={(event) => patch({ model: event.target.value })}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder={modelPlaceholder}
+                  aria-invalid={Boolean(modelValidationError)}
+                  aria-describedby={modelValidationError ? "dev-model-error" : "dev-model-helper"}
+                />
+                {modelValidationError ? (
+                  <span
+                    id="dev-model-error"
+                    role="alert"
+                    data-testid="dev-model-error"
+                    className="dev-field-error"
+                  >
+                    {modelValidationError}
+                  </span>
+                ) : (
+                  <span id="dev-model-helper" className="dev-field-helper">
+                    {modelHelperText}
+                  </span>
+                )}
+                {modelPresets.length > 0 && (
+                  <div
+                    className="dev-preset-row"
+                    data-testid="dev-model-presets"
+                    role="group"
+                    aria-label="Gợi ý Model ID"
+                  >
+                    {modelPresets.map((preset) => {
+                      const active = !modelDisabled && devOptions.model.trim() === preset;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`dev-preset-pill${active ? " active" : ""}`}
+                          data-testid={`dev-model-preset-${preset}`}
+                          disabled={modelDisabled}
+                          aria-pressed={active}
+                          onClick={() => patch({ model: preset })}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="dev-grid-2">
           <div className="glass-surface dev-panel">
             <div className="article-meta-row">
               <h3 className="dev-section-title">Tham số thực thi &amp; Thử nghiệm mô-đun</h3>
@@ -272,6 +462,7 @@ export function DevStudio({
               ))}
             </div>
           </div>
+          </div>
         </div>
       )}
 
@@ -284,7 +475,7 @@ export function DevStudio({
           onSubmit={onRunWithDevInputs}
           onInvalidRequest={onInvalidDevInputs}
           onCancel={onCancelRun}
-          devOptions={devOptions}
+          devOptions={effectiveDevOptions}
         />
       </div>
 
@@ -352,7 +543,7 @@ export function DevStudio({
       )}
 
       {/* Live SSE Stepper + Error / Result Preview in Dev Studio */}
-      <PipelineStepper state={runState} hasByok={hasByok} byokModel={byokModel} />
+      <PipelineStepper state={runState} idleEngineLabel={idleEngineLabel} />
 
       {runState.error && (
         <div role="alert" data-testid="dev-error-banner" className="status-banner error">

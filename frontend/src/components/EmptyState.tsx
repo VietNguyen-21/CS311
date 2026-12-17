@@ -4,6 +4,7 @@ interface FirstLoadEmptyStateProps {
   profileName: string;
   activeSourcesCount: number;
   isRunning: boolean;
+  serverAiUnavailable?: boolean;
   onSynthesize: () => void;
   onOpenSources: () => void;
 }
@@ -12,6 +13,7 @@ export function FirstLoadEmptyState({
   profileName,
   activeSourcesCount,
   isRunning,
+  serverAiUnavailable = false,
   onSynthesize,
   onOpenSources,
 }: FirstLoadEmptyStateProps) {
@@ -46,7 +48,8 @@ export function FirstLoadEmptyState({
           type="button"
           className="btn btn-primary"
           data-testid="empty-synthesize-btn"
-          disabled={isRunning || activeSourcesCount === 0}
+          disabled={isRunning || activeSourcesCount === 0 || serverAiUnavailable}
+          aria-describedby={serverAiUnavailable ? "server-ai-unavailable-notice" : undefined}
           onClick={onSynthesize}
         >
           <Zap size={16} aria-hidden="true" />

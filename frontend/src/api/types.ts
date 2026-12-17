@@ -2,6 +2,8 @@ export type OriginType = "paste" | "upload" | "web";
 
 export type RunMode = "local" | "byok";
 
+export type ServerLlmProvider = "gemini" | "groq" | "openai" | "local";
+
 export type ContentKind =
   | "full_text"
   | "abstract"
@@ -143,6 +145,8 @@ export interface BriefOptions {
   top_k?: number;
   days?: number;
   language?: OutputLanguage;
+  provider?: ServerLlmProvider;
+  model?: string;
   backend?: "auto" | "local" | "llm" | "cross_encoder" | "jev";
   embedding?: "lsa" | "sentence_transformer";
   deduplicate?: boolean;
@@ -264,6 +268,13 @@ export interface HealthStorage {
   status: "ok" | "unavailable" | "not_configured";
 }
 
+export interface HealthLlm {
+  server_ai?: boolean;
+  default_provider?: string;
+  default_model?: string | null;
+  configured_providers?: string[];
+}
+
 export interface Health {
   status: "ok" | "degraded";
   version: string;
@@ -271,6 +282,7 @@ export interface Health {
   modes: HealthModes;
   storage: HealthStorage;
   db_configured: boolean;
+  llm?: HealthLlm;
 }
 
 export interface FrameMeta {

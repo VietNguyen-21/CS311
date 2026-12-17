@@ -244,7 +244,7 @@ export function ProfileHistoryView({
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <div className="feed-domain">
                     {formatDateTime(record.createdAt)} · {record.days} ngày ·{" "}
-                    {record.runMode === "byok" ? "BYOK" : "AI Máy chủ"} ·{" "}
+                    {record.engineLabel || (record.runMode === "byok" ? "BYOK" : "AI Máy chủ (Mặc định)")} ·{" "}
                     {formatDurationMs(record.durationMs)}
                   </div>
                   <div

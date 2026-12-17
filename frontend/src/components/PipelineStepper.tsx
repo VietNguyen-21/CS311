@@ -8,6 +8,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { USER_DEFAULT_ENGINE_LABEL } from "../lib/llmProviders.ts";
 import {
   NODE_LABELS,
   collectDisplayWarnings,
@@ -19,8 +20,7 @@ import styles from "./PipelineStepper.module.css";
 
 interface PipelineStepperProps {
   state: PipelineRunState;
-  hasByok?: boolean;
-  byokModel?: string;
+  idleEngineLabel?: string;
 }
 
 function StepIcon({ status }: { status: StepState["status"] }) {
@@ -42,8 +42,7 @@ function StepIcon({ status }: { status: StepState["status"] }) {
 
 export function PipelineStepper({
   state,
-  hasByok = false,
-  byokModel,
+  idleEngineLabel = USER_DEFAULT_ENGINE_LABEL,
 }: PipelineStepperProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -61,10 +60,12 @@ export function PipelineStepper({
   const warnings = collectDisplayWarnings(state.warnings, state.result?.warnings);
 
   const idle = state.phase === "idle";
-  const engineLabel =
-    (idle ? hasByok : state.runMode === "byok")
-      ? `BYOK · ${(idle ? byokModel?.trim() : state.byokModel || state.backend) || "LLM"}`
-      : "AI Máy chủ (Miễn phí)";
+  const engineLabel = idle
+    ? idleEngineLabel
+    : state.engineLabel ??
+      (state.runMode === "byok"
+        ? `BYOK · ${state.backend || "LLM"}`
+        : USER_DEFAULT_ENGINE_LABEL);
 
   let statusText: string;
   if (state.phase === "idle") {

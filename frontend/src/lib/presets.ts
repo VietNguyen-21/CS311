@@ -43,6 +43,7 @@ export interface SessionRunRecord {
   days: number;
   language: "vi" | "en";
   runMode: "local" | "byok";
+  engineLabel: string;
   source: "user" | "dev";
   pipelineLabel: string;
   itemCount: number;

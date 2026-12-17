@@ -1,4 +1,4 @@
-import { AlertCircle, Ban, Menu, Square, Zap } from "lucide-react";
+import { AlertCircle, AlertTriangle, Ban, Menu, Square, Zap } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, getHealth } from "./api/client.ts";
 import { isAbortError } from "./api/sse.ts";
@@ -13,6 +13,14 @@ import { PipelineStepper } from "./components/PipelineStepper.tsx";
 import { ProfileHistoryView } from "./components/ProfileHistoryView.tsx";
 import { SourcesView } from "./components/SourcesView.tsx";
 import { SplitWorkbench } from "./components/SplitWorkbench.tsx";
+import {
+  SERVER_AI_UNAVAILABLE_MESSAGE,
+  USER_DEFAULT_ENGINE_LABEL,
+  formatDevEngineLabel,
+  formatDevPipelineLabel,
+  isModelInputDisabled,
+  isServerAiAvailable,
+} from "./lib/llmProviders.ts";
 import { formatErrorMessage, MISSING_SOURCES_MESSAGE } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
 import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
@@ -75,15 +83,16 @@ export function App() {
   const [devOptions, setDevOptions] = useState<DevOptionsDraft>(INITIAL_DEV_OPTIONS);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
-  const byokTriggerRef = useRef<HTMLButtonElement>(null);
+  const devByokTriggerRef = useRef<HTMLButtonElement>(null);
   const byokOpenerRef = useRef<HTMLElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
-  const byokFallbackRef = useRef<HTMLElement | null>(null);
   const restoreMobileFocusRef = useRef(false);
   const themeAnimTimerRef = useRef<number | null>(null);
 
   const hasByok = byok.apiKey.trim().length > 0;
-  const devMode = healthState.kind === "ready" && healthState.health.dev_mode === true;
+  const health = healthState.kind === "ready" ? healthState.health : null;
+  const devMode = health?.dev_mode === true;
+  const serverAiUnavailable = health !== null && !isServerAiAvailable(health);
   const workspace = isDevOpen && devMode ? "dev" : "user";
   const workspaceRef = useRef(workspace);
 
@@ -113,7 +122,7 @@ export function App() {
 
   const notifyUser = useCallback((message: string) => notify(message, "user"), [notify]);
   const notifyDev = useCallback((message: string) => notify(message, "dev"), [notify]);
-  const userSession = useRunSession("user", byok, notifyUser);
+  const userSession = useRunSession("user", undefined, notifyUser);
   const devSession = useRunSession("dev", byok, notifyDev);
   const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
   const isRunning = runState.phase === "running";
@@ -137,6 +146,13 @@ export function App() {
       setIsDevOpen(false);
     }
   }, [devMode, isDevOpen]);
+
+  // Close BYOK modal if leaving Dev Studio
+  useEffect(() => {
+    if ((!devMode || !isDevOpen) && byokModalOpen) {
+      setByokModalOpen(false);
+    }
+  }, [devMode, isDevOpen, byokModalOpen]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -178,10 +194,6 @@ export function App() {
     setMobileRailOpen(false);
   }, []);
 
-  useLayoutEffect(() => {
-    byokFallbackRef.current = isMobileViewport ? mobileMenuBtnRef.current : byokTriggerRef.current;
-  }, [isMobileViewport]);
-
   useEffect(() => {
     if (!mobileRailOpen && restoreMobileFocusRef.current) {
       restoreMobileFocusRef.current = false;
@@ -211,17 +223,17 @@ export function App() {
 
   const handleOpenByok = useCallback(
     (trigger?: HTMLElement | null) => {
+      if (!devMode || !isDevOpen) return;
       const rawTrigger =
         trigger ??
         (document.activeElement instanceof HTMLElement ? document.activeElement : null) ??
-        byokTriggerRef.current;
-      const fromMobileRail = isMobileViewport && Boolean(rawTrigger?.closest(".left-rail"));
-      byokOpenerRef.current = fromMobileRail ? mobileMenuBtnRef.current : rawTrigger;
+        devByokTriggerRef.current;
+      byokOpenerRef.current = rawTrigger;
       restoreMobileFocusRef.current = false;
       setByokModalOpen(true);
       setMobileRailOpen(false);
     },
-    [isMobileViewport],
+    [devMode, isDevOpen],
   );
 
   const handleToggleTheme = () => {
@@ -253,8 +265,23 @@ export function App() {
     setProfiles((prev) => prev.map((p) => (p.id === profileId ? updater(p) : p)));
   };
 
+  const getEffectiveDevOptions = (): DevOptionsDraft => {
+    if (hasByok) {
+      return { ...devOptions, provider: "", model: "" };
+    }
+    if (isModelInputDisabled(devOptions.provider, health?.llm, false)) {
+      return { ...devOptions, model: "" };
+    }
+    return devOptions;
+  };
+
   const handleSynthesizeUserBrief = (includeDevOverrides = false) => {
+    if (!includeDevOverrides && serverAiUnavailable) {
+      return;
+    }
+
     const session = includeDevOverrides ? devSession : userSession;
+    const effectiveDev = includeDevOverrides && devMode ? getEffectiveDevOptions() : undefined;
     const built = buildBriefRequest({
       source: {
         tab: "sources",
@@ -273,7 +300,7 @@ export function App() {
       topK: 10,
       days,
       outputLanguage: language,
-      devOptions: includeDevOverrides && devMode ? devOptions : undefined,
+      devOptions: effectiveDev,
     });
 
     if (!includeDevOverrides && activeNav !== "brief") {
@@ -285,35 +312,59 @@ export function App() {
       return;
     }
 
-    const label =
-      includeDevOverrides && devOptions.enabled
-        ? `${devOptions.backend}/${devOptions.embedding}${devOptions.verify ? "" : "-noverify"}`
-        : hasByok
-          ? `byok/${byok.model?.trim() || "default"}`
-          : "local/bm25-lsa";
+    const engineLabel =
+      includeDevOverrides && effectiveDev
+        ? formatDevEngineLabel({
+            hasByok,
+            byokModel: byok.model,
+            devOptions: effectiveDev,
+            llm: health?.llm,
+          })
+        : USER_DEFAULT_ENGINE_LABEL;
+
+    const pipelineLabel =
+      includeDevOverrides && effectiveDev
+        ? formatDevPipelineLabel({
+            hasByok,
+            byokModel: byok.model,
+            devOptions: effectiveDev,
+            llm: health?.llm,
+          })
+        : "server/default";
 
     void session.executeStream(built, {
       profileId: activeProfile.id,
       profileName: activeProfile.name,
       days,
       language,
-      pipelineLabel: label,
+      pipelineLabel,
+      engineLabel,
     });
   };
 
   const handleRunDevInputs = (payload: SubmitBriefPayload) => {
-    const label = devOptions.enabled
-      ? `${devOptions.backend}/${devOptions.embedding}${devOptions.verify ? "" : "-noverify"}`
-      : hasByok
-        ? `byok/${byok.model?.trim() || "default"}`
-        : "local/dev-input";
+    const effectiveDev = getEffectiveDevOptions();
+    const engineLabel = formatDevEngineLabel({
+      hasByok,
+      byokModel: byok.model,
+      devOptions: effectiveDev,
+      llm: health?.llm,
+    });
+    const pipelineLabel = formatDevPipelineLabel({
+      hasByok,
+      byokModel: byok.model,
+      devOptions: effectiveDev,
+      llm: health?.llm,
+      fallbackLocalLabel: "local/dev-input",
+    });
 
     void devSession.executeStream(payload, {
       profileId: activeProfile.id,
       profileName: "Dev Input Run",
       days: payload.request.options?.days ?? 7,
       language: payload.request.options?.language ?? "vi",
-      pipelineLabel: label,
+      pipelineLabel,
+      engineLabel,
     });
   };
 
@@ -347,7 +398,7 @@ export function App() {
       <div
         className={`app-shell${railCollapsed ? " rail-collapsed" : ""}${mobileRailOpen ? " mobile-rail-open" : ""}`}
         data-testid="app-shell"
-        inert={byokModalOpen}
+        inert={isDevOpen && devMode && byokModalOpen}
       >
         <div
           className={`mobile-backdrop${mobileRailOpen ? " open" : ""}`}
@@ -365,8 +416,7 @@ export function App() {
           isMobileDrawerOpen={isMobileViewport && mobileRailOpen}
           theme={theme}
           themeAnim={themeAnim}
-          hasByok={hasByok}
-          byokModel={byok.model}
+          serverAiUnavailable={serverAiUnavailable}
           briefCount={displayedResult?.items.length ?? 0}
           activeFeedCount={activeSources.length}
           historyCount={sessionHistory.length}
@@ -376,14 +426,12 @@ export function App() {
             closeMobileRail(isMobileViewport && mobileRailOpen);
           }}
           onToggleCollapse={setRailCollapsed}
-          onOpenByok={handleOpenByok}
           onToggleTheme={handleToggleTheme}
           onToggleDevStudio={() => {
             if (!devMode) return;
             setIsDevOpen((prev) => !prev);
             closeMobileRail(isMobileViewport && mobileRailOpen);
           }}
-          byokTriggerRef={byokTriggerRef}
         />
 
         <div className="main-column" inert={isMobileViewport && mobileRailOpen}>
@@ -449,8 +497,15 @@ export function App() {
                     type="button"
                     className="btn btn-primary"
                     data-testid="synthesize-btn"
-                    disabled={activeSources.length === 0}
-                    aria-describedby={activeSources.length === 0 ? "missing-sources-notice" : undefined}
+                    disabled={activeSources.length === 0 || serverAiUnavailable}
+                    aria-describedby={
+                      [
+                        activeSources.length === 0 ? "missing-sources-notice" : null,
+                        serverAiUnavailable ? "server-ai-unavailable-notice" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" ") || undefined
+                    }
                     onClick={() => handleSynthesizeUserBrief(false)}
                   >
                     <Zap size={16} aria-hidden="true" />
@@ -465,11 +520,13 @@ export function App() {
                 <DevStudio
                   devOptions={devOptions}
                   onDevOptionsChange={setDevOptions}
+                  healthLlm={health?.llm}
                   hasByok={hasByok}
                   byokModel={byok.model}
                   runState={devSession.runState}
                   activeResult={devSession.result}
                   sessionRuns={devSession.sessionHistory}
+                  byokTriggerRef={devByokTriggerRef}
                   onOpenByok={handleOpenByok}
                   onRunWithDevInputs={handleRunDevInputs}
                   onInvalidDevInputs={devSession.reportInvalidRequest}
@@ -479,6 +536,21 @@ export function App() {
                 />
               ) : (
                 <>
+                  {serverAiUnavailable && (
+                    <div
+                      id="server-ai-unavailable-notice"
+                      data-testid="server-ai-unavailable-notice"
+                      role="status"
+                      className="status-banner warning"
+                    >
+                      <AlertTriangle
+                        size={18}
+                        style={{ flexShrink: 0, marginTop: "2px" }}
+                        aria-hidden="true"
+                      />
+                      <span>{SERVER_AI_UNAVAILABLE_MESSAGE}</span>
+                    </div>
+                  )}
                   {activeSources.length === 0 && (
                     <p
                       id="missing-sources-notice"
@@ -517,8 +589,7 @@ export function App() {
 
                       <PipelineStepper
                         state={runState}
-                        hasByok={hasByok}
-                        byokModel={byok.model}
+                        idleEngineLabel={USER_DEFAULT_ENGINE_LABEL}
                       />
 
                       {runState.error && (
@@ -576,6 +647,7 @@ export function App() {
                           profileName={activeProfile.name}
                           activeSourcesCount={activeSources.length}
                           isRunning={isRunning}
+                          serverAiUnavailable={serverAiUnavailable}
                           onSynthesize={() => handleSynthesizeUserBrief(false)}
                           onOpenSources={() => setActiveNav("sources")}
                         />
@@ -598,6 +670,7 @@ export function App() {
                     <SourcesView
                       sources={sources}
                       latestResult={displayedResult}
+                      serverAiUnavailable={serverAiUnavailable}
                       onToggleSource={(id) => {
                         setSources((prev) =>
                           prev.map((item) =>
@@ -636,21 +709,23 @@ export function App() {
         </div>
       </div>
 
-      <ByokModal
-        open={byokModalOpen}
-        value={byok}
-        onSave={(next) => {
-          setByok(next);
-          notify(`Đã áp dụng BYOK (${next.model || "mô hình mặc định"}) trong bộ nhớ phiên.`);
-        }}
-        onClear={() => {
-          setByok({ apiKey: "" });
-          notify("Đang sử dụng AI Máy chủ (Miễn phí).");
-        }}
-        onClose={() => setByokModalOpen(false)}
-        returnFocusRef={byokOpenerRef}
-        fallbackFocusRef={byokFallbackRef}
-      />
+      {isDevOpen && devMode && (
+        <ByokModal
+          open={byokModalOpen}
+          value={byok}
+          onSave={(next) => {
+            setByok(next);
+            notifyDev(`Đã áp dụng BYOK (${next.model || "mô hình mặc định"}) trong bộ nhớ phiên.`);
+          }}
+          onClear={() => {
+            setByok({ apiKey: "" });
+            notifyDev("Đã xóa khóa BYOK khỏi bộ nhớ phiên Dev Studio.");
+          }}
+          onClose={() => setByokModalOpen(false)}
+          returnFocusRef={byokOpenerRef}
+          fallbackFocusRef={devByokTriggerRef}
+        />
+      )}
 
       <div className="toast-host" aria-live="polite" data-testid="toast-host">
         {toasts.filter((toast) => !toast.workspace || toast.workspace === workspace).map((toast) => (

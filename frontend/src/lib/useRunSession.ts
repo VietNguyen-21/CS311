@@ -10,13 +10,13 @@ import type { SubmitBriefPayload } from "./requestBuilder.ts";
 
 export function useRunSession(
   source: SessionRunRecord["source"],
-  byok: ByokConfig,
+  byok: ByokConfig | undefined,
   notify: (message: string) => void,
 ) {
   const [runState, setRunState] = useState<PipelineRunState>(createInitialRunState);
   const [sessionHistory, setSessionHistory] = useState<SessionRunRecord[]>([]);
   const runAbortRef = useRef<AbortController | null>(null);
-  const hasByok = byok.apiKey.trim().length > 0;
+  const hasByok = Boolean(byok && byok.apiKey.trim().length > 0);
   const result = getCompletedResult(runState);
   const selectedResultRef = useRef(result);
 
@@ -65,6 +65,7 @@ export function useRunSession(
       days: number;
       language: OutputLanguage;
       pipelineLabel: string;
+      engineLabel: string;
     },
   ) => {
     runAbortRef.current?.abort();
@@ -73,7 +74,7 @@ export function useRunSession(
 
     let latestState = createRunningState(
       hasByok ? "byok" : "local",
-      hasByok ? byok.model?.trim() || null : null,
+      meta.engineLabel,
     );
     setRunState(latestState);
 
@@ -110,6 +111,7 @@ export function useRunSession(
           days: meta.days,
           language: meta.language,
           runMode: result.run_mode,
+          engineLabel: meta.engineLabel,
           source,
           pipelineLabel: meta.pipelineLabel,
           itemCount: result.items.length,

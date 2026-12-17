@@ -13,6 +13,7 @@ type FeedCatFilter = "all" | "ai" | "infra";
 interface SourcesViewProps {
   sources: readonly FollowedSource[];
   latestResult: BriefResult | null;
+  serverAiUnavailable?: boolean;
   onToggleSource: (sourceId: string) => void;
   onAddCustomSource: (source: FollowedSource) => void;
   onRemoveCustomSource: (sourceId: string) => void;
@@ -27,6 +28,7 @@ const PRIVATE_HOST_RE =
 export function SourcesView({
   sources,
   latestResult,
+  serverAiUnavailable = false,
   onToggleSource,
   onAddCustomSource,
   onRemoveCustomSource,
@@ -243,7 +245,8 @@ export function SourcesView({
             <button
               type="button"
               className="btn btn-primary btn-sm"
-              disabled={activeCount === 0}
+              disabled={activeCount === 0 || serverAiUnavailable}
+              aria-describedby={serverAiUnavailable ? "server-ai-unavailable-notice" : undefined}
               onClick={onSynthesize}
             >
               <Zap size={14} aria-hidden="true" />

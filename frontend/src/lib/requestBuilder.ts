@@ -6,8 +6,10 @@ import type {
   FilterContentKind,
   OutputLanguage,
   PastedArticle,
+  ServerLlmProvider,
   WebSourceInput,
 } from "../api/types.ts";
+import { validateModelId } from "./llmProviders.ts";
 import { formatCount, MISSING_SOURCES_MESSAGE } from "./messages.ts";
 import { validateWebUrl } from "./urls.ts";
 
@@ -61,6 +63,8 @@ export interface ArticleDraft {
 
 export interface DevOptionsDraft {
   enabled: boolean;
+  provider: "" | ServerLlmProvider;
+  model: string;
   verify: boolean;
   backend: NonNullable<BriefOptions["backend"]>;
   embedding: NonNullable<BriefOptions["embedding"]>;
@@ -81,6 +85,8 @@ export const DEV_OPTION_BOUNDS = {
 
 export const INITIAL_DEV_OPTIONS: DevOptionsDraft = {
   enabled: false,
+  provider: "",
+  model: "",
   verify: true,
   backend: "auto",
   embedding: "lsa",
@@ -255,8 +261,26 @@ export function buildBriefRequest(draft: BriefDraft): SubmitBriefPayload | Valid
         return { error: `${name} phải là số nguyên từ ${min} đến ${max}.` };
       }
     }
-    const { enabled: _enabled, as_of, ...overrides } = devOptions;
+    const trimmedModel = devOptions.model.trim();
+    if (trimmedModel.length > 0) {
+      if (devOptions.provider === "local") {
+        return { error: "Không thể chỉ định Model ID khi chọn nhà cung cấp Local." };
+      }
+      const modelError = validateModelId(trimmedModel);
+      if (modelError) {
+        return { error: modelError };
+      }
+    }
+    const { enabled: _enabled, as_of, provider, model: _model, ...overrides } = devOptions;
+    void _enabled;
+    void _model;
     Object.assign(options, overrides);
+    if (provider !== "") {
+      options.provider = provider;
+    }
+    if (trimmedModel.length > 0) {
+      options.model = trimmedModel;
+    }
     const asOfIso = as_of ? toUtcIso(`${as_of.trim()}Z`) : null;
     if (asOfIso) options.as_of = asOfIso;
   }
