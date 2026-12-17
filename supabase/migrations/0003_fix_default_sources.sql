@@ -64,4 +64,20 @@ where url like 'https://export.arxiv.org/%'
     or url like 'https://blog.python.org/feeds/%'
     or url = 'https://huggingface.co/blog/feed.xml';
 
--- P7-02 appends corpus stats function below
+create or replace function public.veribrief_table_counts()
+returns table (articles bigint, sources bigint, runs bigint, crawl_cache bigint, feedback bigint, profiles bigint)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+    select (select count(*) from public.articles),
+           (select count(*) from public.sources),
+           (select count(*) from public.runs),
+           (select count(*) from public.crawl_cache),
+           (select count(*) from public.feedback),
+           (select count(*) from public.profiles)
+$$;
+
+revoke all on function public.veribrief_table_counts() from public, anon, authenticated, service_role;
+grant execute on function public.veribrief_table_counts() to veribrief_reader;

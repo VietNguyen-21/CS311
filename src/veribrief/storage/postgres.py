@@ -17,7 +17,7 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 
 from veribrief.core.models import DigestRun, Source, utcnow
-from veribrief.storage._common import _SOURCE_ID_CONFLICT, public_snapshot
+from veribrief.storage._common import _COUNTED_TABLES, _SOURCE_ID_CONFLICT, public_snapshot
 from veribrief.storage._sql import _INSERT_SOURCE, _OWNED, _Execute, _SQLRepository
 from veribrief.storage.base import SourceQuota
 
@@ -146,6 +146,13 @@ class SupabasePostgresRepository(_SQLRepository):
         with self._transaction(write=True) as execute:
             self._save_run(execute, public_snapshot(run))
 
+    def table_counts(self) -> dict[str, int]:
+        with self._transaction(reader_allowed=True) as execute:
+            row = execute("select * from public.veribrief_table_counts()", ()).fetchone()
+        if row is None:
+            raise psycopg.OperationalError("Storage counts were unavailable")
+        return dict(zip(_COUNTED_TABLES, row, strict=True))
+
     @contextmanager
     def _source_write(self, quota: SourceQuota | None) -> Iterator[_Execute]:
         with self._transaction(write=True, read_committed=quota is not None) as execute:
@@ -192,10 +199,10 @@ class SupabasePostgresRepository(_SQLRepository):
 
     @contextmanager
     def _transaction(
-        self, *, write: bool = False, corpus: bool = False, read_committed: bool = False
+        self, *, write: bool = False, reader_allowed: bool = False, read_committed: bool = False
     ) -> Iterator[_Execute]:
-        if self._scope == "reader" and (write or not corpus):
-            raise PermissionError("Reader scope can only read the shared corpus")
+        if self._scope == "reader" and (write or not reader_allowed):
+            raise PermissionError("Reader scope can only read shared corpus data and table counts")
         with _driver_errors("Supabase Postgres transaction failed"), self._budget_errors(), self._conn.transaction():
             with self._conn.cursor() as cursor:
                 if read_committed:

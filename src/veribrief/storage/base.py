@@ -7,7 +7,32 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Protocol, runtime_checkable
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, RunWorkspace, Source
+from veribrief.core.models import (
+    Article,
+    CrawlEntry,
+    DigestRun,
+    Feedback,
+    Profile,
+    Record,
+    RunWorkspace,
+    Source,
+)
+
+CoverageStatus = Literal["empty", "stale", "healthy"]
+
+
+class SourceCoverage(Record):
+    source_id: str
+    name: str
+    kind: Literal["rss", "github", "arxiv", "web"]
+    locator: str
+    article_count: int
+    live_count: int
+    oldest_published_at: datetime | None
+    latest_published_at: datetime | None
+    expires_at_min: datetime | None
+    expires_at_max: datetime | None
+    status: CoverageStatus
 
 
 class SourceLimitReached(ValueError):
@@ -36,6 +61,8 @@ class Repository(Protocol):
     """Persistence contract. Each instance is bound to one owner."""
 
     def articles(self, dataset: str | None = None) -> list[Article]: ...
+    def corpus_stats(self, now: datetime) -> list[SourceCoverage]: ...
+    def table_counts(self) -> dict[str, int]: ...
     def save_run(self, run: DigestRun) -> None: ...
 
     def upsert_articles(self, articles: Sequence[Article], retention_hours: int | None = None) -> int: ...

@@ -63,7 +63,15 @@ def test_migration_0003_updates_locator_guards_duplicates_and_purges_stale_cache
     assert "delete from public.crawl_cache where url like 'https://export.arxiv.org/%'" in normalized
     assert "or url like 'https://blog.python.org/feeds/%'" in normalized
     assert "or url = 'https://huggingface.co/blog/feed.xml'" in normalized
-    assert sql.rstrip().endswith("-- P7-02 appends corpus stats function below")
+    assert "create or replace function public.veribrief_table_counts()" in normalized
+    assert "security definer set search_path = public" in normalized
+    assert (
+        "revoke all on function public.veribrief_table_counts() from public, anon, authenticated, service_role;"
+        in normalized
+    )
+    assert "grant execute on function public.veribrief_table_counts() to veribrief_reader" in normalized
+    for table in ("articles", "sources", "runs", "crawl_cache", "feedback", "profiles"):
+        assert f"(select count(*) from public.{table})" in normalized
 
 
 def test_seed_cli_is_idempotent_and_preserves_existing_sources(tmp_path, capsys):

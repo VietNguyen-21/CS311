@@ -31,10 +31,70 @@ from veribrief.core.models import (
 from veribrief.core.text import is_safe_article_url
 from veribrief.ingestion.sources import source_url
 from veribrief.rag.synonyms import matched_cluster_names
+from veribrief.storage.base import SourceCoverage
 
 _Topic = Annotated[str, Field(min_length=1, max_length=100)]
 OriginType = Literal["paste", "upload", "web"]
 RunMode = Literal["local", "byok"]
+StorageBackend = Literal["memory", "sqlite", "supabase"]
+KeyStatus = Literal["configured", "missing"]
+
+
+class CorpusStats(Record):
+    storage_backend: StorageBackend
+    generated_at: datetime
+    sources: list[SourceCoverage]
+
+
+class TableCounts(Record):
+    articles: int
+    sources: int
+    runs: int
+    crawl_cache: int
+    feedback: int
+    profiles: int
+
+
+class ServerKeysStatus(Record):
+    gemini: KeyStatus
+    groq: KeyStatus
+    openai: KeyStatus
+    cron_secret: KeyStatus
+    service_role: KeyStatus
+
+
+class StorageDeployment(Record):
+    storage_backend: StorageBackend
+    db_configured: bool
+    supabase_host: str | None
+    pooler_port: int | None
+    transaction_pooler: bool
+    auth_enabled: bool
+    public_supabase_url: str | None
+    server_keys_status: ServerKeysStatus
+
+
+class StorageStatus(Record):
+    coverage: CorpusStats | None
+    tables: TableCounts | None
+    deployment: StorageDeployment
+    storage_status: Literal["unavailable"] | None = None
+
+
+class CorpusRefreshError(Record):
+    source_id: str
+    code: str
+
+
+class CorpusRefreshResult(Record):
+    fetched: int
+    inserted: int
+    updated: int
+    purged: int
+    errors: list[CorpusRefreshError]
+    errors_count: int
+    duration_ms: float
+    partial: bool | None = None
 
 
 class ProfileInput(Record):

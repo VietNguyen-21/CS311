@@ -1,12 +1,14 @@
 """Request-scoped service and storage setup for the deployed API."""
 
 import os
+import sqlite3
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from datetime import datetime
 from importlib.metadata import version
 from typing import Literal
+from urllib.parse import urlsplit
 
 import httpx
 import psycopg
@@ -20,6 +22,7 @@ from veribrief.storage.postgres import SupabasePostgresRepository
 from veribrief.storage.sqlite import SQLiteRepository
 
 from .auth import AuthenticatedUser, auth_issuer
+from .dto import CorpusStats, ServerKeysStatus, StorageBackend, StorageDeployment, StorageStatus, TableCounts
 from .errors import WorkbenchError
 from .refresh import refresh_corpus
 from .workbench import Workbench
@@ -117,6 +120,78 @@ def annotation_store(user: AuthenticatedUser | None = None) -> Iterator[Reposito
     storage = account_session(user) if user is not None else _dev_repository()
     with storage as repository:
         yield repository
+
+
+def _storage_backend(url: str | None) -> StorageBackend:
+    if url:
+        return "supabase"
+    return "sqlite" if dev_mode() else "memory"
+
+
+@contextmanager
+def _corpus_storage(url: str | None, backend: StorageBackend, now: datetime) -> Iterator[Repository]:
+    def clock() -> datetime:
+        return now
+
+    try:
+        if url:
+            storage = _postgres_session(url, scope="reader", clock=clock)
+        elif backend == "sqlite":
+            storage = _dev_repository(clock)
+        else:
+            storage = nullcontext(MemoryRepository(clock=clock))
+        with storage as repository:
+            yield repository
+    except (OSError, psycopg.Error, sqlite3.Error, ValueError):
+        raise WorkbenchError("storage_unavailable") from None
+
+
+def _deployment(url: str | None, backend: StorageBackend) -> StorageDeployment:
+    host, port = None, None
+    with suppress(ValueError):
+        database = urlsplit(url or "")
+        if database.scheme in {"postgres", "postgresql"}:
+            host, port = database.hostname, database.port
+    public_url = None
+    with suppress(ValueError):
+        public = urlsplit(os.environ.get("SUPABASE_URL", "").strip())
+        if public.scheme in {"http", "https"} and (public_host := public.hostname):
+            authority = f"[{public_host}]" if ":" in public_host else public_host
+            public_url = f"{public.scheme}://{authority}"
+    keys = {
+        "gemini": "GEMINI_API_KEY",
+        "groq": "GROQ_API_KEY",
+        "openai": "OPENAI_API_KEY",
+        "cron_secret": "CRON_SECRET",
+        "service_role": "SUPABASE_SERVICE_ROLE_KEY",
+    }
+    return StorageDeployment(
+        storage_backend=backend, db_configured=bool(url), supabase_host=host, pooler_port=port,
+        transaction_pooler=port == 6543, auth_enabled=auth_issuer() is not None, public_supabase_url=public_url,
+        server_keys_status=ServerKeysStatus(**{
+            key: "configured" if os.environ.get(variable) else "missing" for key, variable in keys.items()
+        }),
+    )
+
+
+def corpus_stats() -> CorpusStats:
+    url, now = os.environ.get("DATABASE_URL"), utcnow()
+    backend = _storage_backend(url)
+    with _corpus_storage(url, backend, now) as repository:
+        return CorpusStats(storage_backend=backend, generated_at=now, sources=repository.corpus_stats(now))
+
+
+def storage_status() -> StorageStatus:
+    url, now = os.environ.get("DATABASE_URL"), utcnow()
+    backend = _storage_backend(url)
+    deployment = _deployment(url, backend)
+    try:
+        with _corpus_storage(url, backend, now) as repository:
+            coverage = CorpusStats(storage_backend=backend, generated_at=now, sources=repository.corpus_stats(now))
+            tables = TableCounts.model_validate(repository.table_counts())
+    except WorkbenchError:
+        return StorageStatus(coverage=None, tables=None, deployment=deployment, storage_status="unavailable")
+    return StorageStatus(coverage=coverage, tables=tables, deployment=deployment)
 
 
 def health() -> dict:

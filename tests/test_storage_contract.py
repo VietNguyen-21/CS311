@@ -203,6 +203,8 @@ def test_pipeline_saves_start_and_terminal_only(terminal, monkeypatch):
     assert isinstance(repo, Repository)
     assert {name for name in vars(Repository) if not name.startswith("_")} == {
         "articles",
+        "corpus_stats",
+        "table_counts",
         "save_run",
         "upsert_articles",
         "purge_expired",
@@ -449,6 +451,56 @@ def test_owner_visibility_shadowing_and_dataset_filter(repo_factory):
     only_a = repo_factory(owner_id=OWNER_A)
     assert only_a.upsert_articles([article("bound", metadata={"owner_id": OWNER_B})]) == 1
     assert [a.id for a in only_a.articles()] == ["bound"]
+
+
+def test_corpus_coverage_uses_shared_sources_and_unfiltered_article_totals(repo_factory):
+    stale_date = NOW - timedelta(days=15)
+    rows = [
+        article("current", source_id="active", published_at=NOW, fetched_at=NOW),
+        article("expired", source_id="active", published_at=NOW - 2 * HOUR, fetched_at=NOW - HOUR),
+        article("expired-pin", source_id="active", fetched_at=NOW - HOUR, is_pinned=True),
+        article("future", source_id="active", published_at=NOW + HOUR),
+        article("demo", source_id="active", is_demo=True),
+        article("stale", source_id="stale", published_at=stale_date),
+        article("owned", source_id="active", metadata={"owner_id": OWNER_A}),
+        article("unattached"),
+    ]
+    repo = repo_factory(rows, database="coverage.sqlite", retention=HOUR)
+    for source_id in ("active", "stale", "empty"):
+        repo.upsert_source(Source(
+            id=source_id, kind="arxiv", locator=source_id, name=source_id.title(), enabled=source_id != "empty",
+        ))
+    owned = repo_factory(rows, database="coverage.sqlite", owner_id=OWNER_A, retention=HOUR)
+    owned.upsert_source(Source(id="private", kind="arxiv", locator="private"))
+
+    by_id = {row.source_id: row for row in repo.corpus_stats(NOW)}
+    if isinstance(repo, SQLiteRepository):
+        assert owned.corpus_stats(NOW) == repo.corpus_stats(NOW)
+    else:
+        assert owned.corpus_stats(NOW) == []
+    assert set(by_id) == {"active", "stale", "empty"}
+    active = by_id["active"]
+    assert (active.name, active.kind, active.locator) == ("Active", "arxiv", "active")
+    assert (active.article_count, active.live_count, active.status) == (5, 1, "healthy")
+    assert (active.oldest_published_at, active.latest_published_at) == (NOW - 2 * HOUR, NOW + HOUR)
+    assert (active.expires_at_min, active.expires_at_max) == (NOW, NOW + HOUR)
+    assert (by_id["stale"].status, by_id["stale"].latest_published_at) == ("stale", stale_date)
+    empty = by_id["empty"]
+    assert (empty.article_count, empty.live_count, empty.status) == (0, 0, "empty")
+    assert (empty.oldest_published_at, empty.latest_published_at, empty.expires_at_min, empty.expires_at_max) == (
+        None, None, None, None,
+    )
+
+    repo.save_run(digest("coverage-run"))
+    repo.add_feedback("coverage-run", "claim", "correct")
+    repo.upsert_profile(PROFILE)
+    repo.put_crawl(CrawlEntry(
+        url="https://example.org/crawl", status_code=200, fetched_at=NOW, expires_at=NOW + HOUR,
+    ))
+    assert repo.table_counts() == {
+        "articles": 8, "sources": 4 if isinstance(repo, SQLiteRepository) else 3,
+        "runs": 1, "crawl_cache": 1, "feedback": 1, "profiles": 1,
+    }
 
 
 def test_system_upsert_cannot_replace_an_owned_article(repo_factory):

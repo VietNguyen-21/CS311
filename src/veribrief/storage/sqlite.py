@@ -12,7 +12,7 @@ from threading import Lock
 from uuid import UUID
 
 from veribrief.core.models import DigestRun, utcnow
-from veribrief.storage._common import public_snapshot
+from veribrief.storage._common import _COUNTED_TABLES, public_snapshot
 from veribrief.storage._sql import _Execute, _SQLRepository
 
 _SCHEMA = """
@@ -182,8 +182,14 @@ class SQLiteRepository(_SQLRepository):
         with self._transaction(write=True) as execute:
             self._save_run(execute, public_snapshot(run))
 
+    def table_counts(self) -> dict[str, int]:
+        counts = ", ".join(f"(select count(*) from main.{table})" for table in _COUNTED_TABLES)
+        with self._transaction() as execute:
+            row, = execute(f"select {counts}", ()).fetchall()
+        return dict(zip(_COUNTED_TABLES, row, strict=True))
+
     @contextmanager
-    def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:
+    def _transaction(self, *, write: bool = False, reader_allowed: bool = False) -> Iterator[_Execute]:
         with self._lock, self._conn:
             cursor = self._conn.cursor()
             try:
