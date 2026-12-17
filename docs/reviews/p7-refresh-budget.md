@@ -32,3 +32,32 @@ I seeded two shared feeds and one expired article in SQLite, then set one cached
 `uv run ruff check .` passed. `uv run pytest -v` passed all 988 tests in 61.72 seconds. `git diff --check dev...HEAD` passed.
 
 The SQL replay used in-memory PGlite 0.6.3 with pgcrypto, local auth stand-ins and bound parameters. The timing probes used a simulated driver queue. Live Supabase pooler latency, lock contention and Vercel execution were not measured.
+
+## Re-review
+
+**Request changes · High confidence.** Reviewed `f16aaa8..80f7788` (`268962b`, `ad8ee14`, `80f7788`). B2 is resolved. The queued writes are gone, but B1 still has a timing gap. B3 is a new blocker in RSS enrichment.
+
+### B1 · P1 · Timeout setup can still consume the cleanup reserve
+
+`src/veribrief/storage/postgres.py:189-196,349-363` computes both limits before a round trip to set them. The second clock check rejects an expired deadline but discards the remaining time. A slow setup that finishes just before the deadline leaves the next command with the full pre-setup allowance.
+
+I ran `refresh_corpus` with the new `TimedConnection`, stubbed source and cache reads, and a mocked feed. At second 40 the work deadline was 43. With `settings_delay = 2.25` and a 10-second batch, the batch started at 42.25 with a 3-second limit and only 0.75 seconds left. It rolled back at 45.25. Refresh returned `partial` without issuing either delete. In a separate purge starting at 43 with 0.75 seconds per setup, the second delete started at 44.5 with a 1.25-second limit and timed out at 45.75.
+
+**Fix.** Reserve time for setup when choosing the server limits. After setup, compare the installed limit with the remaining budget and abort before dispatch if it no longer fits. Apply this to commit as well. Add the two delayed-setup cases above alongside the tests where setup itself reaches the deadline.
+
+### B3 · P1 · One malformed linked page aborts cron refresh
+
+At `src/veribrief/ingestion/sources.py:303-304` an extracted page can contain a literal NUL. I used a valid feed with one short item and one healthy summary. The linked HTML contained a NUL between two sentences inside `<article>`. Both items reached the writer. Replaying its bound payload against the migration's article table in PGlite produced SQLSTATE `22P05` at the JSONB cast in `src/veribrief/storage/postgres.py:70`. Neither row was stored. `src/veribrief/services/refresh.py:152-153` propagates database errors, so later sources and expiry cleanup are skipped. Before enrichment the short item was skipped and the healthy summary could be stored.
+
+**Fix.** Reject extracted text containing NUL before constructing the article and use the existing short-item warning. Add a regression test with a healthy sibling, another source and an expired row. Keep database errors on their existing path.
+
+### Checks that passed
+
+| Area | Result |
+|---|---|
+| Batch semantics | Budgeted writes use one statement. Replaying the generated SQL with shared and owner-bound parameters in PGlite preserved the first ID, latest fields and pin, allowed alias reuse, counted mixed web and paste inserts correctly and rejected both existing and within-batch ID conflicts atomically. |
+| B2 | The bulk read falls back only on model validation errors. Each retry uses the work deadline. The SQLite regression returned one sanitized error, one healthy insert and one purge. |
+| RSS limits and fetch policy | Tests covered the ten-attempt cap, a one-article limit, failed attempts and deadline cancellation. Additional mocked redirects confirmed that destination robots rules apply even with caller opt-out. Mixed public/private DNS answers prevented both page and robots redirect requests from reaching the target. |
+| Evidence | A redirected two-paragraph page retained its original feed URL and exact extracted content through SQLite. All three sentence quotes generated before storage passed `validate_evidence` against the reloaded article. |
+
+`uv run ruff check .` and `git diff --check f16aaa8..80f7788` passed. `uv run pytest -v` passed all 1,000 tests in 56.40 seconds. Timing and HTTP probes were simulated. The SQL replay used local PGlite, without a live Supabase pooler or Vercel deployment.
