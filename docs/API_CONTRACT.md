@@ -446,6 +446,28 @@ cron trả `200` kèm `partial: true` và số liệu đã xử lý. Vercel gi�
 
 `updated = fetched - inserted`. `errors_count = len(errors)`.
 
+### 7.1 `GET /api/corpus/stats`
+
+Public, read-only and available in User mode. Uses `veribrief_reader` when `DATABASE_URL` is set.
+Local deployments use Memory or SQLite. The response has one entry per shared source, including
+sources with zero articles.
+
+```json
+{"storage_backend": "supabase", "generated_at": "2026-12-17T10:00:00Z",
+ "sources": [{"source_id": "5b1c9e2a-0d4f-4c1e-9a7b-3f2e1d0c9b8a", "name": "arXiv cs.CL",
+   "kind": "arxiv", "locator": "cs.CL", "article_count": 40, "live_count": 38,
+   "oldest_published_at": "2026-11-17T10:00:00Z", "latest_published_at": "2026-12-16T10:00:00Z",
+   "expires_at_min": "2026-12-18T10:00:00Z", "expires_at_max": "2027-01-15T10:00:00Z",
+   "status": "healthy"}]}
+```
+
+`storage_backend` is `supabase | sqlite | memory`. Counts and timestamp ranges include only
+shared articles attached to the source. `article_count` counts all those articles.
+`live_count` counts non-demo articles published by `generated_at` whose expiry is absent
+or later than `generated_at`. A timestamp bound is `null` when no corresponding value exists.
+The status is `empty` when `live_count` is zero, `stale` when the latest publication is more than
+14 days old, and `healthy` otherwise. Storage failures return `503 storage_unavailable`.
+
 ## 8. Dev Mode & CLI Split
 
 `VERIBRIEF_DEV_MODE=true` (server env) enables:
@@ -506,6 +528,38 @@ mặc định trên giao diện Người dùng. Mỗi nguồn mới được b�
 kể từ `fetched_at`. Lệnh giữ cấu hình của nguồn dùng chung đã có cùng `kind` và `locator`, chạy được
 ngoại tuyến và in số nguồn trong danh mục. Sau khi thêm nguồn, chạy `veribrief refresh` để tải bài.
 Trên Supabase, migration cho phép `veribrief_reader` đọc các nguồn dùng chung (`owner_id IS NULL`).
+
+### 8.3 `GET /api/dev/storage/status`
+
+Requires dev mode and returns `404 not_found` when dev mode is off. The response contains
+`coverage` from §7.1 and global row counts for the six listed tables. In Postgres,
+`veribrief_reader` gets the counts through the `public.veribrief_table_counts()` function.
+Local deployments count rows through the active storage adapter.
+
+```json
+{"coverage": {"storage_backend": "supabase", "generated_at": "2026-12-17T10:00:00Z", "sources": []},
+ "tables": {"articles": 512, "sources": 12, "runs": 30, "crawl_cache": 12, "feedback": 4, "profiles": 2},
+ "deployment": {"storage_backend": "supabase", "db_configured": true,
+   "supabase_host": "aws-0-example.pooler.supabase.com", "pooler_port": 6543, "transaction_pooler": true,
+   "auth_enabled": true, "public_supabase_url": "https://example.supabase.co",
+   "server_keys_status": {"gemini": "configured", "groq": "missing", "openai": "missing",
+     "cron_secret": "configured", "service_role": "missing"}}}
+```
+
+The deployment reports only the parsed hostname and port from `DATABASE_URL`, or `null` for
+unavailable fields. `transaction_pooler` means the port is 6543. `auth_enabled` follows §7 health.
+`public_supabase_url` is the configured public `SUPABASE_URL` reduced to scheme and hostname,
+or `null` if unavailable. Key statuses report the presence of `GEMINI_API_KEY`, `GROQ_API_KEY`,
+`OPENAI_API_KEY`, `CRON_SECRET`, and `SUPABASE_SERVICE_ROLE_KEY` respectively.
+On storage failure, HTTP `200` still includes `deployment`, with `coverage: null`, `tables: null`,
+and `storage_status: "unavailable"`.
+
+### 8.4 `POST /api/dev/corpus/refresh`
+
+Requires dev mode and returns `404 not_found` when dev mode is off. The request body is ignored.
+Dev mode is the gate. The endpoint runs the shared corpus refresh with the same cron role, budget,
+TTL purge and JSON result as §7, including optional `partial`. Missing database configuration and
+storage failures return `503 storage_unavailable`.
 
 ## 9. Tài khoản Supabase và dữ liệu cá nhân (Wave 2)
 
