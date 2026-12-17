@@ -61,15 +61,16 @@ export async function expectNoHorizontalOverflow(page: Page) {
   })).toEqual([]);
 }
 
-export function usePageChecks(test: typeof playwrightTest, expectedHttpErrors: readonly number[] = []) {
+export function usePageChecks(test: typeof playwrightTest, expectedResourceErrors: readonly (number | string)[] = []) {
   const errors = new WeakMap<Page, string[]>();
   test.beforeEach(({ page }) => {
     const messages: string[] = [];
     errors.set(page, messages);
     page.on("pageerror", (error) => messages.push(error.message));
     page.on("console", (message) => {
-      if (message.type() === "error" && !expectedHttpErrors.some((status) =>
-        message.text().startsWith(`Failed to load resource: the server responded with a status of ${status} `),
+      if (message.type() === "error" && !expectedResourceErrors.some((error) => typeof error === "number"
+        ? message.text().startsWith(`Failed to load resource: the server responded with a status of ${error} `)
+        : message.text() === `Failed to load resource: ${error}`,
       )) messages.push(message.text());
     });
   });

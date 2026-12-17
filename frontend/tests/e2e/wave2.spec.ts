@@ -34,11 +34,11 @@ const savedRun: RunSummary = {
   contradicted_count: 1,
 };
 
-usePageChecks(test, [503]);
+usePageChecks(test, [503, "net::ERR_INTERNET_DISCONNECTED"]);
 
 async function mockAuth(page: Page, appURL: string, account = {
   id: "21f800cb-bdfa-4a74-a4fa-c0de07653b43", email, accessToken,
-}, dev = false, logoutStatus = 204) {
+}, dev = false, logoutStatus: 204 | 503 | "offline" = 204) {
   await page.route("https://wave2.invalid/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -60,6 +60,7 @@ async function mockAuth(page: Page, appURL: string, account = {
       case "/auth/v1/logout":
         expect(request.method()).toBe("POST");
         expect(request.headers().authorization).toBe(authorization);
+        if (logoutStatus === "offline") return route.abort("internetdisconnected");
         return route.fulfill({ status: logoutStatus, headers });
       default:
         throw new Error(`Unexpected auth endpoint: ${url.pathname}`);
@@ -137,16 +138,18 @@ test("switching accounts clears private account state while the new profile load
   }
 });
 
-test("local sign-out survives a reload when remote revocation is unavailable", async ({ page, baseURL }) => {
-  await mockAuth(page, baseURL!, undefined, false, 503);
-  await mockAccount(page);
-  await page.goto(magicLink());
-  await railClick(page, "rail-account-btn");
-  await page.getByTestId("auth-signout-btn").click();
-  await expect(page.getByTestId("toast-host")).toContainText("Chưa thể thu hồi phiên");
-  await page.reload();
-  await expect(page.getByTestId("rail-auth-btn")).toBeAttached();
-});
+for (const status of [503, "offline"] as const) {
+  test(`local sign-out survives a reload when remote revocation fails (${status})`, async ({ page, baseURL }) => {
+    await mockAuth(page, baseURL!, undefined, false, status);
+    await mockAccount(page);
+    await page.goto(magicLink());
+    await railClick(page, "rail-account-btn");
+    await page.getByTestId("auth-signout-btn").click();
+    await expect(page.getByTestId("toast-host")).toContainText("Chưa thể thu hồi phiên");
+    await page.reload();
+    await expect(page.getByTestId("rail-auth-btn")).toBeAttached();
+  });
+}
 
 test("signing out discards Dev credentials and account drafts", async ({ page, baseURL }) => {
   await mockAuth(page, baseURL!, undefined, true);
