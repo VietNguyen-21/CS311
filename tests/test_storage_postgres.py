@@ -22,8 +22,10 @@ from test_storage_contract import (
 )
 
 from veribrief.core.models import Source
+from veribrief.ingestion.sources import SourceFetch
 from veribrief.services.accounts import PersonalSourceInput, save_personal_source
 from veribrief.services.errors import WorkbenchError
+from veribrief.services.refresh import refresh_corpus
 from veribrief.storage import Repository
 from veribrief.storage.postgres import SupabasePostgresRepository
 
@@ -181,39 +183,82 @@ def test_cron_timed_out_batch_rolls_back_before_cleanup(monkeypatch):
     with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
         with repo.time_budget(43), pytest.raises(TimeoutError, match="deadline expired"):
             repo.upsert_articles([article(f"article-{i}") for i in range(3)])
-        assert connection.starts == [("batch", 1, 42)]
+        assert connection.starts == [("batch", 1, 41.25)]
         assert connection.committed == []
-        assert connection.now == 43
+        assert connection.now == 42.25
         with repo.time_budget(45):
             assert repo.purge_expired(NOW) == 1
     assert connection.starts[1:] == [
-        ("public.articles", 43, 2), ("public.crawl_cache", 43, 2), ("commit", 43, 2),
+        ("public.articles", 42.25, 2), ("public.crawl_cache", 42.25, 2), ("commit", 42.25, 2),
     ]
 
 
+def test_cron_slow_timeout_setup_preserves_cleanup_reserve(monkeypatch):
+    connection = TimedConnection(40, {"batch": 10})
+    connection.settings_delay = 2.25
+    connection.install(monkeypatch)
+    monkeypatch.setattr("veribrief.services.refresh.time", SimpleNamespace(monotonic=lambda: connection.now))
+    source = Source(id="src-feed", kind="rss", locator="https://example.org/feed", shared=True)
+    monkeypatch.setattr(
+        "veribrief.services.refresh.fetch_source", lambda *_args, **_kwargs: SourceFetch([article("new")], []),
+    )
+    execute = connection.execute
+
+    def delay_first_setup(sql, params=None):
+        result = execute(sql, params)
+        connection.settings_delay = 0
+        return result
+
+    monkeypatch.setattr(connection, "execute", delay_first_setup)
+    with SupabasePostgresRepository.connect(DSN, scope="cron", clock=clock) as repo:
+        monkeypatch.setattr(repo, "list_sources", lambda: [source])
+        monkeypatch.setattr(repo, "get_crawls", lambda _urls: {})
+        summary = refresh_corpus(repo, fetcher=None, now=NOW, deadline=45, limit_storage=repo.time_budget)
+
+    assert summary["partial"]
+    assert (summary["fetched"], summary["inserted"], summary["purged"]) == (0, 0, 1)
+    assert [(command, start) for command, start, _ in connection.starts] == [
+        ("public.articles", 42.25), ("public.crawl_cache", 42.25), ("commit", 42.25),
+    ]
+    assert connection.now <= 43
+
+
+def test_cron_slow_timeout_setup_rejects_second_delete_before_dispatch(monkeypatch):
+    connection = TimedConnection(43, {"public.crawl_cache": 10})
+    connection.settings_delay = 0.75
+    connection.install(monkeypatch)
+    with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(45):
+        with pytest.raises(TimeoutError, match="deadline expired"):
+            repo.purge_expired(NOW)
+
+    assert [(command, start) for command, start, _ in connection.starts] == [("public.articles", 43.75)]
+    assert connection.now == 44.5
+    assert connection.committed == []
+
+
 def test_cron_purge_reapplies_limits_between_deletes(monkeypatch):
-    connection = TimedConnection(43, {"public.articles": 1.8, "public.crawl_cache": 1.8})
+    connection = TimedConnection(43, {"public.articles": 1, "public.crawl_cache": 1.8})
     connection.install(monkeypatch)
     with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(45):
         with pytest.raises(TimeoutError, match="deadline expired"):
             repo.purge_expired(NOW)
     first, second = connection.starts
-    assert first == ("public.articles", 43, 2)
-    assert second == ("public.crawl_cache", 44.8, pytest.approx(0.2, abs=0.001))
+    assert first == ("public.articles", 43, 1.25)
+    assert second == ("public.crawl_cache", 44, 0.5)
     assert connection.now <= 45
     assert connection.committed == []
 
 
 def test_cron_commit_gets_its_own_shrinking_limit(monkeypatch):
-    connection = TimedConnection(43, {"public.articles": 1, "public.crawl_cache": 0.5, "commit": 1})
+    connection = TimedConnection(43, {"public.articles": 1, "public.crawl_cache": 0.25, "commit": 1})
     connection.install(monkeypatch)
     with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(45):
         with pytest.raises(TimeoutError, match="deadline expired"):
             repo.purge_expired(NOW)
     assert connection.starts == [
-        ("public.articles", 43, 2), ("public.crawl_cache", 44, 1), ("commit", 44.5, 0.5),
+        ("public.articles", 43, 1.25), ("public.crawl_cache", 44, 0.5), ("commit", 44.25, 0.375),
     ]
-    assert connection.now == 45
+    assert connection.now == 44.625
     assert connection.committed == []
 
 
@@ -230,7 +275,7 @@ def test_cron_upserts_fifty_articles_in_one_batch(monkeypatch, mixed):
     ]
     with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(12):
         assert repo.upsert_articles(batch) == 50
-    assert connection.starts == [("batch", 10, 2), ("commit", 11, 1)]
+    assert connection.starts == [("batch", 10, 1.25), ("commit", 11, 0.5)]
     assert connection.executemany_calls == 0
     [(sql, params)] = [
         (sql, params) for sql, params in connection.committed if "insert into public.articles" in sql
@@ -261,7 +306,8 @@ def test_cron_rejects_expired_article_batch_before_any_write(connection, monkeyp
 
 
 @pytest.mark.parametrize("cutoff", ["second_delete", "commit"])
-def test_cron_rolls_back_if_timeout_setup_reaches_deadline(monkeypatch, cutoff):
+@pytest.mark.parametrize("remaining_after_setup", [0, 0.125])
+def test_cron_rolls_back_when_setup_leaves_insufficient_time(monkeypatch, cutoff, remaining_after_setup):
     delete_duration = 0.75 if cutoff == "second_delete" else 0.25
     connection = TimedConnection(43, {"public.articles": delete_duration, "public.crawl_cache": 0.25})
     connection.install(monkeypatch)
@@ -273,7 +319,7 @@ def test_cron_rolls_back_if_timeout_setup_reaches_deadline(monkeypatch, cutoff):
         if sql.startswith("set local statement_timeout"):
             settings += 1
             if settings == (2 if cutoff == "second_delete" else 3):
-                connection.settings_delay = 1.5
+                connection.settings_delay = 45 - connection.now - remaining_after_setup
         return execute(sql, params)
 
     monkeypatch.setattr(connection, "execute", delayed_setup)
@@ -283,6 +329,7 @@ def test_cron_rolls_back_if_timeout_setup_reaches_deadline(monkeypatch, cutoff):
     assert [command for command, _, _ in connection.starts] == (
         ["public.articles"] if cutoff == "second_delete" else ["public.articles", "public.crawl_cache"]
     )
+    assert connection.now == 45 - remaining_after_setup
     assert connection.committed == []
 
 

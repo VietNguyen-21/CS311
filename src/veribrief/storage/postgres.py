@@ -33,6 +33,7 @@ from veribrief.storage.base import SourceQuota
 _Scope = Literal["user", "reader", "cron"]
 _HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _HOSTNAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
+_TIMEOUT_SETUP_RESERVE_MS = 750
 
 
 def _connection_options(dsn: str) -> ConnDict:
@@ -187,13 +188,15 @@ class SupabasePostgresRepository(_SQLRepository):
         return milliseconds
 
     def _limit_statement(self, cursor: psycopg.Cursor) -> None:
-        if (milliseconds := self._remaining_ms()) is not None:
-            # SET can run before SET TRANSACTION without taking a snapshot. Both
-            # values are derived from the same clock reading and sent together.
-            cursor.execute(
-                f"set local statement_timeout = {milliseconds}; set local lock_timeout = {milliseconds}"
-            )
-            self._remaining_ms()
+        remaining = self._remaining_ms()
+        if remaining is None:
+            return
+        # Reserve a pooler round trip while preserving at least half of smaller budgets.
+        limit = remaining - min(_TIMEOUT_SETUP_RESERVE_MS, remaining // 2)
+        # SET can run before SET TRANSACTION without taking a snapshot.
+        cursor.execute(f"set local statement_timeout = {limit}; set local lock_timeout = {limit}")
+        if (self._remaining_ms() or 0) < limit:
+            raise TimeoutError("Postgres operation deadline expired")
 
     @contextmanager
     def _budget_errors(self) -> Iterator[None]:
