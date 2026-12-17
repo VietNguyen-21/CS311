@@ -1,5 +1,6 @@
-import { Clock, RotateCcw, X } from "lucide-react";
+import { AlertCircle, Clock, Cloud, Loader2, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
+import type { RunSummary } from "../api/types.ts";
 import { formatDateTime, formatDurationMs } from "../lib/messages.ts";
 import type { SessionRunRecord, UserProfile } from "../lib/presets.ts";
 import { SlidingTabs } from "./SlidingTabs.tsx";
@@ -10,16 +11,49 @@ interface ProfileHistoryViewProps {
   profiles: readonly UserProfile[];
   activeProfileId: string;
   history: readonly SessionRunRecord[];
+  isSignedIn?: boolean;
+  syncing?: boolean;
+  syncError?: string | null;
+  serverRuns?: readonly RunSummary[];
+  nextCursor?: string | null;
+  loadingRuns?: boolean;
+  loadingMoreRuns?: boolean;
+  runsError?: string | null;
+  restoringRunId?: string | null;
+  onRetrySync?: () => void;
+  onRefreshRuns?: () => void;
+  onLoadMoreRuns?: () => void;
+  onRestoreServerRun?: (runId: string) => void;
   onSelectProfile: (profileId: string) => void;
   onUpdateProfile: (profileId: string, updater: (prev: UserProfile) => UserProfile) => void;
   onRestoreHistoryRun: (record: SessionRunRecord) => void;
   onNotify: (message: string) => void;
 }
 
+const RUN_STATUS_LABELS: Record<string, { label: string; badgeClass: string }> = {
+  completed: { label: "Hoàn tất", badgeClass: "meta-badge verified" },
+  running: { label: "Đang xử lý", badgeClass: "meta-badge ttl" },
+  cancelled: { label: "Đã hủy", badgeClass: "meta-badge warning" },
+  failed: { label: "Thất bại", badgeClass: "meta-badge contradicted" },
+};
+
 export function ProfileHistoryView({
   profiles,
   activeProfileId,
   history,
+  isSignedIn = false,
+  syncing = false,
+  syncError = null,
+  serverRuns = [],
+  nextCursor = null,
+  loadingRuns = false,
+  loadingMoreRuns = false,
+  runsError = null,
+  restoringRunId = null,
+  onRetrySync,
+  onRefreshRuns,
+  onLoadMoreRuns,
+  onRestoreServerRun,
   onSelectProfile,
   onUpdateProfile,
   onRestoreHistoryRun,
@@ -59,6 +93,10 @@ export function ProfileHistoryView({
     onNotify(`Đã thêm loại trừ “${val}” vào hồ sơ.`);
   };
 
+  const historyTabLabel = isSignedIn
+    ? `Lịch sử phiên (${serverRuns.length}${nextCursor ? "+" : ""})`
+    : `Lịch sử phiên (${history.length})`;
+
   return (
     <section
       className="view-section"
@@ -75,12 +113,52 @@ export function ProfileHistoryView({
             { id: "profiles", label: "Hồ sơ quan tâm", testId: "profile-tab-profiles" },
             {
               id: "history",
-              label: `Lịch sử phiên (${history.length})`,
+              label: historyTabLabel,
               testId: "profile-tab-history",
             },
           ]}
         />
+
+        {isSignedIn && (
+          <div className="source-tag-group">
+            <span className="meta-badge verified" data-testid="profile-sync-badge">
+              {syncing ? (
+                <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Cloud size={13} aria-hidden="true" />
+              )}
+              <span>{syncing ? "Đang đồng bộ tài khoản…" : "Đồng bộ tài khoản"}</span>
+            </span>
+            {subTab === "history" && onRefreshRuns && (
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                data-testid="history-refresh-btn"
+                disabled={loadingRuns}
+                onClick={onRefreshRuns}
+              >
+                <RefreshCw size={14} aria-hidden="true" />
+                <span>Làm mới</span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
+      {isSignedIn && syncError && subTab === "profiles" && (
+        <div role="alert" data-testid="profile-sync-error" className="status-banner error">
+          <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+          <div style={{ flex: 1 }}>
+            <strong>Lỗi đồng bộ hồ sơ</strong>
+            <p style={{ margin: "2px 0 0" }}>{syncError}</p>
+          </div>
+          {onRetrySync && (
+            <button type="button" className="btn btn-sm" onClick={onRetrySync}>
+              Thử lại
+            </button>
+          )}
+        </div>
+      )}
 
       {subTab === "profiles" ? (
         <div className="profile-cards" data-testid="profile-cards-grid">
@@ -216,6 +294,130 @@ export function ProfileHistoryView({
               </article>
             );
           })}
+        </div>
+      ) : isSignedIn ? (
+        <div className="history-list" data-testid="server-history-list">
+          {runsError && (
+            <div role="alert" data-testid="server-history-error" className="status-banner error">
+              <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+              <div style={{ flex: 1 }}>
+                <strong>Không thể tải lịch sử phiên</strong>
+                <p style={{ margin: "2px 0 0" }}>{runsError}</p>
+              </div>
+              {onRefreshRuns && (
+                <button type="button" className="btn btn-sm" onClick={onRefreshRuns}>
+                  Thử lại
+                </button>
+              )}
+            </div>
+          )}
+
+          {loadingRuns && serverRuns.length === 0 ? (
+            <div className="glass-surface article-card" data-testid="server-history-loading">
+              <div className="source-tag-group">
+                <Loader2 size={15} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                <span className="feed-desc" style={{ margin: 0 }}>
+                  Đang tải lịch sử bản tin đã lưu từ tài khoản…
+                </span>
+              </div>
+            </div>
+          ) : serverRuns.length === 0 ? (
+            <div className="glass-surface article-card" data-testid="server-history-empty">
+              <div className="source-tag-group">
+                <span className="meta-badge verified">
+                  <Cloud size={13} aria-hidden="true" />
+                  <span>Lưu trên tài khoản của bạn</span>
+                </span>
+              </div>
+              <h2 className="article-headline">Chưa có bản tin nào được lưu</h2>
+              <p className="feed-desc">
+                Mỗi lần tổng hợp bản tin hoàn tất khi đang đăng nhập sẽ tự động được lưu theo tài
+                khoản để bạn mở lại đối chiếu câu nguồn hoặc xuất Markdown/JSON bất cứ lúc nào.
+              </p>
+            </div>
+          ) : (
+            <>
+              {serverRuns.map((run) => {
+                const statusMeta = RUN_STATUS_LABELS[run.status] ?? {
+                  label: run.status,
+                  badgeClass: "meta-badge",
+                };
+                const isRestoring = restoringRunId === run.run_id;
+                return (
+                  <article
+                    key={run.run_id}
+                    className="glass-surface history-row"
+                    data-testid={`server-history-item-${run.run_id}`}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="source-tag-group" style={{ marginBottom: "4px" }}>
+                        <span className={statusMeta.badgeClass}>{statusMeta.label}</span>
+                        <span className="feed-domain">{formatDateTime(run.created_at)}</span>
+                      </div>
+                      <div
+                        className="wrap-anywhere"
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontWeight: 600,
+                          fontSize: "14px",
+                          marginTop: "2px",
+                        }}
+                        translate="no"
+                      >
+                        {run.run_id}
+                      </div>
+                      <div className="feed-desc">
+                        {run.supported_count} nhận định đã xác minh · {run.contradicted_count} mâu
+                        thuẫn bị chặn
+                      </div>
+                    </div>
+
+                    {run.status === "completed" && onRestoreServerRun && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        data-testid={`server-history-restore-${run.run_id}`}
+                        disabled={restoringRunId !== null}
+                        onClick={() => onRestoreServerRun(run.run_id)}
+                      >
+                        {isRestoring ? (
+                          <Loader2
+                            size={14}
+                            className="animate-spin motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <RotateCcw size={14} aria-hidden="true" />
+                        )}
+                        <span>{isRestoring ? "Đang mở…" : "Mở lại bản tin"}</span>
+                      </button>
+                    )}
+                  </article>
+                );
+              })}
+
+              {nextCursor && onLoadMoreRuns && (
+                <div style={{ display: "flex", justifyContent: "center" }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    data-testid="server-history-load-more"
+                    disabled={loadingMoreRuns}
+                    onClick={onLoadMoreRuns}
+                  >
+                    {loadingMoreRuns ? (
+                      <Loader2
+                        size={14}
+                        className="animate-spin motion-reduce:animate-none"
+                        aria-hidden="true"
+                      />
+                    ) : null}
+                    <span>{loadingMoreRuns ? "Đang tải thêm…" : "Tải thêm phiên cũ hơn"}</span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
         </div>
       ) : (
         <div className="history-list" data-testid="session-history-list">

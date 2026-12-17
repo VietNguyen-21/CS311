@@ -45,8 +45,11 @@ export type ErrorCode =
   | "option_not_allowed"
   | "option_unavailable"
   | "unauthorized"
+  | "invalid_token"
   | "not_found"
   | "export_unverified"
+  | "cron_unavailable"
+  | "storage_unavailable"
   | "internal_error"
   | "provider_error"
   | "pipeline_error"
@@ -60,6 +63,7 @@ export type KnownWarningCode =
   | "robots_disallowed"
   | "fetch_failed"
   | "feed_rejected"
+  | "corpus_miss"
   | "llm_crawl_unverifiable"
   | "translation_requires_byok"
   | "warning";
@@ -199,6 +203,7 @@ export interface DigestItemView {
   contradicted_claims: ClaimView[];
   match_tier: MatchTier;
   matched_keywords: string[];
+  matched_clusters?: string[];
   background: Record<string, unknown>[];
   what_changed: string;
   translation: string;
@@ -275,6 +280,10 @@ export interface HealthLlm {
   configured_providers?: string[];
 }
 
+export interface HealthAuth {
+  enabled: boolean;
+}
+
 export interface Health {
   status: "ok" | "degraded";
   version: string;
@@ -283,6 +292,7 @@ export interface Health {
   storage: HealthStorage;
   db_configured: boolean;
   llm?: HealthLlm;
+  auth?: HealthAuth;
 }
 
 export interface FrameMeta {
@@ -383,4 +393,61 @@ export interface AnnotationFeedback {
 
 export interface AnnotationCreated {
   id: string;
+}
+
+export interface PersonalSource {
+  id: string;
+  kind: SourceKind;
+  locator: string;
+  retention_hours: number | null;
+  name: string;
+  enabled: boolean;
+  shared: boolean;
+}
+
+export interface PersonalSourceInput {
+  kind: SourceKind;
+  locator: string;
+  retention_hours?: number | null;
+  name?: string;
+  enabled?: boolean;
+}
+
+export interface RunSummary {
+  run_id: string;
+  created_at: string;
+  status: "running" | "completed" | "failed" | "cancelled" | (string & {});
+  supported_count: number;
+  contradicted_count: number;
+}
+
+export interface RunPage {
+  items: RunSummary[];
+  next_cursor: string | null;
+}
+
+export type PersonalRunDetail = BriefResult | RunSummary;
+
+export type AdlcGroupBy = "prompt_version" | "pipeline_version";
+
+export interface AdlcFeedbackRatios {
+  correct: number;
+  incorrect: number;
+  unsure: number;
+}
+
+export interface AdlcMetricPoint {
+  version: string;
+  runs: number;
+  supported: number;
+  contradicted: number;
+  supported_ratio: number;
+  contradicted_ratio: number;
+  avg_latency_ms: number | null;
+  p95_latency_ms: number | null;
+  feedback_ratios: AdlcFeedbackRatios;
+}
+
+export interface AdlcMetricsResponse {
+  series: AdlcMetricPoint[];
 }

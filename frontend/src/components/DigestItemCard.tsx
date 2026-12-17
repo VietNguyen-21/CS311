@@ -100,6 +100,10 @@ export function DigestItemCard({
   const hasContextChange =
     item.what_changed.trim().length > 0 || backgroundLines.length > 0;
 
+  const matchedClusters = (item.matched_clusters ?? []).filter(
+    (cluster) => cluster.trim().length > 0,
+  );
+
   return (
     <article className="glass-surface article-card" data-testid={`digest-item-${item.id}`}>
       {/* Meta row */}
@@ -150,6 +154,28 @@ export function DigestItemCard({
           </span>
         )}
       </div>
+
+      {/* Matched Synonym Clusters (Wave 2 VI-EN retrieval, SafeHighlight only) */}
+      {matchedClusters.length > 0 && (
+        <div
+          className="matched-clusters-row"
+          data-testid={`matched-clusters-${item.id}`}
+          aria-label="Cụm chủ đề khớp"
+        >
+          <span className="field-label">Cụm chủ đề:</span>
+          <div className="source-tag-group">
+            {matchedClusters.map((cluster, idx) => (
+              <span
+                key={`${item.id}-cluster-${idx}-${cluster}`}
+                className="meta-badge cluster-badge wrap-anywhere"
+                data-testid={`matched-cluster-${item.id}-${idx}`}
+              >
+                <SafeHighlight text={cluster} keywords={item.matched_keywords} />
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Bối cảnh thay đổi (what_changed / background) */}
       {hasContextChange && (

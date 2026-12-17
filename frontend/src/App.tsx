@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ApiError, getHealth } from "./api/client.ts";
 import { isAbortError } from "./api/sse.ts";
 import type { ByokConfig, Health, OutputLanguage } from "./api/types.ts";
+import { AuthModal } from "./components/AuthModal.tsx";
 import { ByokModal } from "./components/ByokModal.tsx";
 import { DevStudio } from "./components/DevStudio.tsx";
 import { FirstLoadEmptyState, ZeroItemsState } from "./components/EmptyState.tsx";
@@ -22,6 +23,8 @@ import {
 import { formatErrorMessage, MISSING_SOURCES_MESSAGE } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
 import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
+import { useSupabaseAuth } from "./lib/supabaseAuth.ts";
+import { useAccountSync } from "./lib/useAccountSync.ts";
 import { useRunSession } from "./lib/useRunSession.ts";
 import {
   INITIAL_DEV_OPTIONS,
@@ -77,12 +80,15 @@ export function App() {
 
   const [byok, setByok] = useState<ByokConfig>({ apiKey: "" });
   const [byokModalOpen, setByokModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
 
   const [devOptions, setDevOptions] = useState<DevOptionsDraft>(INITIAL_DEV_OPTIONS);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const devByokTriggerRef = useRef<HTMLButtonElement>(null);
   const byokOpenerRef = useRef<HTMLElement | null>(null);
+  const railAuthTriggerRef = useRef<HTMLButtonElement>(null);
+  const authOpenerRef = useRef<HTMLElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
   const restoreMobileFocusRef = useRef(false);
   const themeAnimTimerRef = useRef<number | null>(null);
@@ -90,6 +96,9 @@ export function App() {
   const health = healthState.kind === "ready" ? healthState.health : null;
   const devMode = health?.dev_mode === true;
   const serverAiUnavailable = health !== null && !isServerAiAvailable(health);
+  const serverAuthAllowed = health?.auth?.enabled !== false;
+  const auth = useSupabaseAuth(serverAuthAllowed);
+  const isSignedIn = auth.status === "signed_in" && auth.user !== null;
   const workspace = isDevOpen && devMode ? "dev" : "user";
   const workspaceRef = useRef(workspace);
   const quickRun = resolveStudioRun("quick", devOptions, health?.llm, byok);
@@ -121,8 +130,69 @@ export function App() {
 
   const notifyUser = useCallback((message: string) => notify(message, "user"), [notify]);
   const notifyDev = useCallback((message: string) => notify(message, "dev"), [notify]);
-  const userSession = useRunSession("user", notifyUser);
-  const devSession = useRunSession("dev", notifyDev);
+
+  const handleProfilesHydrated = useCallback((hydrated: UserProfile[]) => {
+    setProfiles(hydrated);
+    setActiveProfileId((current) =>
+      hydrated.some((item) => item.id === current) ? current : (hydrated[0]?.id ?? "ai-rag"),
+    );
+  }, []);
+
+  const handleSourcesHydrated = useCallback((hydrated: FollowedSource[]) => {
+    setSources(hydrated);
+  }, []);
+
+  const handleSourceServerIdLinked = useCallback(
+    (localId: string, saved: { id: string; retention_hours: number | null; enabled: boolean }) => {
+      setSources((prev) =>
+        prev.map((item) =>
+          item.id === localId
+            ? {
+                ...item,
+                serverId: saved.id,
+                retentionHours: saved.retention_hours,
+                active: saved.enabled,
+              }
+            : item,
+        ),
+      );
+    },
+    [],
+  );
+
+  const handleResetLocalData = useCallback(() => {
+    const defaults = createInitialProfiles();
+    setProfiles(defaults);
+    setActiveProfileId(defaults[0]?.id ?? "ai-rag");
+    setSources(createInitialSources());
+  }, []);
+
+  const accountSync = useAccountSync({
+    signedIn: isSignedIn,
+    userId: auth.user?.id ?? null,
+    getAccessToken: auth.getAccessToken,
+    onProfilesHydrated: handleProfilesHydrated,
+    onSourcesHydrated: handleSourcesHydrated,
+    onSourceServerIdLinked: handleSourceServerIdLinked,
+    onResetLocalData: handleResetLocalData,
+    onNotify: notifyUser,
+  });
+
+  const accessTokenRef = useRef<string | null>(auth.accessToken);
+  accessTokenRef.current = auth.accessToken;
+  const getCurrentAccessToken = useCallback(() => accessTokenRef.current, []);
+
+  const userSession = useRunSession("user", notifyUser, {
+    getAccessToken: getCurrentAccessToken,
+    onRunCompleted: () => {
+      if (isSignedIn) {
+        accountSync.refreshRuns();
+      }
+    },
+  });
+  const devSession = useRunSession("dev", notifyDev, {
+    getAccessToken: getCurrentAccessToken,
+  });
   const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
   const isRunning = runState.phase === "running";
 
@@ -152,6 +222,12 @@ export function App() {
       setByokModalOpen(false);
     }
   }, [devMode, isDevOpen, byokModalOpen]);
+
+  useEffect(() => {
+    if (!auth.enabled && authModalOpen) {
+      setAuthModalOpen(false);
+    }
+  }, [auth.enabled, authModalOpen]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -196,11 +272,11 @@ export function App() {
   useEffect(() => {
     if (!mobileRailOpen && restoreMobileFocusRef.current) {
       restoreMobileFocusRef.current = false;
-      if (isMobileViewport && !byokModalOpen) {
+      if (isMobileViewport && !byokModalOpen && !authModalOpen) {
         mobileMenuBtnRef.current?.focus();
       }
     }
-  }, [mobileRailOpen, isMobileViewport, byokModalOpen]);
+  }, [mobileRailOpen, isMobileViewport, byokModalOpen, authModalOpen]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -235,6 +311,21 @@ export function App() {
     [devMode, isDevOpen],
   );
 
+  const handleOpenAuth = useCallback(
+    (trigger?: HTMLElement | null) => {
+      if (!auth.enabled) return;
+      const rawTrigger =
+        trigger ??
+        (document.activeElement instanceof HTMLElement ? document.activeElement : null) ??
+        railAuthTriggerRef.current;
+      authOpenerRef.current = rawTrigger;
+      restoreMobileFocusRef.current = false;
+      setAuthModalOpen(true);
+      setMobileRailOpen(false);
+    },
+    [auth.enabled],
+  );
+
   const handleToggleTheme = () => {
     if (isDevOpen) return;
     const next = theme === "light" ? "dark" : "light";
@@ -261,7 +352,12 @@ export function App() {
     profileId: string,
     updater: (prev: UserProfile) => UserProfile,
   ) => {
+    const existing = profiles.find((p) => p.id === profileId);
+    const updated = existing ? updater(existing) : null;
     setProfiles((prev) => prev.map((p) => (p.id === profileId ? updater(p) : p)));
+    if (isSignedIn && updated && updated !== existing) {
+      void accountSync.syncProfile(updated);
+    }
   };
 
   const handleSynthesizeUserBrief = (includeDevOverrides = false) => {
@@ -326,13 +422,26 @@ export function App() {
     setActiveNav("brief");
   };
 
+  const handleRestoreServerRun = async (runId: string) => {
+    const detail = await accountSync.openServerRun(runId);
+    if (!detail) return;
+    userSession.restoreBriefResult(detail, USER_DEFAULT_ENGINE_LABEL);
+    setIsDevOpen(false);
+    setActiveNav("brief");
+  };
+
   const headerCopy =
     isDevOpen && devMode
       ? {
           eyebrow: "BẢNG ĐIỀU KHIỂN KỸ SƯ · VERIBRIEF_DEV_MODE=true",
           title: "Dev Studio & Đánh giá ADLC",
         }
-      : NAV_HEADERS[activeNav];
+      : activeNav === "profile" && isSignedIn
+        ? {
+            eyebrow: "Cá nhân hóa chủ đề quan tâm & Lịch sử bản tin đồng bộ theo tài khoản",
+            title: "Hồ sơ quan tâm & Lịch sử phiên",
+          }
+        : NAV_HEADERS[activeNav];
 
   return (
     <>
@@ -350,7 +459,7 @@ export function App() {
       <div
         className={`app-shell${railCollapsed ? " rail-collapsed" : ""}${mobileRailOpen ? " mobile-rail-open" : ""}`}
         data-testid="app-shell"
-        inert={isDevOpen && devMode && byokModalOpen}
+        inert={authModalOpen || (isDevOpen && devMode && byokModalOpen)}
       >
         <div
           className={`mobile-backdrop${mobileRailOpen ? " open" : ""}`}
@@ -369,9 +478,13 @@ export function App() {
           theme={theme}
           themeAnim={themeAnim}
           serverAiUnavailable={serverAiUnavailable}
+          authEnabled={auth.enabled}
+          authLoading={auth.status === "loading"}
+          authUser={auth.user}
+          authTriggerRef={railAuthTriggerRef}
           briefCount={displayedResult?.items.length ?? 0}
           activeFeedCount={activeSources.length}
-          historyCount={sessionHistory.length}
+          historyCount={isSignedIn ? accountSync.serverRuns.length : sessionHistory.length}
           onSelectNav={(nav) => {
             setIsDevOpen(false);
             setActiveNav(nav);
@@ -379,6 +492,7 @@ export function App() {
           }}
           onToggleCollapse={setRailCollapsed}
           onToggleTheme={handleToggleTheme}
+          onOpenAuth={handleOpenAuth}
           onToggleDevStudio={() => {
             if (!devMode) return;
             setIsDevOpen((prev) => !prev);
@@ -626,18 +740,35 @@ export function App() {
                       sources={sources}
                       latestResult={displayedResult}
                       serverAiUnavailable={serverAiUnavailable}
+                      isSignedIn={isSignedIn}
+                      syncing={accountSync.syncing}
+                      syncError={accountSync.syncError}
+                      onRetrySync={accountSync.refreshAll}
                       onToggleSource={(id) => {
+                        const target = sources.find((item) => item.id === id);
+                        if (!target) return;
+                        const nextActive = !target.active;
                         setSources((prev) =>
                           prev.map((item) =>
-                            item.id === id ? { ...item, active: !item.active } : item,
+                            item.id === id ? { ...item, active: nextActive } : item,
                           ),
                         );
+                        if (isSignedIn) {
+                          void accountSync.syncSourceUpsert(target, nextActive);
+                        }
                       }}
-                      onAddCustomSource={(source) =>
-                        setSources((prev) => [source, ...prev])
-                      }
+                      onAddCustomSource={(source) => {
+                        setSources((prev) => [source, ...prev]);
+                        if (isSignedIn) {
+                          void accountSync.syncSourceUpsert(source, source.active);
+                        }
+                      }}
                       onRemoveCustomSource={(id) => {
+                        const target = sources.find((item) => item.id === id);
                         setSources((prev) => prev.filter((item) => item.id !== id));
+                        if (isSignedIn && target) {
+                          void accountSync.syncSourceDelete(target);
+                        }
                         notify("Đã xóa nguồn tin tùy chỉnh.");
                       }}
                       onSynthesize={() => handleSynthesizeUserBrief(false)}
@@ -651,6 +782,19 @@ export function App() {
                       profiles={profiles}
                       activeProfileId={activeProfile.id}
                       history={sessionHistory}
+                      isSignedIn={isSignedIn}
+                      syncing={accountSync.syncing}
+                      syncError={accountSync.syncError}
+                      serverRuns={accountSync.serverRuns}
+                      nextCursor={accountSync.nextCursor}
+                      loadingRuns={accountSync.loadingRuns}
+                      loadingMoreRuns={accountSync.loadingMoreRuns}
+                      runsError={accountSync.runsError}
+                      restoringRunId={accountSync.restoringRunId}
+                      onRetrySync={accountSync.refreshAll}
+                      onRefreshRuns={accountSync.refreshRuns}
+                      onLoadMoreRuns={() => void accountSync.loadMoreRuns()}
+                      onRestoreServerRun={(runId) => void handleRestoreServerRun(runId)}
                       onSelectProfile={setActiveProfileId}
                       onUpdateProfile={handleUpdateProfile}
                       onRestoreHistoryRun={handleRestoreHistoryRun}
@@ -663,6 +807,21 @@ export function App() {
           </div>
         </div>
       </div>
+
+      {auth.enabled && (
+        <AuthModal
+          open={authModalOpen}
+          user={auth.user}
+          onSendMagicLink={auth.sendMagicLink}
+          onSignOut={async () => {
+            await auth.signOut();
+            notifyUser("Đã đăng xuất. Bạn đang tiếp tục ở chế độ ẩn danh.");
+          }}
+          onClose={() => setAuthModalOpen(false)}
+          returnFocusRef={authOpenerRef}
+          fallbackFocusRef={isMobileViewport ? mobileMenuBtnRef : railAuthTriggerRef}
+        />
+      )}
 
       {isDevOpen && devMode && (
         <ByokModal

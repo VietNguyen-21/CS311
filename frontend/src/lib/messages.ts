@@ -70,9 +70,15 @@ const ERROR_MESSAGES: Record<string, string> = {
     SERVER_OPTION_UNAVAILABLE,
   unauthorized:
     "Yêu cầu chưa được xác thực hoặc thông tin xác thực không hợp lệ.",
+  invalid_token:
+    "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
   not_found: "Không tìm thấy tài nguyên hoặc tuyến API được yêu cầu.",
   export_unverified:
     "Không thể xuất bản tin chưa qua kiểm chứng (verify = false).",
+  cron_unavailable:
+    "Dịch vụ làm mới nguồn tin định kỳ chưa được cấu hình trên máy chủ.",
+  storage_unavailable:
+    "Kho lưu trữ dữ liệu trên máy chủ hiện không sẵn sàng. Vui lòng thử lại sau.",
   payload_too_large:
     "Dữ liệu gửi lên vượt quá giới hạn cho phép (tối đa 4 MB toàn yêu cầu, 1 MB mỗi tệp và giới hạn số lượng mục).",
   unsupported_media_type:
@@ -110,6 +116,8 @@ const WARNING_MESSAGES: Record<string, string> = {
     "Không thể tải nội dung từ một URL (lỗi kết nối, hết thời gian chờ hoặc nội dung không hợp lệ).",
   feed_rejected:
     "Một nguồn RSS/Atom/GitHub trả về định dạng không hợp lệ hoặc bị bộ lọc an toàn từ chối.",
+  corpus_miss:
+    "Kho dùng chung chưa có bài phù hợp cho nguồn này. Hệ thống đã chuyển sang tải trực tiếp từ nguồn gốc.",
   llm_crawl_unverifiable:
     "Một đoạn trích xuất từ LLM không khớp nguyên văn với câu nguồn nên đã được bỏ qua.",
   local_verification:
@@ -133,6 +141,8 @@ const SERVER_WARNING_TEXT_TO_CODE: Record<string, string> = {
   "The site does not permit fetching this resource.": "robots_disallowed",
   "The resource could not be fetched.": "fetch_failed",
   "The feed could not be parsed safely.": "feed_rejected",
+  "The source feed could not be parsed.": "feed_rejected",
+  "Kho dùng chung chưa có bài phù hợp cho nguồn này. Đang lấy bài trực tiếp từ nguồn.": "corpus_miss",
   "The model extraction contained too little verifiable source text.": "llm_crawl_unverifiable",
   "Vietnamese translation needs an LLM API key. English text was retained.":
     "translation_requires_byok",

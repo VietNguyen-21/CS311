@@ -1,6 +1,8 @@
 import { isAbortError, parseSseStream } from "./sse.ts";
 import type { RawSseEvent } from "./sse.ts";
 import type {
+  AdlcGroupBy,
+  AdlcMetricsResponse,
   AnnotationCreated,
   AnnotationFeedback,
   AnnotationInput,
@@ -11,6 +13,12 @@ import type {
   ErrorCode,
   ErrorEnvelope,
   Health,
+  PersonalRunDetail,
+  PersonalSource,
+  PersonalSourceInput,
+  Profile,
+  ProfileInput,
+  RunPage,
 } from "./types.ts";
 
 export const MAX_SINGLE_FILE_BYTES = 1_000_000;
@@ -68,6 +76,14 @@ async function parseApiError(response: Response): Promise<ApiError> {
     stage: null,
     status: response.status,
   });
+}
+
+function attachAuthHeader(headers: Headers, accessToken?: string | null): void {
+  const token = accessToken?.trim() ?? "";
+  if (token.length === 0) {
+    return;
+  }
+  headers.set("Authorization", `Bearer ${token}`);
 }
 
 function attachByokHeaders(headers: Headers, byok?: ByokConfig): void {
@@ -170,6 +186,7 @@ export interface StreamBriefParams {
   request: BriefRequest;
   files?: Record<string, File>;
   byok?: ByokConfig;
+  accessToken?: string | null;
   signal?: AbortSignal;
   onFrame: (frame: BriefStreamFrame) => void;
 }
@@ -180,6 +197,7 @@ export async function streamBrief({
   request,
   files,
   byok,
+  accessToken,
   signal,
   onFrame,
 }: StreamBriefParams): Promise<StreamBriefOutcome> {
@@ -188,6 +206,7 @@ export async function streamBrief({
   }
 
   const headers = new Headers({ Accept: "text/event-stream" });
+  attachAuthHeader(headers, accessToken);
   attachByokHeaders(headers, byok);
 
   const requestJson = JSON.stringify(request);
@@ -306,4 +325,174 @@ export async function createAnnotation(
   }
 
   return (await response.json()) as AnnotationCreated;
+}
+
+export async function getAdlcMetrics(
+  params?: { groupBy?: AdlcGroupBy; from?: string; to?: string },
+  signal?: AbortSignal,
+): Promise<AdlcMetricsResponse> {
+  const query = new URLSearchParams();
+  if (params?.groupBy) query.set("group_by", params.groupBy);
+  if (params?.from) query.set("from", params.from);
+  if (params?.to) query.set("to", params.to);
+  const qs = query.toString();
+  const response = await fetch(`/api/dev/metrics/adlc${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as AdlcMetricsResponse;
+}
+
+export async function getMyProfiles(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<Profile[]> {
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
+  const response = await fetch("/api/me/profile", {
+    method: "GET",
+    headers,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as Profile[];
+}
+
+export async function putMyProfile(
+  accessToken: string,
+  input: ProfileInput,
+  signal?: AbortSignal,
+): Promise<Profile> {
+  const headers = new Headers({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  });
+  attachAuthHeader(headers, accessToken);
+  const response = await fetch("/api/me/profile", {
+    method: "PUT",
+    headers,
+    body: JSON.stringify(input),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as Profile;
+}
+
+export async function getMySources(
+  accessToken: string,
+  signal?: AbortSignal,
+): Promise<PersonalSource[]> {
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
+  const response = await fetch("/api/me/sources", {
+    method: "GET",
+    headers,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as PersonalSource[];
+}
+
+export async function createMySource(
+  accessToken: string,
+  input: PersonalSourceInput,
+  signal?: AbortSignal,
+): Promise<PersonalSource> {
+  const headers = new Headers({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  });
+  attachAuthHeader(headers, accessToken);
+  const response = await fetch("/api/me/sources", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(input),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as PersonalSource;
+}
+
+export async function deleteMySource(
+  accessToken: string,
+  sourceId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
+  const response = await fetch(`/api/me/sources/${encodeURIComponent(sourceId)}`, {
+    method: "DELETE",
+    headers,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+}
+
+export async function getMyRuns(
+  accessToken: string,
+  params?: { limit?: number; cursor?: string | null },
+  signal?: AbortSignal,
+): Promise<RunPage> {
+  const query = new URLSearchParams();
+  if (params?.limit !== undefined) query.set("limit", String(params.limit));
+  if (params?.cursor) query.set("cursor", params.cursor);
+  const qs = query.toString();
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
+  const response = await fetch(`/api/me/runs${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+    headers,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as RunPage;
+}
+
+export async function getMyRunDetail(
+  accessToken: string,
+  runId: string,
+  signal?: AbortSignal,
+): Promise<PersonalRunDetail> {
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
+  const response = await fetch(`/api/me/runs/${encodeURIComponent(runId)}`, {
+    method: "GET",
+    headers,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as PersonalRunDetail;
 }

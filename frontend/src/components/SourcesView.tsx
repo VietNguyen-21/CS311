@@ -1,4 +1,4 @@
-import { Plus, Trash2, Zap } from "lucide-react";
+import { AlertCircle, Cloud, Loader2, Plus, Trash2, Zap } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { BriefResult } from "../api/types.ts";
@@ -14,6 +14,10 @@ interface SourcesViewProps {
   sources: readonly FollowedSource[];
   latestResult: BriefResult | null;
   serverAiUnavailable?: boolean;
+  isSignedIn?: boolean;
+  syncing?: boolean;
+  syncError?: string | null;
+  onRetrySync?: () => void;
   onToggleSource: (sourceId: string) => void;
   onAddCustomSource: (source: FollowedSource) => void;
   onRemoveCustomSource: (sourceId: string) => void;
@@ -29,6 +33,10 @@ export function SourcesView({
   sources,
   latestResult,
   serverAiUnavailable = false,
+  isSignedIn = false,
+  syncing = false,
+  syncError = null,
+  onRetrySync,
   onToggleSource,
   onAddCustomSource,
   onRemoveCustomSource,
@@ -156,10 +164,37 @@ export function SourcesView({
             { id: "infra", label: "Hạ tầng & Runtime", testId: "source-cat-infra" },
           ]}
         />
-        <span className="meta-badge ttl">
-          Đang bật {activeCount}/{MAX_WEB_SOURCES} nguồn · SafeFetcher
-        </span>
+        <div className="source-tag-group">
+          <span className="meta-badge ttl">
+            Đang bật {activeCount}/{MAX_WEB_SOURCES} nguồn · SafeFetcher
+          </span>
+          {isSignedIn && (
+            <span className="meta-badge verified" data-testid="sources-sync-badge">
+              {syncing ? (
+                <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Cloud size={13} aria-hidden="true" />
+              )}
+              <span>{syncing ? "Đang đồng bộ…" : "Đồng bộ tài khoản"}</span>
+            </span>
+          )}
+        </div>
       </div>
+
+      {isSignedIn && syncError && (
+        <div role="alert" data-testid="sources-sync-error" className="status-banner error">
+          <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+          <div style={{ flex: 1 }}>
+            <strong>Lỗi đồng bộ nguồn theo dõi</strong>
+            <p style={{ margin: "2px 0 0" }}>{syncError}</p>
+          </div>
+          {onRetrySync && (
+            <button type="button" className="btn btn-sm" onClick={onRetrySync}>
+              Thử lại
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Preset & Custom Sources Grid */}
       <div className="feeds-list" data-testid="sources-grid">

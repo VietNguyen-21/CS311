@@ -689,6 +689,12 @@ html[data-mode="dev"] .brand-mark {
   color: var(--accent-ink);
 }
 
+.rail-util-btn.auth-signed-in {
+  background: var(--verified-soft);
+  border-color: var(--verified-border);
+  color: var(--verified-ink);
+}
+
 .rail-status-item {
   position: relative;
   display: flex;
@@ -2919,6 +2925,98 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   text-align: left;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+/* Wave 2: Matched Synonym Clusters & ADLC Feedback Ratios */
+.matched-clusters-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.cluster-badge {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+}
+
+.cluster-badge mark.kw-mark {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font-weight: 600;
+}
+
+.adlc-feedback-block {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hairline);
+}
+
+.adlc-feedback-bar {
+  display: flex;
+  width: 100%;
+  height: 10px;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--hairline);
+  gap: 2px;
+}
+
+.adlc-fb-seg {
+  height: 100%;
+  transition: opacity var(--dur-soft) var(--ease-calm);
+}
+
+.adlc-fb-seg.correct {
+  background: var(--verified);
+}
+
+.adlc-fb-seg.incorrect {
+  background: var(--contradicted);
+}
+
+.adlc-fb-seg.unsure {
+  background: var(--accent);
+}
+
+/* Wave 2: Auth Modal Content */
+.auth-form-stack,
+.auth-account-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.auth-info-note {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--hairline);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+.auth-account-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: var(--radius-md);
+  background: var(--glass-bg-subtle);
+  border: 1px solid var(--hairline);
+}
+
+.auth-account-email {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .dev-dropzone {

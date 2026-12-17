@@ -23,6 +23,8 @@ export type SourceCategory = "ai" | "infra";
 
 export interface FollowedSource {
   id: string;
+  serverId?: string;
+  retentionHours?: number | null;
   name: string;
   kind: SourceKind;
   locator: string;

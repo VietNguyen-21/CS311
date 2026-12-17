@@ -91,6 +91,62 @@ export function createRunningState(
   };
 }
 
+export function createCompletedStateFromResult(
+  result: BriefResult,
+  engineLabel: string | null = null,
+): PipelineRunState {
+  const traceByStage = new Map<string, { status: string; durationMs: number; message: string }>();
+  for (const row of result.trace) {
+    traceByStage.set(row.stage, {
+      status: row.status,
+      durationMs: Number(row.duration_ms) || 0,
+      message: row.message,
+    });
+  }
+
+  const steps: StepState[] = DEFAULT_PIPELINE_NODES.map((node) => {
+    const trace = traceByStage.get(node);
+    if (!trace) {
+      return {
+        node,
+        status: "skipped",
+        round: null,
+        durationMs: null,
+        message: "",
+      };
+    }
+    return {
+      node,
+      status: trace.status === "failed" ? "failed" : "ok",
+      round: null,
+      durationMs: trace.durationMs,
+      message: trace.message,
+    };
+  });
+
+  const metricDuration =
+    typeof result.metrics.duration_ms === "number" && Number.isFinite(result.metrics.duration_ms)
+      ? result.metrics.duration_ms
+      : result.trace.reduce((sum, row) => sum + (Number(row.duration_ms) || 0), 0);
+
+  return {
+    phase: "completed",
+    runId: result.run_id,
+    runMode: result.run_mode,
+    submittedByok: result.run_mode === "byok",
+    engineLabel,
+    backend: result.backend,
+    verificationBackend: result.verification_backend,
+    inputArticles: result.sources.length,
+    steps,
+    warnings: [],
+    result,
+    error: null,
+    localValidationMessage: null,
+    totalDurationMs: metricDuration > 0 ? metricDuration : null,
+  };
+}
+
 function upsertStep(
   steps: StepState[],
   node: NodeName,
