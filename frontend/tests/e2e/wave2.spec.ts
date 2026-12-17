@@ -154,22 +154,82 @@ for (const status of [503, "offline"] as const) {
 test("signing out discards Dev credentials and account drafts", async ({ page, baseURL }) => {
   await mockAuth(page, baseURL!, undefined, true);
   await mockAccount(page);
+  await page.route("**/api/briefs/stream", (route) => {
+    expect(route.request().headers()["x-llm-api-key"]).toBeUndefined();
+    expect(route.request().headers().authorization).toBeUndefined();
+    return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
+  });
   await page.goto(magicLink());
+  await openByok(page);
+  await page.getByTestId("byok-api-key-input").fill("fake-byok-account-fixture");
+  await page.getByTestId("byok-save-btn").click();
+  await page.getByTestId("dev-exit-btn").click();
   await railClick(page, "rail-nav-profile");
   await expect(page.getByTestId(`profile-card-${personalProfile.id}`)).toBeVisible();
   const draft = page.getByTestId("profile-card-ai-rag")
     .getByRole("textbox", { name: /Thêm chủ đề quan tâm/ });
   await draft.fill("Bản nháp riêng");
-  await openByok(page);
-  await page.getByTestId("byok-api-key-input").fill("fake-byok-account-fixture");
-  await page.getByTestId("byok-save-btn").click();
-  await page.getByTestId("dev-exit-btn").click();
   await railClick(page, "rail-account-btn");
   await page.getByTestId("auth-signout-btn").click();
   await railClick(page, "rail-nav-profile");
   await expect(draft).toHaveValue("");
   await openByok(page);
   await expect(page.getByTestId("byok-api-key-input")).toHaveValue("");
+  await page.getByTestId("byok-close-btn").click();
+  const stream = page.waitForResponse("**/api/briefs/stream");
+  await page.getByTestId("dev-quick-run-btn").click();
+  expect((await stream).ok()).toBe(true);
+});
+
+test("a pending history restore cannot replace a newer brief after a workspace switch", async ({ page, baseURL }) => {
+  await mockAuth(page, baseURL!, undefined, true);
+  await mockAccount(page);
+  const historyPath = `**/api/me/runs/${savedRun.run_id}`;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(historyPath, async (route) => {
+    await pending;
+    await route.fulfill({ json: { ...result, workspace: "user" } }).catch(() => {});
+  });
+  const next = { ...makeResult(), run_id: "run_newer_fixture" };
+  next.items[0].title = "Bản tin mới hơn";
+  await page.route("**/api/briefs/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: sseForResult(next) }));
+  try {
+    await page.goto(magicLink());
+    await railClick(page, "rail-nav-profile");
+    await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
+    const detail = page.waitForRequest(historyPath);
+    await page.getByTestId(`server-history-restore-${savedRun.run_id}`).click();
+    const request = await detail;
+    const finished = request.response().then((response) => response?.finished());
+    await railClick(page, "dev-studio-btn");
+    await page.getByTestId("dev-exit-btn").click();
+    await railClick(page, "rail-nav-brief");
+    await page.getByTestId("synthesize-btn").click();
+    await expect(page.getByText("Bản tin mới hơn", { exact: true })).toBeVisible();
+    release();
+    await finished;
+    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    await expect(page.getByText("Bản tin mới hơn", { exact: true })).toBeVisible();
+  } finally {
+    release();
+  }
+});
+
+test("switching profiles clears the previous profile's filter draft", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+  const open = page.getByTestId("interest-filter-btn");
+  const other = page.getByTestId("interest-other-checkbox");
+  const draft = page.getByTestId("interest-other-input");
+  await open.click();
+  await other.check();
+  await draft.fill("Chủ đề của hồ sơ trước");
+  await page.getByTestId("brief-profile-select").selectOption({ index: 1 });
+  if (await page.getByTestId("interest-popover").isHidden()) await open.click();
+  await other.check();
+  await expect(draft).toHaveValue("");
 });
 
 async function mockAccount(page: Page) {

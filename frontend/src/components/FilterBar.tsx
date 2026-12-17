@@ -1,5 +1,5 @@
 import { Ban, ChevronRight, Filter } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { OutputLanguage } from "../api/types.ts";
 import { EXCLUDE_PRESETS, INTEREST_PRESETS } from "../lib/presets.ts";
 import type { UserProfile } from "../lib/presets.ts";
@@ -41,6 +41,14 @@ export function FilterBar({
   const stripRef = useRef<HTMLDivElement>(null);
   const interestInputRef = useRef<HTMLInputElement>(null);
   const excludeInputRef = useRef<HTMLInputElement>(null);
+
+  useLayoutEffect(() => {
+    setOpenPopover(null);
+    setInterestOtherChecked(false);
+    setExcludeOtherChecked(false);
+    setInterestDraft("");
+    setExcludeDraft("");
+  }, [activeProfile.id]);
 
   useEffect(() => {
     if (!openPopover) return;

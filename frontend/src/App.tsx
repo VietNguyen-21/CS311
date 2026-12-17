@@ -161,6 +161,7 @@ function AccountWorkspace({
 
   const workspace = isDevOpen && devMode ? "dev" : "user";
   const workspaceRef = useRef(workspace);
+  const restoreRequest = useRef<AbortController | null>(null);
   const quickRun = resolveStudioRun("quick", devOptions, health?.llm, byok);
   const inputRun = resolveStudioRun("input", devOptions, health?.llm, byok);
 
@@ -177,6 +178,10 @@ function AccountWorkspace({
   useLayoutEffect(() => {
     workspaceRef.current = workspace;
     setToasts((prev) => prev.filter((item) => !item.workspace || item.workspace === workspace));
+    return () => {
+      restoreRequest.current?.abort();
+      restoreRequest.current = null;
+    };
   }, [workspace]);
 
   const notify = useCallback((message: string, scope?: ToastItem["workspace"]) => {
@@ -419,6 +424,7 @@ function AccountWorkspace({
     if (!includeDevOverrides && serverAiUnavailable) {
       return;
     }
+    if (!includeDevOverrides) restoreRequest.current?.abort();
 
     const session = includeDevOverrides ? devSession : userSession;
     const studioRun = includeDevOverrides && devMode ? quickRun : undefined;
@@ -473,17 +479,24 @@ function AccountWorkspace({
   };
 
   const handleRestoreHistoryRun = (record: SessionRunRecord) => {
+    restoreRequest.current?.abort();
     userSession.restoreRun(record);
     setIsDevOpen(false);
     setActiveNav("brief");
   };
 
   const handleRestoreServerRun = async (runId: string) => {
-    const detail = await accountSync.openServerRun(runId);
-    if (!detail || !accountActive.current || workspaceRef.current !== "user") return;
-    userSession.restoreBriefResult(detail, USER_DEFAULT_ENGINE_LABEL);
-    setIsDevOpen(false);
-    setActiveNav("brief");
+    restoreRequest.current?.abort();
+    const controller = new AbortController();
+    restoreRequest.current = controller;
+    try {
+      const detail = await accountSync.openServerRun(runId, controller.signal);
+      if (!detail || controller.signal.aborted || !accountActive.current) return;
+      userSession.restoreBriefResult(detail, USER_DEFAULT_ENGINE_LABEL);
+      setActiveNav("brief");
+    } finally {
+      if (restoreRequest.current === controller) restoreRequest.current = null;
+    }
   };
 
   const headerCopy =

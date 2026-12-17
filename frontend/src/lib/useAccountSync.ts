@@ -42,7 +42,7 @@ export interface AccountSyncState {
   refreshAll: () => void;
   refreshRuns: () => void;
   loadMoreRuns: () => Promise<void>;
-  openServerRun: (runId: string) => Promise<BriefResult | null>;
+  openServerRun: (runId: string, cancel: AbortSignal) => Promise<BriefResult | null>;
   syncProfile: (profile: UserProfile) => Promise<void>;
   syncSourceUpsert: (source: FollowedSource, enabled: boolean) => Promise<boolean>;
   syncSourceDelete: (source: FollowedSource) => Promise<boolean>;
@@ -342,9 +342,10 @@ export function useAccountSync({
   }, [signedIn, nextCursor, loadingMoreRuns]);
 
   const openServerRun = useCallback(
-    async (runId: string): Promise<BriefResult | null> => {
-      const signal = scopeRef.current?.signal;
-      if (!signal || !signedIn) return null;
+    async (runId: string, cancel: AbortSignal): Promise<BriefResult | null> => {
+      const accountScope = scopeRef.current?.signal;
+      if (!accountScope || !signedIn) return null;
+      const signal = AbortSignal.any([accountScope, cancel]);
       setRestoringRunId(runId);
       try {
         const token = await callbacksRef.current.getAccessToken();
@@ -366,7 +367,7 @@ export function useAccountSync({
         }
         return null;
       } finally {
-        if (!signal.aborted) setRestoringRunId((current) => (current === runId ? null : current));
+        if (!accountScope.aborted) setRestoringRunId((current) => (current === runId ? null : current));
       }
     },
     [signedIn],
