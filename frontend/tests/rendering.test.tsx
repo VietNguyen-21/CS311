@@ -278,15 +278,28 @@ it("deduplicates, consolidates, and localizes real Local API warnings without wa
   render(<PipelineStepper state={state} />);
   const warningSection = screen.getByTestId("stepper-warnings");
   const rows = within(warningSection).getAllByRole("status");
-  expect(rows).toHaveLength(7);
-  expect(warningSection?.textContent).toContain("Cảnh báo (7)");
+  expect(rows).toHaveLength(5);
+  expect(warningSection?.textContent).toContain("Cảnh báo (5)");
   expect(warningSection?.textContent).not.toContain("warningwarning");
-
-  // Real Local strings localized to Vietnamese and translation notices consolidated
-  const rowTexts = rows.map((row) => row.textContent ?? "");
-  expect(rowTexts.filter((t) => t.includes("translation_requires_byok"))).toHaveLength(1);
-  expect(rowTexts.filter((t) => t.includes("Kiểm chứng Local"))).toHaveLength(1);
   expect(warningSection?.textContent).not.toContain("Local verification checks exact source consistency");
+
+  const noticeSection = screen.getByTestId("stepper-notices");
+  expect(noticeSection.getAttribute("aria-label")).toBeNull();
+  const noticeList = within(noticeSection).getByRole("list", {
+    name: "Lưu ý trong quá trình chạy",
+  });
+  const noticeItems = within(noticeList).getAllByRole("listitem");
+  expect(noticeItems).toHaveLength(2);
+  const noticeRows = noticeItems.map((item) => within(item).getByRole("note"));
+  expect(noticeRows).toHaveLength(2);
+  expect(noticeSection?.textContent).toContain("Lưu ý (2)");
+
+  // Real Local strings localized to Vietnamese and standing disclaimers separated into notices
+  const rowTexts = rows.map((row) => row.textContent ?? "");
+  const noticeTexts = noticeRows.map((row) => row.textContent ?? "");
+  expect(noticeTexts.filter((t) => t.includes("translation_requires_byok"))).toHaveLength(1);
+  expect(noticeTexts.filter((t) => t.includes("Kiểm chứng Local"))).toHaveLength(1);
+  expect(noticeSection?.textContent).not.toContain("Local verification checks exact source consistency");
   expect(rowTexts.some((t) => t.includes("Đã bỏ qua 3 bài viết"))).toBe(true);
   expect(rowTexts.some((t) => t.includes("cross-encoder"))).toBe(true);
 
@@ -300,6 +313,79 @@ it("deduplicates, consolidates, and localizes real Local API warnings without wa
   expect(resultOnlyRow).toBeTruthy();
   expect(resultOnlyRow?.textContent?.match(/Unrecognized result warning\./g)).toHaveLength(1);
   expect(resultOnlyRow?.querySelectorAll(".font-mono")).toHaveLength(1);
+});
+
+it("renders supplementary_translation only as a neutral notice without a yellow warning block (P7-09)", () => {
+  const state: PipelineRunState = {
+    ...createInitialRunState(),
+    phase: "completed",
+    runId: "run_notice_only",
+    runMode: "byok",
+    warnings: [],
+    result: {
+      ...makeResult(),
+      warnings: [
+        "Vietnamese translation is supplementary and has not received an independent bilingual verification.",
+      ],
+    },
+  };
+
+  render(<PipelineStepper state={state} />);
+  expect(screen.queryByTestId("stepper-warnings")).toBeNull();
+
+  const noticeSection = screen.getByTestId("stepper-notices");
+  expect(noticeSection.textContent).toContain("Lưu ý (1)");
+  expect(noticeSection.getAttribute("aria-label")).toBeNull();
+  const noticeList = within(noticeSection).getByRole("list", {
+    name: "Lưu ý trong quá trình chạy",
+  });
+  const noticeItems = within(noticeList).getAllByRole("listitem");
+  expect(noticeItems).toHaveLength(1);
+  const noticeNote = within(noticeItems[0]).getByRole("note");
+  expect(noticeNote.tagName).not.toBe("LI");
+  expect(noticeNote.textContent).toContain(
+    "Bản dịch tiếng Việt chỉ mang tính bổ trợ và chưa qua bước kiểm chứng song ngữ độc lập.",
+  );
+});
+
+it("partitions mixed fetch_failed warning and local_verification notice into separate blocks (P7-09)", () => {
+  const state: PipelineRunState = {
+    ...createInitialRunState(),
+    phase: "completed",
+    runId: "run_mixed_warn_notice",
+    runMode: "local",
+    warnings: [
+      {
+        id: "1-fetch_failed",
+        code: "fetch_failed",
+        message: "The resource could not be fetched.",
+        stage: "ingest",
+      },
+    ],
+    result: {
+      ...makeResult(),
+      warnings: [
+        "Local verification checks exact source consistency and abstains on paraphrases; it is not an independent truth detector.",
+      ],
+    },
+  };
+
+  render(<PipelineStepper state={state} />);
+  const warningSection = screen.getByTestId("stepper-warnings");
+  expect(warningSection.textContent).toContain("Cảnh báo (1)");
+  const warningRows = within(warningSection).getAllByRole("status");
+  expect(warningRows).toHaveLength(1);
+  expect(warningRows[0].textContent).toContain("fetch_failed");
+
+  const noticeSection = screen.getByTestId("stepper-notices");
+  expect(noticeSection.textContent).toContain("Lưu ý (1)");
+  const noticeList = within(noticeSection).getByRole("list", {
+    name: "Lưu ý trong quá trình chạy",
+  });
+  const noticeItems = within(noticeList).getAllByRole("listitem");
+  expect(noticeItems).toHaveLength(1);
+  const noticeNote = within(noticeItems[0]).getByRole("note");
+  expect(noticeNote.textContent).toContain("Kiểm chứng Local");
 });
 
 it("implements roving tabIndex, focus movement, and wraparound across composer, mobile, and source tab lists (FE-10)", () => {

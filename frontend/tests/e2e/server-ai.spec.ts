@@ -131,9 +131,9 @@ test("User provider errors give server recovery advice and Local explains the la
   await page.getByTestId("synthesize-btn").click();
   await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
   await expandStepper(page);
-  const warnings = page.getByTestId("stepper-warnings");
-  await expect(warnings).toContainText("Chế độ Local giữ nguyên ngôn ngữ gốc");
-  await expect(warnings).not.toContainText(/khóa|Base URL|mô hình/i);
+  const notices = page.getByTestId("stepper-notices");
+  await expect(notices).toContainText("Chế độ Local giữ nguyên ngôn ngữ gốc");
+  await expect(notices).not.toContainText(/khóa|Base URL|mô hình/i);
 });
 
 test("Clearing Studio BYOK restores the Gemini server settings", async ({ page }) => {
