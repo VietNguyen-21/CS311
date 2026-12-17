@@ -18,7 +18,7 @@ from veribrief.core.models import utcnow
 from veribrief.ingestion.fetcher import SafeFetcher
 from veribrief.storage.base import Repository
 from veribrief.storage.memory import MemoryRepository
-from veribrief.storage.postgres import SupabasePostgresRepository
+from veribrief.storage.postgres import SupabasePostgresRepository, connection_endpoint
 from veribrief.storage.sqlite import SQLiteRepository
 
 from .auth import AuthenticatedUser, auth_issuer
@@ -147,11 +147,7 @@ def _corpus_storage(url: str | None, backend: StorageBackend, now: datetime) -> 
 
 
 def _deployment(url: str | None, backend: StorageBackend) -> StorageDeployment:
-    host, port = None, None
-    with suppress(ValueError):
-        database = urlsplit(url or "")
-        if database.scheme in {"postgres", "postgresql"}:
-            host, port = database.hostname, database.port
+    host, port = connection_endpoint(url) if url else (None, None)
     public_url = None
     with suppress(ValueError):
         public = urlsplit(os.environ.get("SUPABASE_URL", "").strip())

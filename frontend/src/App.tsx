@@ -52,7 +52,7 @@ const NAV_HEADERS: Record<UserNavTab, { eyebrow: string; title: string }> = {
     title: "Bản tin công nghệ hôm nay",
   },
   sources: {
-    eyebrow: "Thu thập nguồn công khai an toàn · Tuân thủ robots.txt",
+    eyebrow: "Thu thập nguồn công khai · Chặn truy cập mạng nội bộ",
     title: "Kho nguồn & Tin tức theo dõi",
   },
   profile: {

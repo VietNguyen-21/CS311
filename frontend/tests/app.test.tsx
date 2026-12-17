@@ -982,6 +982,9 @@ it("uses natural Vietnamese headings and explanations without SSRF or 0-based ja
     const title = screen.getByTestId("topbar-title").textContent ?? "";
     expect(eyebrow).not.toMatch(/SSRF|0-based/i);
     expect(title).not.toMatch(/SSRF|0-based/i);
+    if (nav === "rail-nav-sources") {
+      expect(eyebrow).toBe("Thu thập nguồn công khai · Chặn truy cập mạng nội bộ");
+    }
   }
   click("rail-nav-brief");
   expect(screen.getByTestId("empty-state").textContent ?? "").not.toMatch(/0-based|SSRF/i);

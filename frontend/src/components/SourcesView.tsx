@@ -117,7 +117,7 @@ export function SourcesView({
       custom: true,
       desc:
         kind === "rss"
-          ? "Nguồn RSS/Atom đăng ký thủ công — thu thập qua SafeFetcher (tuân thủ robots.txt)."
+          ? "Nguồn RSS/Atom đăng ký thủ công — thu thập qua SafeFetcher."
           : "Trang tin công nghệ đăng ký thủ công — trích xuất bài viết qua SafeFetcher.",
     });
 
@@ -136,9 +136,9 @@ export function SourcesView({
         <div>
           <h2 className="source-doc-title">Theo dõi thêm RSS / Trang tin công nghệ</h2>
           <p className="feed-desc">
-            VeriBrief thu thập trực tiếp các nguồn công khai an toàn qua SafeFetcher (chặn địa chỉ
-            nội bộ, tuân thủ robots.txt, tối đa {MAX_WEB_SOURCES} nguồn bật mỗi lần tổng hợp). URL
-            dạng feed tự động gán loại{" "}
+            SafeFetcher luôn chặn truy cập mạng nội bộ để chống SSRF. Trang web được kiểm tra
+            robots.txt. Feed RSS, arXiv và GitHub được tải mà không kiểm tra tệp này.
+            Mỗi lần tổng hợp dùng tối đa {MAX_WEB_SOURCES} nguồn đang bật. URL dạng feed tự động gán loại{" "}
             <span style={{ fontFamily: "var(--font-mono)" }}>rss</span>, trang bài viết gán{" "}
             <span style={{ fontFamily: "var(--font-mono)" }}>web</span>.
           </p>
@@ -292,7 +292,7 @@ export function SourcesView({
                   kind: {source.kind}
                 </span>
                 <span className="meta-badge ttl">{source.ttlLabel}</span>
-                <span className="meta-badge verified">robots.txt</span>
+                {source.kind === "web" && <span className="meta-badge verified">robots.txt</span>}
               </div>
             </article>
           );

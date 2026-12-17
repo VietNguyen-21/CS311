@@ -152,9 +152,9 @@ function toBriefStreamFrame(raw: RawSseEvent): BriefStreamFrame | null {
   } as BriefStreamFrame;
 }
 
-export async function getHealth(signal?: AbortSignal): Promise<Health> {
-  const response = await fetch("/api/health", {
-    method: "GET",
+async function requestJson<T>(url: string, method: "GET" | "POST", signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, {
+    method,
     headers: { Accept: "application/json" },
     signal,
   });
@@ -163,49 +163,23 @@ export async function getHealth(signal?: AbortSignal): Promise<Health> {
     throw await parseApiError(response);
   }
 
-  return (await response.json()) as Health;
+  return (await response.json()) as T;
 }
 
-export async function getCorpusStats(signal?: AbortSignal): Promise<CorpusStats> {
-  const response = await fetch("/api/corpus/stats", {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    signal,
-  });
-
-  if (!response.ok) {
-    throw await parseApiError(response);
-  }
-
-  return (await response.json()) as CorpusStats;
+export function getHealth(signal?: AbortSignal): Promise<Health> {
+  return requestJson("/api/health", "GET", signal);
 }
 
-export async function getStorageStatus(signal?: AbortSignal): Promise<StorageStatus> {
-  const response = await fetch("/api/dev/storage/status", {
-    method: "GET",
-    headers: { Accept: "application/json" },
-    signal,
-  });
-
-  if (!response.ok) {
-    throw await parseApiError(response);
-  }
-
-  return (await response.json()) as StorageStatus;
+export function getCorpusStats(signal?: AbortSignal): Promise<CorpusStats> {
+  return requestJson("/api/corpus/stats", "GET", signal);
 }
 
-export async function refreshDevCorpus(signal?: AbortSignal): Promise<CorpusRefreshResult> {
-  const response = await fetch("/api/dev/corpus/refresh", {
-    method: "POST",
-    headers: { Accept: "application/json" },
-    signal,
-  });
+export function getStorageStatus(signal?: AbortSignal): Promise<StorageStatus> {
+  return requestJson("/api/dev/storage/status", "GET", signal);
+}
 
-  if (!response.ok) {
-    throw await parseApiError(response);
-  }
-
-  return (await response.json()) as CorpusRefreshResult;
+export function refreshDevCorpus(signal?: AbortSignal): Promise<CorpusRefreshResult> {
+  return requestJson("/api/dev/corpus/refresh", "POST", signal);
 }
 
 export async function probeByok(

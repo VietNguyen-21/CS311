@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CorpusStats } from "../src/api/types.ts";
 import { SourcesView } from "../src/components/SourcesView.tsx";
@@ -88,6 +88,10 @@ it("renders live counts and latest timestamp for matching Supabase shared source
 
   expect(screen.queryByTestId("source-coverage-custom-1")).toBeNull();
   expect(screen.queryByTestId("source-coverage-hf-blog")).toBeNull();
+  expect(screen.getAllByText("robots.txt")).toHaveLength(1);
+  expect(within(screen.getByTestId("source-preset-custom-1")).getByText("robots.txt")).toBeTruthy();
+  const fetchPolicy = screen.getByText(/SafeFetcher luôn chặn truy cập mạng nội bộ để chống SSRF/);
+  expect(fetchPolicy.textContent).toContain("Feed RSS, arXiv và GitHub được tải mà không kiểm tra tệp này.");
   expect(fetchMock).toHaveBeenCalledTimes(1);
   expect(fetchMock.mock.calls[0][0]).toBe("/api/corpus/stats");
 });

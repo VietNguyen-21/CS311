@@ -50,15 +50,40 @@ def test_migration_matches_catalog_and_grants_only_shared_source_reads():
 
 def test_migration_0003_updates_locator_guards_duplicates_and_purges_stale_cache():
     sql = (_ROOT / "supabase/migrations/0003_fix_default_sources.sql").read_text(encoding="utf-8")
-    normalized = " ".join(sql.split())
+    normalized = " ".join(re.sub(r"^--.*$", "", sql, flags=re.MULTILINE).split())
+    statements = [part.strip() for part in normalized.removesuffix(";").split(";")]
     old_locator = "https://blog.python.org/feeds/posts/default?alt=rss"
     new_locator = "https://blog.python.org/rss.xml"
-    assert f"locator = '{old_locator}'" in normalized
-    assert f"set locator = '{new_locator}'" in normalized
-    # Shared rows update unconditionally; owned rows only without a same-owner replacement row.
-    assert normalized.count("delete from public.sources") == 2
-    assert "owner_id is null" in normalized
-    assert "not exists" in normalized
+    assert statements[0] == "begin" and statements[-1] == "commit"
+    shared_replacement = (
+        "replacement.owner_id is null and replacement.kind = 'rss' "
+        f"and replacement.locator = '{new_locator}'"
+    )
+    shared_delete = (
+        "delete from public.sources as old where old.owner_id is null and old.kind = 'rss' "
+        f"and old.locator = '{old_locator}' and exists ( "
+        f"select 1 from public.sources as replacement where {shared_replacement} )"
+    )
+    assert [statement for statement in statements if statement.startswith("delete from public.sources")] == [
+        shared_delete,
+    ]
+    owned_update = (
+        f"update public.sources as old set locator = '{new_locator}' "
+        f"where old.owner_id is not null and old.kind = 'rss' and old.locator = '{old_locator}' "
+        "and not exists ( select 1 from public.sources as replacement "
+        f"where replacement.owner_id = old.owner_id and replacement.kind = 'rss' "
+        f"and replacement.locator = '{new_locator}' )"
+    )
+    assert owned_update in statements
+    shared_remap = (
+        "update public.articles as article "
+        "set metadata = jsonb_set(article.metadata, '{source_id}', to_jsonb(replacement.id::text)) "
+        "from public.sources as old, public.sources as replacement "
+        "where article.owner_id is null and article.metadata->>'source_id' = old.id::text "
+        f"and old.owner_id is null and old.kind = 'rss' and old.locator = '{old_locator}' "
+        f"and {shared_replacement}"
+    )
+    assert 0 < statements.index(shared_remap) < statements.index(shared_delete) < len(statements) - 1
     assert " ".join(postgres_seed_sql().split()) in normalized
     assert "delete from public.crawl_cache where url like 'https://export.arxiv.org/%'" in normalized
     assert "or url like 'https://blog.python.org/feeds/%'" in normalized

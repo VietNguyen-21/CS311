@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from ipaddress import IPv6Address
 from threading import get_ident
 from typing import Any, Literal
 from uuid import UUID
 
 import psycopg
+from psycopg.abc import ConnDict
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 
@@ -22,13 +25,38 @@ from veribrief.storage._sql import _INSERT_SOURCE, _OWNED, _Execute, _SQLReposit
 from veribrief.storage.base import SourceQuota
 
 _Scope = Literal["user", "reader", "cron"]
+_HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+_HOSTNAME = re.compile(rf"{_HOST_LABEL}(?:\.{_HOST_LABEL})*")
 
 
-def _pooler_port(dsn: str) -> str | None:
+def _connection_options(dsn: str) -> ConnDict:
     try:
-        return conninfo_to_dict(dsn).get("port")
+        return conninfo_to_dict(dsn)
     except (psycopg.Error, ValueError):
-        return None
+        return {}
+
+
+def _valid_host(host: str) -> bool:
+    if ":" in host and "%" not in host:
+        try:
+            IPv6Address(host)
+        except ValueError:
+            return False
+        return True
+    name = host.removesuffix(".")
+    return len(name) <= 253 and _HOSTNAME.fullmatch(name) is not None
+
+
+def connection_endpoint(dsn: str) -> tuple[str | None, int | None]:
+    """Return the explicitly configured single TCP endpoint for diagnostics."""
+    options = _connection_options(dsn)
+    host, port = options.get("host"), options.get("port")
+    if options.get("hostaddr") or not isinstance(host, str) or not _valid_host(host):
+        return None, None
+    if not isinstance(port, str) or re.fullmatch(r"[0-9]{1,5}", port) is None:
+        return None, None
+    number = int(port)
+    return (host, number) if 1 <= number <= 65535 else (None, None)
 
 
 @contextmanager
@@ -121,7 +149,7 @@ class SupabasePostgresRepository(_SQLRepository):
         retention: timedelta | None = None,
         clock: Callable[[], datetime] = utcnow,
     ) -> Iterator[SupabasePostgresRepository]:
-        if _pooler_port(dsn) != "6543":
+        if _connection_options(dsn).get("port") != "6543":
             raise ValueError("Supabase transaction pooler requires port 6543")
         if scope not in ("user", "reader", "cron"):
             raise ValueError("Invalid Postgres repository scope")

@@ -2,24 +2,24 @@
 -- arXiv feeds are fetched via rss.arxiv.org, so stale crawl validators are purged below.
 -- Idempotent: safe to re-run.
 
--- Shared row: drop the old locator when the new one already exists in the shared catalog.
--- Articles carry source_id only in metadata JSON (no FK to sources), so articles are kept.
+begin;
+
+-- Move shared articles to the replacement source before removing the duplicate.
+update public.articles as article
+set metadata = jsonb_set(article.metadata, '{source_id}', to_jsonb(replacement.id::text))
+from public.sources as old, public.sources as replacement
+where article.owner_id is null and article.metadata->>'source_id' = old.id::text
+    and old.owner_id is null and old.kind = 'rss'
+    and old.locator = 'https://blog.python.org/feeds/posts/default?alt=rss'
+    and replacement.owner_id is null and replacement.kind = 'rss'
+    and replacement.locator = 'https://blog.python.org/rss.xml';
+
 delete from public.sources as old
 where old.owner_id is null and old.kind = 'rss'
     and old.locator = 'https://blog.python.org/feeds/posts/default?alt=rss'
     and exists (
         select 1 from public.sources as replacement
         where replacement.owner_id is null and replacement.kind = 'rss'
-            and replacement.locator = 'https://blog.python.org/rss.xml'
-    );
-
--- Owned rows: drop the old locator when that owner already has the new one.
-delete from public.sources as old
-where old.owner_id is not null and old.kind = 'rss'
-    and old.locator = 'https://blog.python.org/feeds/posts/default?alt=rss'
-    and exists (
-        select 1 from public.sources as replacement
-        where replacement.owner_id = old.owner_id and replacement.kind = 'rss'
             and replacement.locator = 'https://blog.python.org/rss.xml'
     );
 
@@ -81,3 +81,5 @@ $$;
 
 revoke all on function public.veribrief_table_counts() from public, anon, authenticated, service_role;
 grant execute on function public.veribrief_table_counts() to veribrief_reader;
+
+commit;

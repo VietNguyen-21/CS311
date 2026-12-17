@@ -1,5 +1,7 @@
+import logging
 import sqlite3
 from contextlib import contextmanager, nullcontext
+from unittest.mock import Mock
 
 import psycopg
 import pytest
@@ -8,11 +10,12 @@ from test_api import NOW, assert_error
 from veribrief.core.models import Source
 from veribrief.services import runtime
 from veribrief.storage import MemoryRepository, SQLiteRepository
+from veribrief.storage.postgres import connection_endpoint
 
 CORPUS = "/api/corpus/stats"
 STATUS = "/api/dev/storage/status"
 REFRESH = "/api/dev/corpus/refresh"
-DSN = "postgresql://db-user-private:db-password-private@pooler.supabase.com:6543/db?x=private-query"
+DSN = "postgresql://db-user-private:db-password-private@pooler.supabase.com:6543/db?application_name=private-query"
 
 
 def test_public_corpus_uses_memory_and_dev_routes_are_hidden(client, monkeypatch):
@@ -126,6 +129,71 @@ def test_bad_dsn_and_local_storage_failure_leave_masked_diagnostics(client, monk
     assert response.status_code == 200 and "local storage detail" not in response.text
     assert response.json()["storage_status"] == "unavailable"
     assert response.json()["deployment"]["storage_backend"] == "sqlite"
+
+
+@pytest.mark.parametrize("separator", ["#", "?"])
+@pytest.mark.parametrize("connection_fails", [False, True])
+def test_diagnostics_keep_dsn_password_separators_private(client, monkeypatch, caplog, separator, connection_fails):
+    username = "synthetic-dsn-user"
+    password_suffix = "synthetic-dsn-password"
+    password = f"1234{separator}{password_suffix}"
+    dsn = f"postgresql://{username}:{password}@db.example:6543/db"
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    monkeypatch.setenv("DATABASE_URL", dsn)
+    monkeypatch.setattr(runtime, "utcnow", lambda: NOW)
+    caplog.set_level(logging.DEBUG)
+
+    repository = MemoryRepository()
+    repository.upsert_source(Source(id="shared-feed", kind="arxiv", locator="cs.CL", name="arXiv cs.CL"))
+    connection = Mock()
+
+    def connect(value, **kwargs):
+        assert value == dsn
+        if connection_fails:
+            logging.getLogger("psycopg").warning("Could not connect using %s", dsn)
+            raise psycopg.OperationalError(f"Driver diagnostic: {dsn}")
+        return connection
+
+    monkeypatch.setattr(psycopg, "connect", connect)
+    monkeypatch.setattr(
+        runtime.SupabasePostgresRepository, "corpus_stats", lambda _, now: repository.corpus_stats(now),
+    )
+    monkeypatch.setattr(runtime.SupabasePostgresRepository, "table_counts", lambda _: repository.table_counts())
+
+    public = client.get(CORPUS)
+    response = client.get(STATUS)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["deployment"]["supabase_host"] == "db.example"
+    assert body["deployment"]["pooler_port"] == 6543
+    if connection_fails:
+        assert_error(public, 503, "storage_unavailable")
+        assert body["storage_status"] == "unavailable"
+    else:
+        assert public.status_code == 200
+        assert body["coverage"] == public.json()
+        assert body["coverage"]["sources"][0]["source_id"] == "shared-feed"
+    for value in (username, password, password_suffix):
+        assert value not in response.text
+        assert value not in public.text
+        assert value not in caplog.text
+
+
+@pytest.mark.parametrize(("dsn", "expected"), [
+    ("host=db.example port=6543", ("db.example", 6543)),
+    ("postgresql://user:password@[2001:db8::1]:6543/db", ("2001:db8::1", 6543)),
+    ("host=db.example,backup.example port=6543", (None, None)),
+    ("host=db.example port=6543,5432", (None, None)),
+    ("host=db.example hostaddr=192.0.2.1 port=6543", (None, None)),
+    ("host=/tmp port=6543", (None, None)),
+    ("host=user@db.example port=6543", (None, None)),
+    ("host=db.example port=6543x", (None, None)),
+    ("host=db.example port=65536", (None, None)),
+    ("host=db.example port=0", (None, None)),
+    ("host=db.example password='unterminated", (None, None)),
+])
+def test_connection_endpoint_requires_one_valid_host_and_port(dsn, expected):
+    assert connection_endpoint(dsn) == expected
 
 
 def test_dev_refresh_requires_database(client, monkeypatch):
