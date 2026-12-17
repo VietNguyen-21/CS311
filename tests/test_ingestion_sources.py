@@ -260,9 +260,7 @@ def test_arxiv_rss_feed_strips_announce_boilerplate():
         assert request.headers["Host"] == "rss.arxiv.org"
         return httpx.Response(200, content=feed, headers={"Content-Type": "application/rss+xml"})
 
-    fetcher = SafeFetcher(
-        transport=httpx.MockTransport(route), resolver=public_resolver, respect_robots=False
-    )
+    fetcher = SafeFetcher(transport=httpx.MockTransport(route), resolver=public_resolver)
     with fetcher:
         result = fetch_source(fetcher, make_source("arxiv", "cs.CL", "arXiv CS"), now=NOW)
     assert result.warnings == []

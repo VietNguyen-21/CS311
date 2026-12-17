@@ -76,7 +76,6 @@ class SafeFetcher:
         user_agent: str = "VeriBrief/0.1",
         respect_robots: bool = True,
     ) -> None:
-        self._transport = transport
         self._resolver = resolver
         self._timeout = timeout
         self._max_bytes = max_bytes
@@ -103,20 +102,6 @@ class SafeFetcher:
     def close(self) -> None:
         self._client.close()
 
-    def with_respect_robots(self, respect_robots: bool) -> SafeFetcher:
-        """Return a fetcher with this configuration and the given robots policy."""
-        if respect_robots == self._respect_robots:
-            return self
-        return SafeFetcher(
-            transport=self._transport,
-            resolver=self._resolver,
-            timeout=self._timeout,
-            max_bytes=self._max_bytes,
-            max_redirects=self._max_redirects,
-            user_agent=self._user_agent,
-            respect_robots=respect_robots,
-        )
-
     def fetch(
         self,
         url: str,
@@ -126,13 +111,17 @@ class SafeFetcher:
         accept: str = _DEFAULT_ACCEPT,
         deadline: float | None = None,
         cancel: Event | None = None,
+        respect_robots: bool | None = None,
     ) -> FetchResult:
         headers = {"Accept": accept}
         if etag is not None:
             headers["If-None-Match"] = etag
         if last_modified is not None:
             headers["If-Modified-Since"] = last_modified
-        return self._fetch(url, headers, RequestBudget(deadline, cancel))
+        return self._fetch(
+            url, headers, RequestBudget(deadline, cancel),
+            respect_robots=self._respect_robots if respect_robots is None else respect_robots,
+        )
 
     def _pin(self, url: str) -> _Target:
         try:
@@ -166,7 +155,8 @@ class SafeFetcher:
         return parser
 
     def _fetch(
-        self, url: str, headers: dict[str, str], budget: RequestBudget, *, robots: bool = False
+        self, url: str, headers: dict[str, str], budget: RequestBudget, *,
+        robots: bool = False, respect_robots: bool = False,
     ) -> FetchResult:
         previous_origin = None
         try:
@@ -177,8 +167,7 @@ class SafeFetcher:
                     headers = {name: value for name, value in headers.items() if name not in _VALIDATORS}
                 previous_origin = target.origin_key
                 if (
-                    not robots
-                    and self._respect_robots
+                    respect_robots
                     and not self._robots_policy(target, budget).can_fetch(self._user_agent, target.url)
                 ):
                     raise FetchError("robots_disallowed")

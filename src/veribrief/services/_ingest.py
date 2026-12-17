@@ -137,17 +137,22 @@ class _CrawlOutput(Record):
 
 def ingest_source(
     fetcher: SafeFetcher, source: Source, now: datetime, *, deadline: float, cancel: Event,
+    respect_robots: bool,
 ) -> tuple[list[Article], list[str]]:
-    fetched = fetch_source(fetcher, source, now=now, newest_limit=10, deadline=deadline, cancel=cancel)
+    fetched = fetch_source(
+        fetcher, source, now=now, newest_limit=10, deadline=deadline, cancel=cancel,
+        respect_robots=respect_robots,
+    )
     return fetched.articles, [note["code"] for note in fetched.warnings]
 
 
 def ingest_url(
     fetcher: SafeFetcher, url: str, crawl: str, session: ProviderSession, now: datetime,
-    *, deadline: float, cancel: Event,
+    *, deadline: float, cancel: Event, respect_robots: bool,
 ) -> tuple[list[Article], list[str]]:
     try:
-        page = article_from_fetch(fetcher.fetch(url, deadline=deadline, cancel=cancel), now=now)
+        result = fetcher.fetch(url, deadline=deadline, cancel=cancel, respect_robots=respect_robots)
+        page = article_from_fetch(result, now=now)
     except (FetchError, IngestionError) as error:
         code = "llm_crawl_unverifiable" if crawl == "llm" and error.code == "content_too_short" else error.code
         return [], [code]

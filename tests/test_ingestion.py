@@ -166,7 +166,7 @@ def test_robots_policy_and_cache(status, code):
     assert paths == expected
 
 
-def test_respect_robots_false_never_requests_robots_but_keeps_ssrf_guard():
+def test_robots_override_keeps_ssrf_guard_and_does_not_change_the_default():
     paths = []
 
     def resolver(host):
@@ -176,17 +176,22 @@ def test_respect_robots_false_never_requests_robots_but_keeps_ssrf_guard():
 
     def route(request):
         paths.append(request.url.path)
-        assert request.url.path != "/robots.txt"
+        if request.url.path == "/robots.txt":
+            return text_response("User-agent: *\nDisallow: /story")
         if request.url.path == "/redirect":
             return httpx.Response(302, headers={"Location": "https://blocked.example/story"})
         return text_response()
 
-    with fetcher_for(route, resolver=resolver, respect_robots=False) as fetcher:
-        assert fetcher.fetch(URL).status_code == 200
+    with fetcher_for(route, resolver=resolver) as fetcher:
+        assert fetcher.fetch(URL, respect_robots=False).status_code == 200
         with pytest.raises(FetchError) as error:
-            fetcher.fetch("https://origin.example/redirect")
+            fetcher.fetch("https://origin.example/redirect", respect_robots=False)
         assert error.value.code == "fetch_blocked"
-    assert "/robots.txt" not in paths
+        assert paths == ["/story", "/redirect"]
+        with pytest.raises(FetchError) as error:
+            fetcher.fetch(URL)
+        assert error.value.code == "robots_disallowed"
+        assert paths == ["/story", "/redirect", "/robots.txt"]
 
 
 def test_robots_is_checked_at_redirect_destination():

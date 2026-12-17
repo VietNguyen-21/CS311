@@ -454,7 +454,7 @@ def test_refresh_failing_source_becomes_one_error_and_others_continue():
 
 
 class _FakeFetcher:
-    def fetch(self, url, *, etag=None, last_modified=None, accept="*/*"):
+    def fetch(self, url, *, etag=None, last_modified=None, accept="*/*", respect_robots=None):
         if "bad.example" in url:
             raise RuntimeError("boom https://secret.example/feed.xml token=abc")
         return FetchResult(

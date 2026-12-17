@@ -361,24 +361,7 @@ class Workbench:
         corpus_fallbacks = 0
         if not bridge.stopped() and web_inputs:
             with ExitStack() as stack:
-                base_fetcher: Any = None
-                variants: dict[bool, Any] = {}
-
-                def fetcher_for(respect_robots: bool) -> Any:
-                    nonlocal base_fetcher
-                    if respect_robots not in variants:
-                        if base_fetcher is None:
-                            base_fetcher = stack.enter_context(closing(self.fetcher_factory()))
-                        variant = (
-                            base_fetcher.with_respect_robots(respect_robots)
-                            if isinstance(base_fetcher, SafeFetcher)
-                            else base_fetcher
-                        )
-                        if variant is not base_fetcher:
-                            stack.enter_context(closing(variant))
-                        variants[respect_robots] = variant
-                    return variants[respect_robots]
-
+                fetcher = None
                 for item in web_inputs:
                     for entry in item.sources or item.urls or ():
                         if bridge.stopped():
@@ -393,18 +376,14 @@ class Workbench:
                                 continue
                             if batch is not None:
                                 corpus_missed = True
-                        # Page fetches honour robots per WebInput; feed/API sources never check robots.
-                        respect_robots = (
-                            item.respect_robots
-                            if isinstance(entry, str) or entry.kind == "web"
-                            else False
-                        )
-                        fetcher = fetcher_for(respect_robots)
+                        if fetcher is None:
+                            fetcher = stack.enter_context(closing(self.fetcher_factory()))
                         if isinstance(entry, str):
                             try:
                                 batch, notes = ingest_url(
                                     fetcher, entry, item.crawl, session, run.created_at,
                                     deadline=bridge.deadline, cancel=bridge.cancel_event,
+                                    respect_robots=item.respect_robots,
                                 )
                             except ProviderError as error:
                                 self._record_ingest(
@@ -418,6 +397,7 @@ class Workbench:
                             batch, notes = ingest_source(
                                 fetcher, entry.to_source(), run.created_at,
                                 deadline=bridge.deadline, cancel=bridge.cancel_event,
+                                respect_robots=item.respect_robots,
                             )
                             articles.extend(batch)
                             if batch:

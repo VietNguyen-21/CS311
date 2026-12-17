@@ -87,6 +87,7 @@ def fetch_source(
     newest_limit: int | None = None,
     deadline: float | None = None,
     cancel: Event | None = None,
+    respect_robots: bool | None = None,
 ) -> SourceFetch:
     """Fetch one source through ``fetcher``; storage stays with the caller.
 
@@ -96,7 +97,7 @@ def fetch_source(
     For inline briefs, ``newest_limit`` selects the latest items regardless of feed order.
     """
     url = source_url(source)
-    fetch = fetcher.fetch
+    fetch = partial(fetcher.fetch, respect_robots=respect_robots if source.kind == "web" else False)
     if deadline is not None or cancel is not None:
         fetch = partial(fetch, deadline=deadline, cancel=cancel)
     try:
