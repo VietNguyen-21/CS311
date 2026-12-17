@@ -12,7 +12,7 @@
 | :--- | :--- |
 | Base path | `/api` |
 | Encoding | `application/json; charset=utf-8` (except upload: `multipart/form-data`; stream: `text/event-stream`) |
-| Timestamps | ISO-8601 UTC with offset, e.g. `2026-12-15T08:00:00Z`; naive inputs → `422 invalid_request` |
+| Timestamps | ISO-8601 UTC with offset, e.g. `2026-12-15T08:00:00Z`; naive inputs → `422 invalid_request`. Ngoại lệ: ADLC hiểu ngày và thời điểm thiếu múi giờ theo UTC (§8.1). |
 | IDs | Opaque strings (`run_…`, `item_…`, `cl_…`, `a_…`) |
 | Unknown fields | Rejected (`extra="forbid"`, same as `Record`) → `422 invalid_request` |
 | Auth | Supabase JWT cho tuyến cá nhân và tùy chọn cho luồng tạo bản tin (§9). |

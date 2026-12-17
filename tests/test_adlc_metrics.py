@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from test_storage_contract import OWNER_A, digest
@@ -61,6 +62,12 @@ def test_adlc_empty_window_of_exactly_90_days(client, monkeypatch):
     response = client.get(PATH, params={"from": "2026-09-18", "to": "2026-12-17"})
     assert response.status_code == 200
     assert response.json() == {"series": []}
+
+
+def test_adlc_utc_exception_is_listed_in_the_timestamp_convention():
+    contract = (Path(__file__).resolve().parents[1] / "docs" / "API_CONTRACT.md").read_text(encoding="utf-8")
+    rule = next(line for line in contract.splitlines() if line.startswith("| Timestamps |"))
+    assert "ADLC" in rule and "§8.1" in rule
 
 
 @pytest.mark.parametrize("params", [
