@@ -266,9 +266,14 @@ for (const theme of ["light", "dark"] as const) {
       await gotoWorkbench(page, theme);
       const other = theme === "light" ? "dark" : "light";
       for (const next of [other, theme]) {
-        await railClick(page, "theme-switch-btn");
+        await openMobileRail(page);
+        const animationClass = await page.getByTestId("theme-switch-btn").evaluate(async (button: HTMLButtonElement) => {
+          button.click();
+          await Promise.resolve();
+          return button.querySelector(".scenic-pill")?.className;
+        });
+        expect(animationClass).toMatch(next === "dark" ? /anim-to-night/ : /anim-to-day/);
         await expect(page.locator("html")).toHaveAttribute("data-theme", next);
-        await expect(page.locator(".scenic-pill")).toHaveClass(next === "dark" ? /anim-to-night/ : /anim-to-day/);
         if (page.viewportSize()!.width === 390) {
           await page.getByTestId("mobile-backdrop").click({ position: { x: 365, y: 25 } });
         }

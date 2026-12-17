@@ -8,6 +8,7 @@ const mockSpecs = ["workbench.spec.ts", "v2.spec.ts", "round5-logic.spec.ts", "s
 
 export default defineConfig({
   testDir: "./tests/e2e",
+  workers: 4,
   use: { baseURL: mockURL, browserName: "chromium" },
   projects: [
     { name: "e2e:desktop", testMatch: mockSpecs, use: { viewport: { width: 1440, height: 900 } } },
