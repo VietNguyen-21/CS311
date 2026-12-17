@@ -195,9 +195,9 @@ data: {"run_id":"run_3f9c0a1b2c3d4e5f","seq":9,"ts":"2026-12-15T08:00:02Z","node
 | `export_markdown` | str | Rendered by the `services` exporter (§6) |
 
 `DigestItemView` = `DigestItem` **minus** `initial_claims` (never sent), with `claims: list[ClaimView]`,
-`contradicted_claims: list[ClaimView]`, `match_tier` and `matched_keywords` (§5). `summary` is the `finalize` join of
-published claims only (the writer draft is discarded); `translation` is the post-verification translation of those
-claims.
+`contradicted_claims: list[ClaimView]`, `match_tier`, `matched_keywords` and optional `matched_clusters` (§5).
+`summary` is the `finalize` join of published claims only (the writer draft is discarded).
+`translation` is the post-verification translation of those claims.
 
 `ClaimView` = `Claim` + `published: bool`:
 - `claims`: `published: true` iff `verdict == "supported"` **and** `validate_evidence()` passes **and**
@@ -324,10 +324,15 @@ the base-URL path, or upstream headers or bodies.
 `filters` is the persisted `ProfileFilters` (`docs/STORAGE_DESIGN.md`). `services.Workbench` applies it as a
 pre-filter before retrieval; `days` and output `language` are request options (§3.1).
 
-Per `DigestItemView` (both fields are `DigestItem` fields, persisted in `runs.payload`):
-- `matched_keywords: list[str]` — the profile interests (and their expansion synonyms) whose `tokens()` occur in the
-  item's title or content, as plain strings. The UI highlights them by splitting text into React text nodes (never
-  HTML, never `dangerouslySetInnerHTML`); the server never returns markup.
+Các trường sau trong `DigestItemView` mô tả kết quả so khớp chủ đề.
+
+- `matched_keywords: list[str]` gồm tên chuẩn của mỗi cụm đồng nghĩa Việt–Anh và các biến thể khớp trong tiêu đề
+  hoặc nội dung. Ví dụ, chủ đề `machine learning` khớp với bài có cụm `hoc may` sẽ trả về `["ml", "hoc may"]`.
+  Truy xuất và so khớp cụm dùng token Unicode đã bỏ dấu. Các chuỗi hiển thị giữ dấu của cụm từ tìm thấy, được loại
+  trùng và hiển thị dưới dạng văn bản trong React. Chủ đề ngoài danh mục vẫn được xét theo các token của chủ đề.
+- `matched_clusters?: list[str]` liệt kê tên chuẩn có trong `matched_keywords`, theo cùng thứ tự, ví dụ `["ml"]`.
+  Danh sách có thể rỗng, kể cả khi bản tin cũ có từ khóa khớp. `match_tier` và `matched_keywords` được lưu trong
+  `runs.payload`. Máy chủ suy ra `matched_clusters` khi tạo phản hồi.
 - `match_tier: "in_profile"` — `matched_keywords` is non-empty (the item matched ≥ 1 interest or synonym).
 - `match_tier: "filter_fill"` — if in-profile hits are `< top_k`, the remaining slots are filled with the other
   allowed articles (not excluded, inside `days`, passing `filters`, `published_at <= now`) ordered by
@@ -437,10 +442,15 @@ Các lệnh gọi qua `services.Workbench`. Tên lệnh là một phần của h
 | `veribrief export RUN_ID --format md\|json` | Same exporter as §6 |
 | `veribrief refresh [--purge-only]` | Same as `/api/cron/refresh` |
 | `veribrief seed-sources [--db PATH]` | Thêm các nguồn dùng chung mặc định còn thiếu vào SQLite. |
-| `veribrief eval --dataset demo\|live` | Offline evaluation metrics |
+| `veribrief eval --corpus FILE --profile FILE` | Tính các chỉ số đánh giá ngoại tuyến trên bộ tài liệu và hồ sơ đã chọn. |
+| `veribrief eval --retrieval-vi-en` | So sánh recall@10 của BM25 + LSA + RRF với bảng bí danh Phase 5 và với cụm đồng nghĩa Việt–Anh. |
 | `veribrief ablate --toggle deduplicate\|history\|verify\|routing\|multi_agent` | Ablations (CLI-only) |
 | `veribrief experiment --config FILE` | Experiments incl. `sentence_transformer` / `cross_encoder` (`--extra models`) |
 | `veribrief annotate RUN_ID` | Annotation without the web UI |
+
+Bộ đánh giá truy xuất Việt–Anh có 32 truy vấn và 44 tài liệu mô phỏng. Recall@10 là trung bình tỷ lệ tài liệu
+liên quan xuất hiện trong 10 kết quả đầu của từng truy vấn, tính trước khi lọc và xếp hạng bản tin.
+Kết quả được in dưới dạng JSON với `queries`, `articles`, `recall_at_10_before` và `recall_at_10_after`.
 
 `seed-sources` dùng cùng danh mục 12 nguồn với migration `0002_wave2_seed.sql`, gồm đủ 5 nguồn
 mặc định trên giao diện Người dùng. Mỗi nguồn mới được bật và có thời hạn lưu bài viết là 720 giờ
@@ -541,7 +551,7 @@ sequenceDiagram
 | 4. BYOK connection check | `POST /api/byok/probe` (§4.1) |
 | 5. Quick export (Markdown/JSON) | `result.export_markdown`, client JSON export (§6) |
 | 6a. Vietnamese Unicode tokenizer | Transparent: affects `matched_keywords`, retrieval; no API field |
-| 6b. Interest expansion | `matched_keywords` includes synonyms; `match_tier` |
+| 6b. Interest expansion | `matched_keywords` includes bilingual synonyms; optional `matched_clusters` lists canonical labels |
 | 6c. Out-of-circle filter + safe highlighting | `excluded_topics` never returned; `matched_keywords` as plain strings for text-node highlighting |
 | 6d. Retention TTL | `retention_hours`/`expires_at` purge in `/api/cron/refresh` and `veribrief refresh` (STORAGE_DESIGN) |
 | 6e. Clean main UI + dev gating | `VERIBRIEF_DEV_MODE`, `option_not_allowed`, `/api/dev/*` 404, CLI-only ablations (§8) |

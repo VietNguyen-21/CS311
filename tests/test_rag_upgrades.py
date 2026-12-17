@@ -211,15 +211,15 @@ def test_verify_false_keeps_claims_unpublished_with_empty_summary():
 
 
 @pytest.mark.parametrize(
-    ("interest", "title", "keyword"),
+    ("interest", "title", "cluster", "keyword"),
     [
-        ("LLM", "Large language model evaluation", "large language model"),
-        ("large language model", "LLM evaluation", "llm"),
-        ("Trí tuệ nhân tạo", "Artificial intelligence evaluation", "artificial intelligence"),
-        ("artificial intelligence", "Trí tuệ nhân tạo", "trí tuệ nhân tạo"),
+        ("LLM", "Large language model evaluation", "llm", "large language model"),
+        ("large language model", "LLM evaluation", "llm", "llm"),
+        ("Trí tuệ nhân tạo", "Artificial intelligence evaluation", "ai", "artificial intelligence"),
+        ("artificial intelligence", "Trí tuệ nhân tạo", "ai", "trí tuệ nhân tạo"),
     ],
 )
-def test_interest_expansion_sets_matched_keywords(interest, title, keyword):
+def test_interest_expansion_sets_matched_keywords(interest, title, cluster, keyword):
     article = make_article("research", title, "Researchers published experimental results yesterday morning.")
     profile = Profile(id="ai", name="AI reader", interests=[interest])
     result = Pipeline([article], profile, OPTIONS, Credentials()).execute()
@@ -227,7 +227,7 @@ def test_interest_expansion_sets_matched_keywords(interest, title, keyword):
     assert keyword in expanded_interests(profile)
     (item,) = result.items
     assert item.match_tier == "in_profile"
-    assert item.matched_keywords == [keyword]
+    assert item.matched_keywords == list(dict.fromkeys([cluster, keyword]))
 
 
 def test_filter_fill_orders_by_date_then_id_and_only_uses_eligible_articles():
@@ -280,7 +280,7 @@ def test_filter_fill_orders_by_date_then_id_and_only_uses_eligible_articles():
         "filter_fill",
         "filter_fill",
     ]
-    assert result.items[0].matched_keywords == ["large language model"]
+    assert result.items[0].matched_keywords == ["llm", "large language model"]
     assert all(item.matched_keywords == [] for item in result.items[1:])
 
 

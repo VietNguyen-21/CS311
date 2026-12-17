@@ -13,7 +13,8 @@ from pydantic import ValidationError
 from veribrief.core.models import Profile
 from veribrief.services.dto import ProfileInput
 from veribrief.services.errors import InvalidServiceInput as CliUsageError
-from veribrief.services.evaluate import evaluate_variants
+from veribrief.services.evaluate import evaluate_variants, normalize_corpus
+from veribrief.services.retrieval_eval import compare_retrieval
 
 
 def _read_json(path: str | Path) -> Any:
@@ -114,6 +115,15 @@ def _load_experiment(
 
 
 def cmd_eval(args: Any, provider_transport: Any, clock: Callable[[], datetime]) -> int:
+    if args.retrieval_vi_en:
+        if args.corpus or args.profile:
+            raise CliUsageError("Hãy chạy bộ đánh giá Việt–Anh riêng, không kèm --corpus hoặc --profile.")
+        data = _read_json(Path(__file__).with_name("retrieval_vi_en.json"))
+        metrics = compare_retrieval(normalize_corpus(data, clock()), data["queries"])
+        print(json.dumps(metrics, ensure_ascii=False, indent=2))
+        return 0
+    if not args.corpus or not args.profile:
+        raise CliUsageError("Hãy cung cấp cả --corpus và --profile để đánh giá bộ tài liệu riêng.")
     corpus = _read_json(args.corpus)
     profile = load_profile(args.profile)
     (result,) = evaluate_variants(corpus, profile, [("baseline", {})], provider_transport, clock=clock)

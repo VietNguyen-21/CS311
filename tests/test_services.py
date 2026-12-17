@@ -59,6 +59,8 @@ def test_sse_local_projection_and_citations(monkeypatch):
     assert any(p.get("code") == "translation_requires_byok" for _, p in events)
     result = next(payload for event, payload in events if event == "result")
     (item,) = result["items"]
+    assert item["matched_keywords"] == ["rag"]
+    assert item["matched_clusters"] == ["rag"]
     assert item["summary"]
     assert item["claims"] and all(claim["published"] for claim in item["claims"])
     sources = {source["article_id"]: source for source in result["sources"]}

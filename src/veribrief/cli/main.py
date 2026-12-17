@@ -289,9 +289,11 @@ def _build_parser() -> _Parser:
 
     sub.add_parser("seed-sources", parents=[common], help="thêm các nguồn dùng chung mặc định vào SQLite")
 
-    evaluate = sub.add_parser("eval", parents=[common], help="offline evaluation on a corpus")
-    evaluate.add_argument("--corpus", required=True, help="corpus JSON file")
-    evaluate.add_argument("--profile", required=True, help="profile JSON file")
+    evaluate = sub.add_parser("eval", parents=[common], help="đánh giá ngoại tuyến")
+    evaluate.add_argument("--corpus", help="tệp JSON chứa bộ tài liệu")
+    evaluate.add_argument("--profile", help="tệp JSON chứa hồ sơ quan tâm")
+    evaluate.add_argument("--retrieval-vi-en", action="store_true",
+                          help="So sánh recall@10 trên bộ truy vấn Việt–Anh có sẵn.")
 
     ablate = sub.add_parser("ablate", parents=[common], help="baseline vs one component disabled")
     ablate.add_argument("--corpus", required=True, help="corpus JSON file")

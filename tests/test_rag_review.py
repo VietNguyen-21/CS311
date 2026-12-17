@@ -540,4 +540,5 @@ def test_matched_keywords_are_plain_and_require_all_tokens(interest, title, expe
 
 def test_interest_expansion_keeps_first_spelling_without_equivalent_duplicates():
     profile = PROFILE.model_copy(update={"interests": ["LLM", "large language model!", "llm"]})
-    assert expanded_interests(profile) == ["LLM", "large language model"]
+    assert expanded_interests(profile)[:2] == ["LLM", "large language model"]
+    assert expanded_interests(profile).count("LLM") == 1
