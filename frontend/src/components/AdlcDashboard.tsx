@@ -40,6 +40,13 @@ interface LatencyChartPoint {
   p95: number | null;
 }
 
+function chartLayout(points: ReadonlyArray<{ version: string }>) {
+  // The axis labels are 10px monospace. Leave room for the full label and the paired bars.
+  const spacing = points.reduce((width, point) => Math.max(width, point.version.length * 6 + 18), 88);
+  const width = Math.max(540, 72 + points.length * spacing);
+  return { spacing, width, minWidth: width > 540 ? width : undefined };
+}
+
 function SupportedContradictedChart({
   points,
   selectedIdx,
@@ -49,6 +56,7 @@ function SupportedContradictedChart({
   selectedIdx: number;
   ariaLabel: string;
 }) {
+  const { spacing, width, minWidth } = chartLayout(points);
   return (
     <div className="glass-surface dev-panel">
       <h3 className="dev-section-title">Tỉ lệ nhận định được hỗ trợ và mâu thuẫn (%)</h3>
@@ -62,8 +70,8 @@ function SupportedContradictedChart({
           Mâu thuẫn (contradicted)
         </span>
       </div>
-      <div className="chart-svg-wrap">
-        <svg viewBox="0 0 540 210" width="100%" height="210" role="img" aria-label={ariaLabel}>
+      <div className="chart-svg-wrap" tabIndex={minWidth ? 0 : undefined} aria-label={ariaLabel} role="region">
+        <svg viewBox={`0 0 ${width} 210`} style={{ minWidth }} width="100%" height="210" role="img" aria-label={ariaLabel}>
           {[0, 25, 50, 75, 100].map((tick) => {
             const y = 175 - tick * 1.45;
             return (
@@ -71,7 +79,7 @@ function SupportedContradictedChart({
                 <line
                   x1={42}
                   y1={y}
-                  x2={520}
+                  x2={width - 20}
                   y2={y}
                   stroke="rgba(148,163,184,0.16)"
                   strokeWidth={1}
@@ -90,8 +98,7 @@ function SupportedContradictedChart({
             );
           })}
           {points.map((point, idx) => {
-            const spacing = Math.min(110, 440 / Math.max(1, points.length));
-            const bx = 66 + idx * spacing;
+            const bx = 52 + (idx + 0.5) * spacing - 24;
             const supH = point.supPct * 1.45;
             const conH = point.conPct * 1.45;
             const isSel = idx === selectedIdx;
@@ -132,7 +139,7 @@ function SupportedContradictedChart({
                   fontSize={10}
                   fontFamily="IBM Plex Mono, monospace"
                 >
-                  {point.version.slice(0, 14)}
+                  {point.version}
                 </text>
               </g>
             );
@@ -161,9 +168,9 @@ function LatencyChart({
   const maxLat = Math.max(100, ...numericValues);
   const ceilLat = Math.ceil(maxLat / 100) * 100;
   const ticks = [0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(ceilLat * f));
-  const spacing = Math.min(110, 420 / Math.max(1, points.length));
+  const { spacing, width, minWidth } = chartLayout(points);
   const mapped = points.map((p, idx) => {
-    const x = 86 + idx * spacing;
+    const x = 52 + (idx + 0.5) * spacing;
     return {
       x,
       avgY: p.avg !== null ? 175 - (p.avg / ceilLat) * 140 : null,
@@ -192,8 +199,8 @@ function LatencyChart({
           </span>
         )}
       </div>
-      <div className="chart-svg-wrap">
-        <svg viewBox="0 0 540 210" width="100%" height="210" role="img" aria-label={ariaLabel}>
+      <div className="chart-svg-wrap" tabIndex={minWidth ? 0 : undefined} aria-label={ariaLabel} role="region">
+        <svg viewBox={`0 0 ${width} 210`} style={{ minWidth }} width="100%" height="210" role="img" aria-label={ariaLabel}>
           {ticks.map((tick) => {
             const y = 175 - (tick / ceilLat) * 140;
             return (
@@ -201,7 +208,7 @@ function LatencyChart({
                 <line
                   x1={52}
                   y1={y}
-                  x2={520}
+                  x2={width - 20}
                   y2={y}
                   stroke="rgba(148,163,184,0.16)"
                   strokeWidth={1}
@@ -284,7 +291,7 @@ function LatencyChart({
                   fontSize={10}
                   fontFamily="IBM Plex Mono, monospace"
                 >
-                  {point.version.slice(0, 14)}
+                  {point.version}
                 </text>
               </g>
             );

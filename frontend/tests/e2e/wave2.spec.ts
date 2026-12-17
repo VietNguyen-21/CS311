@@ -315,6 +315,28 @@ test("magic link resend uses the same address and focuses invalid input", async 
 });
 
 for (const theme of ["light", "dark"] as const) {
+  test(`ADLC shows ten readable versions at mobile width in ${theme} mode`, async ({ page }) => {
+    await mockHealth(page, true);
+    const versions = Array.from({ length: 10 }, (_, index) => `prompt-wave2-version-${index}`);
+    await page.route("**/api/dev/metrics/adlc?*", (route) => route.fulfill({
+      json: { series: versions.map((version) => ({ ...metrics, version })) },
+    }));
+    await gotoWorkbench(page, theme);
+    await railClick(page, "dev-studio-btn");
+    await page.getByTestId("dev-tab-adlc").click();
+    const charts = page.getByTestId("dev-adlc-server-metrics").getByRole("img");
+    await expect(charts).toHaveCount(2);
+    for (const chart of await charts.all()) {
+      for (const version of versions) await expect(chart.getByText(version, { exact: true })).toHaveCount(1);
+      if (page.viewportSize()?.width === 390) {
+        expect(await chart.evaluate((svg) => svg.parentElement!.scrollWidth > svg.parentElement!.clientWidth)).toBe(true);
+      }
+    }
+    await expectNoHorizontalOverflow(page);
+  });
+}
+
+for (const theme of ["light", "dark"] as const) {
   test.describe(theme, () => {
     test("magic link syncs profile, sources and history with an in-memory request token", async ({ page, baseURL }) => {
       if (!baseURL) throw new Error("Expected the mock preview URL");
