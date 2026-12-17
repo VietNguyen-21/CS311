@@ -5,9 +5,12 @@ from __future__ import annotations
 import json
 import re
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import partial
+from threading import Event
 from urllib.parse import urlsplit
 
 from veribrief.core.models import Article, ContentKind, Source, stable_id
@@ -83,20 +86,28 @@ def fetch_source(
     now: datetime,
     etag: str | None = None,
     last_modified: str | None = None,
+    newest_limit: int | None = None,
+    deadline: float | None = None,
+    cancel: Event | None = None,
 ) -> SourceFetch:
     """Fetch one source through ``fetcher``; storage stays with the caller.
 
     ``etag``/``last_modified`` are passed through for conditional requests and
     retained if the primary fetch fails. The README fallback clears them so it
     can be fetched again on the next refresh. Network failures become warnings.
+    For inline briefs, ``newest_limit`` selects the latest items regardless of feed order.
     """
     url = source_url(source)
+    fetch = fetcher.fetch
+    if deadline is not None or cancel is not None:
+        fetch = partial(fetch, deadline=deadline, cancel=cancel)
     try:
         if source.kind == "web":
-            return _fetch_web(fetcher, source, url, now=now, etag=etag, last_modified=last_modified)
-        if source.kind == "github":
-            return _fetch_github(fetcher, source, url, now=now, etag=etag, last_modified=last_modified)
-        return _fetch_feed(fetcher, source, url, now=now, etag=etag, last_modified=last_modified)
+            return _fetch_web(fetch, source, url, now=now, etag=etag, last_modified=last_modified)
+        fetch_items = _fetch_github if source.kind == "github" else _fetch_feed
+        return fetch_items(
+            fetch, source, url, now=now, etag=etag, last_modified=last_modified, newest_limit=newest_limit,
+        )
     except FetchError as error:
         return SourceFetch([], [{"code": error.code, "index": 0}], etag, last_modified, False)
 
@@ -114,15 +125,16 @@ def _rejected(etag: str | None, last_modified: str | None) -> SourceFetch:
 
 
 def _fetch_feed(
-    fetcher: SafeFetcher,
+    fetch: Callable[..., FetchResult],
     source: Source,
     url: str,
     *,
     now: datetime,
     etag: str | None,
     last_modified: str | None,
+    newest_limit: int | None,
 ) -> SourceFetch:
-    result = fetcher.fetch(url, etag=etag, last_modified=last_modified, accept=_FEED_ACCEPT)
+    result = fetch(url, etag=etag, last_modified=last_modified, accept=_FEED_ACCEPT)
     new_etag, new_lm = _result_validators(result, etag, last_modified)
     if result.not_modified:
         return SourceFetch([], [], new_etag, new_lm, True)
@@ -136,31 +148,33 @@ def _fetch_feed(
         now=now,
         content_kind="abstract" if source.kind == "arxiv" else "feed_summary",
         language="en" if source.kind == "arxiv" else language,
+        newest_limit=newest_limit,
     )
     return SourceFetch(articles, warnings, new_etag, new_lm, False)
 
 
 def _fetch_github(
-    fetcher: SafeFetcher,
+    fetch: Callable[..., FetchResult],
     source: Source,
     url: str,
     *,
     now: datetime,
     etag: str | None,
     last_modified: str | None,
+    newest_limit: int | None,
 ) -> SourceFetch:
-    result = fetcher.fetch(url, etag=etag, last_modified=last_modified, accept="application/json")
+    result = fetch(url, etag=etag, last_modified=last_modified, accept="application/json")
     new_etag, new_lm = _result_validators(result, etag, last_modified)
     if result.not_modified:
         return SourceFetch([], [], new_etag, new_lm, True)
     try:
         data = json.loads(result.content)
-    except ValueError:
+    except (ValueError, RecursionError):
         return _rejected(new_etag, new_lm)
     if not isinstance(data, list):
         return _rejected(new_etag, new_lm)
     if not data:
-        return _fetch_readme(fetcher, source, now=now)
+        return _fetch_readme(fetch, source, now=now)
     items: list[_Item] = []
     for index, release in enumerate(data):
         if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
@@ -174,19 +188,21 @@ def _fetch_github(
                 index=index,
             )
         )
-    articles, warnings = _collect(source, items, now=now, content_kind="release_notes", language=None)
+    articles, warnings = _collect(
+        source, items, now=now, content_kind="release_notes", language=None, newest_limit=newest_limit,
+    )
     return SourceFetch(articles, warnings, new_etag, new_lm, False)
 
 
 def _fetch_readme(
-    fetcher: SafeFetcher,
+    fetch: Callable[..., FetchResult],
     source: Source,
     *,
     now: datetime,
 ) -> SourceFetch:
     owner, repo = source.locator.split("/", 1)
     try:
-        result = fetcher.fetch(
+        result = fetch(
             f"https://api.github.com/repos/{owner}/{repo}/readme",
             accept="application/vnd.github.raw",
         )
@@ -206,7 +222,7 @@ def _fetch_readme(
 
 
 def _fetch_web(
-    fetcher: SafeFetcher,
+    fetch: Callable[..., FetchResult],
     source: Source,
     url: str,
     *,
@@ -214,7 +230,7 @@ def _fetch_web(
     etag: str | None,
     last_modified: str | None,
 ) -> SourceFetch:
-    result = fetcher.fetch(url, etag=etag, last_modified=last_modified)
+    result = fetch(url, etag=etag, last_modified=last_modified)
     new_etag, new_lm = _result_validators(result, etag, last_modified)
     if result.not_modified:
         return SourceFetch([], [], new_etag, new_lm, True)
@@ -236,12 +252,17 @@ def _collect(
     now: datetime,
     content_kind: ContentKind,
     language: str | None,
+    newest_limit: int | None = None,
 ) -> tuple[list[Article], list[IngestionWarning]]:
     articles: list[Article] = []
     warnings: list[IngestionWarning] = []
     seen: set[str] = set()
+    limit = _MAX_ARTICLES if newest_limit is None else newest_limit
+    if newest_limit is not None:
+        earliest = datetime.min.replace(tzinfo=UTC)
+        items = sorted(items, key=lambda item: item.published_at or earliest, reverse=True)
     for item in items:
-        if len(articles) >= _MAX_ARTICLES:
+        if len(articles) >= limit:
             break
         if item.published_at is None:
             continue

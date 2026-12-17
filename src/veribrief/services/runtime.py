@@ -72,4 +72,19 @@ def health() -> dict:
         "modes": {"local": True, "byok": True, "llm_crawl": "byok_only"},
         "storage": {"backend": backend, "status": status},
         "db_configured": bool(url),
+        "llm": _llm_health(dev),
     }
+
+
+def _llm_health(dev: bool) -> dict:
+    default, providers = config.server_llm_providers()
+    credentials = providers.get(default)
+    if not dev:
+        return {"server_ai": default == "local" or credentials is not None}
+    model = credentials.llm_model if credentials is not None else None
+    if model is not None and (
+        not config.is_server_model_id(model)
+        or any(provider.llm_api_key.get_secret_value() in model for provider in providers.values())
+    ):
+        model = None
+    return {"default_provider": default, "default_model": model, "configured_providers": list(providers)}

@@ -1,6 +1,23 @@
 import json
 from importlib.metadata import version
 
+from veribrief.core import config
+
+
+def test_dotenv_disable_skips_discovery_and_loaders(client, monkeypatch):
+    def unexpected_dotenv(*args, **kwargs):
+        raise AssertionError("Dotenv discovery or loading was called while disabled")
+
+    monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "local")
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    for name in ("find_dotenv", "dotenv_values", "load_dotenv"):
+        monkeypatch.setattr(config, name, unexpected_dotenv)
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json()["llm"]["default_provider"] == "local"
+    assert not config.Credentials.from_env().has_llm
+
 
 def test_health(client):
     response = client.get("/api/health")
@@ -12,6 +29,7 @@ def test_health(client):
         "modes": {"local": True, "byok": True, "llm_crawl": "byok_only"},
         "storage": {"backend": "memory", "status": "not_configured"},
         "db_configured": False,
+        "llm": {"server_ai": True},
     }
 
 

@@ -10,7 +10,7 @@ from threading import Event
 from pydantic import AwareDatetime, Field
 from pydantic_core import PydanticSerializationError
 
-from veribrief.core.models import Article, Record
+from veribrief.core.models import Article, Record, Source
 from veribrief.core.text import normalize, sentences
 from veribrief.ingestion.fetcher import FetchError, SafeFetcher
 from veribrief.ingestion.inputs import (
@@ -20,6 +20,7 @@ from veribrief.ingestion.inputs import (
     from_pasted_articles,
     from_upload,
 )
+from veribrief.ingestion.sources import fetch_source
 from veribrief.rag.providers import ProviderSession
 
 from .dto import BriefRequest, PasteInput, UploadInput
@@ -31,6 +32,7 @@ WARNING_MESSAGES = {
     "fetch_blocked": "The URL is blocked by the fetch policy.",
     "robots_disallowed": "The site does not permit fetching this resource.",
     "fetch_failed": "The resource could not be fetched.",
+    "feed_rejected": "The source feed could not be parsed.",
     "llm_crawl_unverifiable": "The model extraction contained too little verifiable source text.",
     "translation_requires_byok": "Vietnamese translation needs an LLM API key. English text was retained.",
 }
@@ -91,6 +93,13 @@ class _CrawlOutput(Record):
     title: str = Field(min_length=1, max_length=300)
     content: str = Field(max_length=200_000)
     published_at: AwareDatetime | None = None
+
+
+def ingest_source(
+    fetcher: SafeFetcher, source: Source, now: datetime, *, deadline: float, cancel: Event,
+) -> tuple[list[Article], list[str]]:
+    fetched = fetch_source(fetcher, source, now=now, newest_limit=10, deadline=deadline, cancel=cancel)
+    return fetched.articles, [note["code"] for note in fetched.warnings]
 
 
 def ingest_url(

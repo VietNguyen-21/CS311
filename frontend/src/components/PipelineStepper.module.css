@@ -1,0 +1,22 @@
+.card {
+  container-type: inline-size;
+  display: grid;
+}
+
+@container (max-width: 185px) {
+  .card .node {
+    align-items: flex-start;
+    flex-direction: column;
+    justify-content: flex-start;
+    gap: 2px;
+  }
+
+  .card .label {
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .card .detail {
+    padding-inline-start: 19px;
+  }
+}

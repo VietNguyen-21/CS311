@@ -148,6 +148,8 @@ def _cmd_brief(args: Any, ctx: _Context) -> int:
     profile = load_profile_input(args.profile)
     inputs, uploads = _build_inputs(values)
     options: dict[str, Any] = {"language": args.language}
+    if "X-LLM-Api-Key" not in headers:
+        options["provider"] = "local"
     if args.top_k is not None:
         options["top_k"] = args.top_k
     if args.days is not None:

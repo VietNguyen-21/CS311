@@ -6,8 +6,17 @@ from datetime import datetime
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, AwareDatetime, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
+from veribrief.core.config import LLMProvider, is_server_model_id
 from veribrief.core.models import (
     Claim,
     ContentKind,
@@ -15,10 +24,12 @@ from veribrief.core.models import (
     ProfileFilters,
     Record,
     RunOptions,
+    Source,
     Trace,
     stable_id,
 )
 from veribrief.core.text import is_safe_article_url
+from veribrief.ingestion.sources import source_url
 
 _Topic = Annotated[str, Field(min_length=1, max_length=100)]
 OriginType = Literal["paste", "upload", "web"]
@@ -75,18 +86,50 @@ def _web_url(value: str) -> str:
     return value
 
 
+class WebSourceInput(Record):
+    kind: Literal["rss", "arxiv", "github", "web"]
+    locator: str
+    name: str = ""
+
+    @model_validator(mode="after")
+    def valid_locator(self) -> Self:
+        source_url(self.to_source())
+        return self
+
+    def to_source(self) -> Source:
+        source_id = stable_id(f"{self.kind}\n{self.locator}", "s_")
+        return Source(id=source_id, kind=self.kind, locator=self.locator, name=self.name)
+
+
 class WebInput(Record):
     origin_type: Literal["web"]
-    urls: list[Annotated[str, Field(max_length=2048), AfterValidator(_web_url)]] = Field(
-        min_length=1, max_length=10
+    urls: list[Annotated[str, Field(max_length=2048), AfterValidator(_web_url)]] | None = Field(
+        default=None, min_length=1, max_length=10
     )
+    sources: list[WebSourceInput] | None = Field(default=None, min_length=1, max_length=10)
     crawl: Literal["fetch", "llm"] = "fetch"
+
+    @model_validator(mode="after")
+    def valid_crawl_input(self) -> Self:
+        if (self.urls is None) == (self.sources is None) or {"urls", "sources"} <= self.model_fields_set:
+            raise ValueError("Web input needs either URLs or sources")
+        if self.sources is not None and self.crawl != "fetch":
+            raise ValueError("Followed sources require fetch crawl")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_crawl_input(self, handler: SerializerFunctionWrapHandler) -> dict:
+        values = handler(self)
+        values.pop("urls" if self.urls is None else "sources", None)
+        return values
 
 
 BriefInput = Annotated[PasteInput | UploadInput | WebInput, Field(discriminator="origin_type")]
 
 DEV_OPTIONS = frozenset(
     {
+        "provider",
+        "model",
         "backend",
         "embedding",
         "deduplicate",
@@ -106,6 +149,8 @@ class BriefOptions(Record):
     top_k: int = Field(default=10, ge=1, le=20)
     days: int = Field(default=7, ge=1, le=90)
     language: Literal["en", "vi"] = "en"
+    provider: LLMProvider | None = None
+    model: str | None = None
     backend: Literal["auto", "local", "llm", "cross_encoder", "jev"] = "auto"
     embedding: Literal["lsa", "sentence_transformer"] = "lsa"
     deduplicate: bool = True
@@ -118,8 +163,15 @@ class BriefOptions(Record):
     as_of: AwareDatetime | None = None
     dataset: Literal["demo", "live"] = "live"
 
+    @field_validator("model")
+    @classmethod
+    def valid_model(cls, value: str | None) -> str | None:
+        if value is not None and not is_server_model_id(value):
+            raise ValueError("Expected a valid LLM model ID")
+        return value
+
     def to_run_options(self, now: datetime) -> RunOptions:
-        values = self.model_dump(exclude={"language", "as_of"})
+        values = self.model_dump(exclude={"language", "as_of", "provider", "model"})
         return RunOptions(**values, as_of=self.as_of or now, translate=self.language == "vi")
 
 

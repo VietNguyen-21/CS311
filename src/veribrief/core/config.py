@@ -3,11 +3,32 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
-from dotenv import find_dotenv, load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+
+LLMProvider = Literal["gemini", "groq", "openai", "local"]
+LLM_MODEL_PATTERN = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
+LLM_ENDPOINT_PATTERN = re.compile(r"https?://[^\x00-\x20\x7f\\?#]+", re.IGNORECASE)
+_SERVER_PROVIDERS = {
+    "gemini": ("gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    "groq": ("qwen/qwen3.8-27b", "https://api.groq.com/openai/v1"),
+    "openai": ("gpt-4.1-mini", "https://api.openai.com/v1"),
+}
+
+
+def is_server_model_id(model: str) -> bool:
+    return bool(LLM_MODEL_PATTERN.fullmatch(model)) and "://" not in model and not model.startswith("//")
+
+
+def _dotenv_path() -> str:
+    if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in {"1", "true", "t", "yes", "y"}:
+        return ""
+    return find_dotenv(usecwd=True)
 
 
 class Credentials(BaseModel):
@@ -49,7 +70,8 @@ class Credentials(BaseModel):
 
     @classmethod
     def from_env(cls) -> "Credentials":
-        load_dotenv(find_dotenv(usecwd=True), override=False)
+        if path := _dotenv_path():
+            load_dotenv(path, override=False)
         fields = {
             "llm_api_key": "LLM_API_KEY",
             "llm_base_url": "LLM_BASE_URL",
@@ -65,6 +87,49 @@ class Credentials(BaseModel):
             "cross_encoder_model": "CROSS_ENCODER_MODEL",
         }
         return cls(**{k: os.environ[v] for k, v in fields.items() if os.environ.get(v)})
+
+
+def server_llm_providers() -> tuple[str, dict[str, Credentials]]:
+    """Read server provider settings without exporting other dotenv settings into the process."""
+    path = _dotenv_path()
+    file_values = dotenv_values(path) if path else {}
+
+    def value(name: str) -> str:
+        return os.environ.get(name, file_values.get(name)) or ""
+
+    default = value("DEFAULT_LLM_PROVIDER").strip()
+    providers = {}
+    for name, (default_model, base_url) in _SERVER_PROVIDERS.items():
+        prefix = name.upper()
+        key = value(f"{prefix}_API_KEY")
+        model = value(f"{prefix}_MODEL")
+        if name == "openai":
+            key = key or value("LLM_API_KEY")
+            model = model or value("LLM_MODEL")
+            base_url = value("LLM_BASE_URL") or base_url
+        if not key:
+            continue
+        default = default or name
+        model = model or default_model
+        try:
+            if not LLM_ENDPOINT_PATTERN.fullmatch(base_url) or urlsplit(base_url).port == 0:
+                continue
+            providers[name] = Credentials(
+                llm_api_key=SecretStr(key),
+                llm_base_url=base_url,
+                llm_model=model,
+                llm_large_model=(value("LLM_LARGE_MODEL") or "gpt-4.1") if name == "openai" else model,
+                llm_input_price=(value("LLM_INPUT_USD_PER_MILLION") or None) if name == "openai" else None,
+                llm_output_price=(value("LLM_OUTPUT_USD_PER_MILLION") or None) if name == "openai" else None,
+            )
+        except ValueError:
+            # The unavailable provider may have invalid secret-bearing settings.
+            continue
+
+    default = default or "local"
+    if default not in _SERVER_PROVIDERS and default != "local":
+        default = "unavailable"
+    return default, providers
 
 
 def data_directory(value: str | Path | None = None) -> Path:

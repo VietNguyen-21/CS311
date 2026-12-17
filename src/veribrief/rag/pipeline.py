@@ -657,7 +657,7 @@ class Pipeline:
             for item in self.run.items:
                 article = self.by_id[item.article_ids[0]]
                 if self.run.mode == "demo":
-                    item.summary = " ".join(
+                    item.summary = "\n".join(
                         text for _, text in extractive_sentences(article, expanded_query(self.run.profile))
                     )
                 else:
