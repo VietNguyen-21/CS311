@@ -16,7 +16,7 @@ import numpy as np
 
 from veribrief.core.models import Article, Profile
 from veribrief.core.text import normalize, sentences, suspicious, tokens
-from veribrief.rag.synonyms import cluster_matches, folded_tokens
+from veribrief.rag.synonyms import cluster_matches, folded_tokens, topic_components
 
 
 @dataclass(frozen=True)
@@ -243,19 +243,19 @@ def matched_keywords(article: Article, profile: Profile) -> list[str]:
     article_terms = set(folded_tokens(article.title + " " + article.content))
     spellings: dict[str, dict[str, None]] = {}
     for field in (title, content):
-        for cluster, spelling in cluster_matches(field):
+        for cluster, spelling in cluster_matches(field, precise=True):
             spellings.setdefault(cluster.canonical, {}).setdefault(spelling, None)
 
     keywords: dict[str, None] = {}
     for interest in profile.interests:
         words = tokens(interest)
-        clusters = dict.fromkeys(cluster for cluster, _ in cluster_matches(words))
+        clusters, modifiers = topic_components(words)
+        if not modifiers <= article_terms or any(cluster not in spellings for cluster in clusters):
+            continue
         for cluster in clusters:
-            if matches := spellings.get(cluster.canonical):
-                keywords.setdefault(cluster.canonical, None)
-                keywords.update(matches)
-        # Keep all-token matching for free-form interests outside the glossary.
-        if not clusters and (phrase := folded_tokens(interest)) and set(phrase) <= article_terms:
+            keywords.setdefault(cluster, None)
+            keywords.update(spellings[cluster])
+        if not clusters and modifiers:
             keywords.setdefault(" ".join(words), None)
     return list(keywords)
 

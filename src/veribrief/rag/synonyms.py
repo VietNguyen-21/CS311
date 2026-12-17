@@ -148,6 +148,11 @@ def folded_tokens(text: str) -> list[str]:
     return [folded for _, folded in _token_pairs(tokens(text))]
 
 
+_SPELLINGS = {
+    cluster: frozenset(" ".join(word for word, _ in _token_pairs(tokens(variant)))
+                       for variant in (cluster.canonical, *cluster.variants))
+    for cluster in CLUSTERS
+}
 _BY_VARIANT = {
     tuple(folded_tokens(variant)): cluster
     for cluster in CLUSTERS
@@ -162,8 +167,9 @@ _PHRASE_LENGTHS = {
 _CANONICAL = frozenset(cluster.canonical for cluster in CLUSTERS)
 
 
-def cluster_matches(words: list[str]) -> Iterator[tuple[SynonymCluster, str]]:
-    """Yield cluster hits and their display spellings in token order."""
+def _cluster_spans(
+    words: list[str], *, precise: bool
+) -> Iterator[tuple[int, int, SynonymCluster, str]]:
     pairs = list(_token_pairs(words))
     if not pairs:
         return
@@ -172,7 +178,29 @@ def cluster_matches(words: list[str]) -> Iterator[tuple[SynonymCluster, str]]:
         for length in _PHRASE_LENGTHS.get(first, ()):
             end = start + length
             if end <= len(folded) and (cluster := _BY_VARIANT.get(folded[start:end])):
-                yield cluster, " ".join(spellings[start:end])
+                spelling = " ".join(spellings[start:end])
+                if not precise or spelling.isascii() or spelling in _SPELLINGS[cluster]:
+                    yield start, end, cluster, spelling
+
+
+def cluster_matches(words: list[str], *, precise: bool = False) -> Iterator[tuple[SynonymCluster, str]]:
+    """Yield cluster hits and their display spellings in token order."""
+    for _, _, cluster, spelling in _cluster_spans(words, precise=precise):
+        yield cluster, spelling
+
+
+def topic_components(words: list[str]) -> tuple[list[str], set[str]]:
+    """Keep the longest cluster at each position and require remaining topic terms."""
+    clusters = []
+    terms = [folded for _, folded in _token_pairs(words)]
+    remaining = set(range(len(terms)))
+    previous_end = 0
+    for start, end, cluster, _ in _cluster_spans(words, precise=True):
+        if start >= previous_end:
+            clusters.append(cluster.canonical)
+            remaining.difference_update(range(start, end))
+            previous_end = end
+    return clusters, {terms[index] for index in remaining}
 
 
 def matched_cluster_names(keywords: list[str]) -> list[str]:

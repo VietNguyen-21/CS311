@@ -1,6 +1,8 @@
 import json
 import unicodedata
 
+import pytest
+
 from veribrief.cli.main import main
 from veribrief.core.models import Article, Profile, utcnow
 from veribrief.rag.retrieval import matched_keywords
@@ -19,6 +21,22 @@ def test_keywords_group_canonical_and_matched_spellings():
     assert matched_keywords(article.model_copy(update={
         "title": "The machine was repaired.", "content": "Students were learning about electrical circuits."
     }), profile) == []
+
+
+@pytest.mark.parametrize(("interest", "positive", "negative"), [
+    ("AI agent", "AI agent plans software tasks", "New AI processors"),
+    ("LLM Evaluation", "LLM evaluation on reasoning benchmarks", "LLM price cuts"),
+    ("ML", "Machine learning predicts rainfall", "Học may quần áo"),
+    ("ML", "Hoc may du doan luong mua", "Học may quần áo"),
+])
+def test_profile_label_requires_the_full_technical_topic(interest, positive, negative):
+    profile = Profile(id="profile", name="Độc giả", interests=[interest])
+    article = Article(
+        id="article", source="Nguồn", url="https://example.com",
+        published_at=utcnow(), title=positive, content="The team published the results this week.",
+    )
+    assert matched_keywords(article, profile)
+    assert not matched_keywords(article.model_copy(update={"title": negative}), profile)
 
 
 def test_cluster_names_are_additive_and_legacy_keywords_are_readable():
