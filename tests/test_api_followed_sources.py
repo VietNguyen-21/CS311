@@ -79,9 +79,9 @@ def test_followed_sources_keep_ten_newest_per_source(client, monkeypatch):
     selected = []
     select_articles = Workbench._select_articles
 
-    def record_selection(self, run, supplied):
+    def record_selection(self, run, supplied, stored_articles):
         selected.extend(article.url for article in supplied.values())
-        return select_articles(self, run, supplied)
+        return select_articles(self, run, supplied, stored_articles)
 
     def route(request):
         if request.url.path == "/robots.txt":

@@ -140,7 +140,6 @@ def test_scope_validation_precedes_connect(connection, scope, options):
         ("list_profiles", ()),
         ("upsert_profile", (PROFILE,)),
         ("delete_profile", ("profile",)),
-        ("list_sources", ()),
         ("upsert_source", (None,)),
         ("delete_source", ("source",)),
         ("get_crawl", ("not a URL",)),
@@ -153,11 +152,27 @@ def test_scope_validation_precedes_connect(connection, scope, options):
         ("list_feedback", ("run",)),
     ],
 )
-def test_reader_rejects_non_article_methods_before_sql(connection, method, args):
+def test_reader_rejects_methods_outside_shared_corpus_before_sql(connection, method, args):
     with SupabasePostgresRepository.connect(DSN, scope="reader") as repo:
         with pytest.raises(PermissionError):
             getattr(repo, method)(*args)
     assert connection.transactions == []
+
+
+def test_reader_lists_shared_sources_with_reader_role(connection, monkeypatch):
+    source_id = "3f274e15-2714-4d04-bc72-f8b2ebb544db"
+    monkeypatch.setattr(connection, "fetchall", lambda: [
+        (source_id, "rss", "https://example.org/feed", 720, "Shared feed", True, True),
+    ])
+    with SupabasePostgresRepository.connect(DSN, scope="reader") as repo:
+        source, = repo.list_sources()
+    assert (source.id, source.kind, source.locator, source.shared) == (
+        source_id, "rss", "https://example.org/feed", True,
+    )
+    role, (query, params) = connection.transactions[0]
+    assert role == ("set local role veribrief_reader", None)
+    assert "from public.sources where owner_id is null or owner_id = %s" in query
+    assert params == (None,)
 
 
 def test_article_values_and_run_payload_are_bound_parameters(connection):

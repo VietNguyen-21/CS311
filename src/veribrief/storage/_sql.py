@@ -232,7 +232,7 @@ class _SQLRepository(ABC):
             raise PermissionError("Postgres profile writes require a user owner")
 
     def list_sources(self) -> list[Source]:
-        with self._transaction() as execute:
+        with self._transaction(corpus=True) as execute:
             rows = execute(
                 """select id, kind, locator, retention_hours, name, enabled, owner_id is null
                    from main.sources where owner_id is null or owner_id = ? order by created_at, id""",

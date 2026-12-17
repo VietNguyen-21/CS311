@@ -149,8 +149,8 @@ class SupabasePostgresRepository(_SQLRepository):
 
     @contextmanager
     def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:
-        if self._scope == "reader" and not corpus:
-            raise PermissionError("Reader scope can only read articles")
+        if self._scope == "reader" and (write or not corpus):
+            raise PermissionError("Reader scope can only read the shared corpus")
         with _driver_errors("Supabase Postgres transaction failed"), self._conn.transaction():
             with self._conn.cursor() as cursor:
                 if self._scope == "user":

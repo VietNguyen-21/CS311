@@ -1,12 +1,15 @@
 """Request-scoped service and storage setup for the deployed API."""
 
 import os
+import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from datetime import datetime
 from importlib.metadata import version
+from typing import Literal
 
 import httpx
+import psycopg
 
 from veribrief.core import config
 from veribrief.core.models import utcnow
@@ -15,7 +18,12 @@ from veribrief.storage.memory import MemoryRepository
 from veribrief.storage.postgres import SupabasePostgresRepository
 from veribrief.storage.sqlite import SQLiteRepository
 
+from .errors import WorkbenchError
+from .refresh import refresh_corpus
 from .workbench import Workbench
+
+# Leave time for TTL cleanup and the response within Vercel's 60-second function limit.
+_CRON_BUDGET_S = 45.0
 
 
 def dev_mode() -> bool:
@@ -27,6 +35,18 @@ def _dev_repository(clock: Callable[[], datetime] = utcnow) -> SQLiteRepository:
 
 
 @contextmanager
+def _postgres_session(
+    url: str, *, scope: Literal["reader", "cron"], clock: Callable[[], datetime]
+) -> Iterator[SupabasePostgresRepository]:
+    with ExitStack() as stack:
+        try:
+            repository = stack.enter_context(SupabasePostgresRepository.connect(url, scope=scope, clock=clock))
+        except (ValueError, psycopg.Error):
+            raise WorkbenchError("storage_unavailable") from None
+        yield repository
+
+
+@contextmanager
 def brief_session(
     *,
     fetcher_factory: Callable[[], SafeFetcher] = SafeFetcher,
@@ -34,11 +54,15 @@ def brief_session(
     clock: Callable[[], datetime] = utcnow,
 ) -> Iterator[Workbench]:
     dev = dev_mode()
-    # shortcut: Wave 1 anonymous briefs use their own inputs without seeding from Postgres.
-    scope = _dev_repository(clock) if dev else nullcontext(MemoryRepository(clock=clock))
-    with scope as repository:
+    url = os.environ.get("DATABASE_URL")
+    if url:
+        storage = _postgres_session(url, scope="reader", clock=clock)
+    else:
+        storage = _dev_repository(clock) if dev else nullcontext(MemoryRepository(clock=clock))
+    with storage as repository:
         yield Workbench(
             repository,
+            repository_scope="reader" if url else None,
             dev_mode=dev,
             deployed=True,
             fetcher_factory=fetcher_factory,
@@ -46,6 +70,19 @@ def brief_session(
             clock=clock,
             run_timeout_s=float(os.environ.get("VERIBRIEF_RUN_TIMEOUT_S", "55")),
         )
+
+
+def refresh_shared_corpus() -> dict:
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise WorkbenchError("storage_unavailable")
+    started = time.monotonic()
+    try:
+        with _postgres_session(url, scope="cron", clock=utcnow) as repository, closing(SafeFetcher()) as fetcher:
+            result = refresh_corpus(repository, fetcher=fetcher, now=utcnow(), deadline=started + _CRON_BUDGET_S)
+    except psycopg.Error:
+        raise WorkbenchError("storage_unavailable") from None
+    return result | {"duration_ms": (time.monotonic() - started) * 1000.0}
 
 
 @contextmanager

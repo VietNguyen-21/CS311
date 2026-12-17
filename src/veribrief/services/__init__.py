@@ -22,7 +22,7 @@ from .errors import InvalidServiceInput, ValidationError, WorkbenchError
 from .export import export_json, export_markdown
 from .metrics import AdlcMetrics, adlc_metrics
 from .refresh import refresh_corpus
-from .runtime import annotation_store, brief_session, dev_mode, health
+from .runtime import annotation_store, brief_session, dev_mode, health, refresh_shared_corpus
 from .workbench import Workbench
 
 __all__ = [
@@ -56,4 +56,5 @@ __all__ = [
     "health",
     "list_annotations",
     "refresh_corpus",
+    "refresh_shared_corpus",
 ]

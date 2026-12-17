@@ -45,6 +45,8 @@
 | 422 | `invalid_encoding` | Upload/paste is not valid UTF-8 |
 | 422 | `no_articles` | Ingestion produced zero valid articles (stream: `stage: "ingest"`) |
 | 500 | `internal_error` | Sanitised unexpected failure |
+| 503 | `cron_unavailable` | Chưa cấu hình `CRON_SECRET` |
+| 503 | `storage_unavailable` | Kho Supabase chưa sẵn sàng cho cron hoặc không đọc được dữ liệu trước khi mở luồng SSE |
 | — (SSE) | `provider_error`, `pipeline_error`, `timeout`, `cancelled` | Failures after the stream started (§3) |
 
 Validation errors detected **before** the first SSE byte are returned as plain JSON with the HTTP status above. After
@@ -82,6 +84,11 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
   `origin_type: "web"` and the article's own URL. The optional name labels the source. Failed sources emit
   existing ingestion `warning` codes and ingestion continues. Zero survivors → `no_articles`. Anonymous briefs
   do not persist the articles.
+- Khi có `DATABASE_URL`, `web.sources` trùng `kind` và `locator` với nguồn mặc định sẽ ưu tiên tối đa 10 bài mới
+  nhất trong kho dùng chung, còn hạn lưu trữ và đã xuất bản tại thời điểm tạo bản tin. Khi nguồn thiếu bài phù hợp
+  về thời gian, luồng SSE phát cảnh báo `corpus_miss` ở bước `ingest` và lấy nguồn trực tiếp qua `SafeFetcher`.
+  URL và nguồn tự thêm vẫn được lấy trực tiếp. Phiên ẩn danh đọc kho qua vai trò `veribrief_reader` và không lưu
+  bản tin vào `public.runs`. Khi không cấu hình Supabase, ứng dụng dùng Memory hoặc SQLite như trước.
 - `crawl: "fetch"` — every URL goes through `ingestion.SafeFetcher`: `canonical_url()` first, DNS-resolved IP checks
   (loopback/private/link-local/metadata/multicast blocked) on the first request **and every redirect hop**, `robots.txt`
   honoured, timeout and max-byte cap. A per-URL failure emits a `warning` (`fetch_blocked`, `robots_disallowed`,
@@ -383,13 +390,17 @@ lists configured remote provider names in selection order. `modes.byok` remains 
 `db_configured: bool` reports whether `DATABASE_URL` is set. Health omits connection strings, hosts, keys,
 and provider endpoints. Degraded storage returns `"status": "degraded"` with HTTP `200`.
 
-### `GET|POST /api/cron/refresh` (**Wave 2**)
-Vercel Cron issues `GET`; `POST` is accepted for manual triggers. Header `Authorization: Bearer <CRON_SECRET>` compared
-with `hmac.compare_digest`; missing/wrong → `401 unauthorized` (same body either way). No body. This is the only
-route that uses the privileged (RLS-bypassing) DB connection. Fetches enabled shared sources only
-(`owner_id IS NULL`) via `SafeFetcher`, upserts `web` articles with each source's `retention_hours`, then purges
-expired non-pinned articles of all owners (`docs/STORAGE_DESIGN.md` §1.2). User-owned sources are not refreshed
-by cron; they are refreshed on demand when that user runs a brief.
+### `GET /api/cron/refresh` (**Wave 2**)
+
+Vercel Cron gọi tuyến này mỗi ngày lúc 23:00 UTC (06:00 giờ Việt Nam). Yêu cầu không có nội dung và cần gửi
+`Authorization: Bearer <CRON_SECRET>`. Máy chủ so sánh khóa bằng `hmac.compare_digest`. Header thiếu hoặc sai
+đều nhận cùng phản hồi `401 unauthorized`. Khi chưa cấu hình khóa, máy chủ trả `503 cron_unavailable`. Khi thiếu
+cấu hình kết nối hoặc gặp lỗi cơ sở dữ liệu, máy chủ trả `503 storage_unavailable`.
+
+Tuyến này dùng kết nối cơ sở dữ liệu với quyền `cron` để đọc các nguồn dùng chung đang bật (`owner_id IS NULL`),
+lấy bài qua `SafeFetcher`, lưu với `retention_hours` của từng nguồn và dọn bài hết hạn trên mọi chủ sở hữu theo
+`docs/STORAGE_DESIGN.md` §1.2. Khi hết ngân sách lấy bài, cron dừng lấy thêm nguồn, vẫn dọn TTL và trả `200` kèm
+`partial: true` cùng số liệu đã xử lý. Vercel giới hạn thời gian chạy hàm ở 60 giây.
 
 ```json
 {"fetched": 42, "inserted": 17, "updated": 25, "purged": 9,
@@ -397,7 +408,7 @@ by cron; they are refreshed on demand when that user runs a brief.
  "duration_ms": 8120.4}
 ```
 
-`updated = fetched - inserted` (per batch: `len(batch) - upsert_articles(...)`); `errors_count = len(errors)`.
+`updated = fetched - inserted`. `errors_count = len(errors)`.
 
 ## 8. Dev Mode & CLI Split
 
@@ -560,4 +571,3 @@ sequenceDiagram
 
 1. `RunOptions.mode`/`DigestRun.mode` value `"demo"` for the Local path is a confusing legacy name; renaming is out of
    scope here (API exposes `run_mode`).
-2. Retention TTL in Wave 1 runs only through `veribrief refresh` (CLI) since cron is Wave 2 — confirm acceptable.

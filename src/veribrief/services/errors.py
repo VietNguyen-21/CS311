@@ -26,7 +26,10 @@ _ERRORS = {
     "export_unverified": (409, "An unverified run cannot be exported."),
     "internal_error": (500, "The brief could not be generated."),
     "provider_error": (500, "The model provider could not complete the request."),
+    "cron_unavailable": (503, "Dịch vụ làm mới kho bài viết chưa được cấu hình."),
+    "storage_unavailable": (503, "Kho dữ liệu hiện không khả dụng."),
     "timeout": (500, "The brief exceeded the run deadline."),
+    "unauthorized": (401, "Yêu cầu chưa được xác thực."),
 }
 
 

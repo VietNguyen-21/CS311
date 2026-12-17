@@ -6,10 +6,10 @@ import re
 import time
 from asyncio import CancelledError
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import UTC, datetime
 from importlib.metadata import version
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
@@ -27,7 +27,15 @@ from veribrief.rag.retrieval import allowed_for_profile
 from veribrief.storage.base import Repository
 from veribrief.storage.memory import MemoryRepository
 
-from ._ingest import WARNING_MESSAGES, UploadPart, ingest_source, ingest_url, prepare_local_inputs
+from ._ingest import (
+    WARNING_MESSAGES,
+    BriefCorpus,
+    UploadPart,
+    ingest_source,
+    ingest_url,
+    prepare_local_inputs,
+    read_brief_corpus,
+)
 from ._result import brief_result, publish, result_from_published
 from ._sse import SSEBridge, SSEEvent, SSEStream, elapsed_ms, error_events, stream_sse
 from .dto import DEV_OPTIONS, BriefOptions, BriefRequest, BriefResult, RunMode, SourceView, WebInput
@@ -110,6 +118,7 @@ class Workbench:
         self,
         repository: Repository | None = None,
         *,
+        repository_scope: Literal["reader", "user"] | None = None,
         dev_mode: bool = False,
         deployed: bool = False,
         fetcher_factory: Callable[[], SafeFetcher] = SafeFetcher,
@@ -121,6 +130,7 @@ class Workbench:
         if run_timeout_s <= 0 or keepalive_s <= 0:
             raise ValueError("Run timeout and keepalive interval must be positive")
         self.repository = repository if repository is not None else MemoryRepository(clock=clock)
+        self.repository_scope = repository_scope
         self.dev_mode = dev_mode
         self.deployed = deployed
         self.fetcher_factory = fetcher_factory
@@ -228,13 +238,16 @@ class Workbench:
             llm_provider_host=host if host and ":" not in host else None,
             llm_model=credentials.llm_model if credentials.has_llm else None,
         )
+        corpus = self._read_corpus(run, web_inputs)
 
         def work(bridge: SSEBridge, started: float) -> None:
-            self._work(bridge, run, credentials, web_inputs, articles, warnings, started)
+            self._work(bridge, run, credentials, web_inputs, articles, warnings, corpus, started)
 
         fallback = run.model_copy(deep=True)
 
         def save(snapshot: DigestRun | None, cancelled: bool, started: float) -> None:
+            if self.repository_scope == "reader":
+                return
             if cancelled:
                 if snapshot is None:
                     snapshot = self._snapshot(fallback, redact)
@@ -245,6 +258,14 @@ class Workbench:
             self.repository.save_run(snapshot)
 
         return stream_sse(run.run_id, self.clock, self.run_timeout_s, self.keepalive_s, work, save)
+
+    def _read_corpus(self, run: DigestRun, web_inputs: Sequence[WebInput]) -> BriefCorpus:
+        try:
+            return read_brief_corpus(self.repository, run, web_inputs, shared_presets=self.repository_scope is not None)
+        except Exception:
+            if self.repository_scope is not None:
+                raise WorkbenchError("storage_unavailable") from None
+            raise
 
     def brief_result(self, run: DigestRun, articles: Sequence[Article] | None = None) -> BriefResult:
         """Build the same projection for a completed run loaded from storage."""
@@ -264,6 +285,7 @@ class Workbench:
         web_inputs: Sequence[WebInput],
         articles: list[Article],
         warnings: list[str],
+        corpus: BriefCorpus,
         started: float,
     ) -> None:
         stage = "ingest"
@@ -275,7 +297,7 @@ class Workbench:
                 resolver=net.resolve_public_host if self.deployed else None,
                 deadline=bridge.deadline, cancel=bridge.cancel_event,
             )) as session:
-                articles = self._ingest(bridge, run, web_inputs, articles, warnings, session)
+                articles = self._ingest(bridge, run, web_inputs, articles, warnings, corpus, session)
                 if bridge.stopped():
                     return
                 stage = None
@@ -318,16 +340,29 @@ class Workbench:
         web_inputs: Sequence[WebInput],
         articles: list[Article],
         warnings: list[str],
+        corpus: BriefCorpus,
         session: ProviderSession,
     ) -> list[Article]:
         started = time.monotonic()
         bridge.emit("node_started", node="ingest", round=None)
         if not bridge.stopped() and web_inputs:
-            with closing(self.fetcher_factory()) as fetcher:
+            with ExitStack() as stack:
+                fetcher = None
                 for item in web_inputs:
                     for entry in item.sources or item.urls or ():
                         if bridge.stopped():
                             return []
+                        if not isinstance(entry, str):
+                            batch = corpus.presets.get((entry.kind, entry.locator))
+                            if batch:
+                                source_ids = run.profile.filters.source_ids
+                                if not source_ids or batch[0].source_id in source_ids:
+                                    articles.extend(batch)
+                                continue
+                            if batch is not None:
+                                warnings.append("corpus_miss")
+                        if fetcher is None:
+                            fetcher = stack.enter_context(closing(self.fetcher_factory()))
                         if isinstance(entry, str):
                             batch, notes = ingest_url(
                                 fetcher, entry, item.crawl, session, run.created_at,
@@ -364,14 +399,16 @@ class Workbench:
             return []
         if not by_id:
             raise WorkbenchError("no_articles")
-        return self._select_articles(run, by_id)
+        return self._select_articles(run, by_id, corpus.articles)
 
-    def _select_articles(self, run: DigestRun, supplied: dict[str, Article]) -> list[Article]:
+    def _select_articles(
+        self, run: DigestRun, supplied: dict[str, Article], stored_articles: Sequence[Article],
+    ) -> list[Article]:
         profile = run.profile
         source_ids = profile.filters.source_ids
         stored = {
             article.id: article
-            for article in self.repository.articles(run.options.dataset)
+            for article in stored_articles
             if not (article.id in supplied or (source_ids and article.source_id not in source_ids))
             and allowed_for_profile(article, profile)
         }

@@ -1,6 +1,8 @@
 """FastAPI entry point for the VeriBrief Vercel function."""
 
+import hmac
 import json
+import os
 import re
 from collections.abc import AsyncGenerator
 from contextlib import closing, contextmanager
@@ -247,6 +249,18 @@ async def brief_stream(request: Request) -> StreamingResponse:
 @app.get("/api/health")
 def health() -> dict:
     return services.health()
+
+
+@app.get("/api/cron/refresh")
+def cron_refresh(request: Request) -> dict:
+    secret = os.environ.get("CRON_SECRET")
+    if not secret:
+        raise WorkbenchError("cron_unavailable")
+    headers = request.headers.getlist("authorization")
+    scheme, _, token = headers[0].partition(" ") if len(headers) == 1 else ("", "", "")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode("latin-1"), secret.encode("utf-8")):
+        raise WorkbenchError("unauthorized")
+    return services.refresh_shared_corpus()
 
 
 @app.post("/api/byok/probe")
