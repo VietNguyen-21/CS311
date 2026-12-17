@@ -187,6 +187,12 @@ and `veribrief.core`, so the import adds no driver or cycle. Concrete adapters s
   `Pipeline.load` additionally applies `options.as_of`.
 - Dataset isolation: `dataset` is derived from `is_demo` (`generated always ... stored` in Postgres). Reads always
   filter by it, so demo fixtures never mix with live data.
+- **Migration 0003 (`0003_fix_default_sources.sql`, idempotent):** updates the Python Insider locator to
+  `https://blog.python.org/rss.xml` — for shared rows unconditionally unless a row with the new locator already
+  exists (then the old shared row is deleted; `articles` has no FK to `sources`, carrying `source_id` only in
+  `metadata` JSON, so articles are kept), and for owned rows only where the owner has no row with the new
+  locator — inserts any missing shared catalog rows (`on conflict do nothing`), and deletes stale
+  `crawl_cache` validators for the old arXiv export API, the old Python feed, and the Hugging Face feed.
 - Run history is self-contained for citations: `runs.payload` holds each claim's `Evidence` (`article_id`,
   `sentence_id`, exact `quote`, `url`). No sentence snapshot is stored. After an article is purged, history returns
   its `SourceView` with `source_expired: true` and `source_sentences: []`; the claim's `Evidence.quote` is still shown.
