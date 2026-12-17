@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -15,6 +16,7 @@ import numpy as np
 
 from veribrief.core.models import Article, Profile
 from veribrief.core.text import normalize, sentences, suspicious, tokens
+from veribrief.rag.synonyms import cluster_matches, folded_tokens, topic_components
 
 
 @dataclass(frozen=True)
@@ -71,9 +73,13 @@ def sentence_model(name: str):
 
 
 class DenseEncoder:
-    def __init__(self, documents: list[str], backend: str = "lsa", model: str = ""):
+    def __init__(
+        self, documents: list[str], backend: str = "lsa", model: str = "",
+        *, tokenize: Callable[[str], list[str]] = tokens,
+    ):
         self.backend = backend
         self.model = model
+        self.tokenize = tokenize
         self.vocab: dict[str, int] = {}
         self.idf = np.zeros(0)
         self.basis = np.zeros((0, 0))
@@ -84,7 +90,7 @@ class DenseEncoder:
                 else np.zeros((0, 1))
             )
         elif backend == "lsa":
-            docs = [tokens(t) for t in documents]
+            docs = [tokenize(t) for t in documents]
             df = Counter(w for doc in docs for w in set(doc))
             words = sorted(df, key=lambda w: (-df[w], w))[:4000]
             self.vocab = {w: i for i, w in enumerate(words)}
@@ -121,27 +127,32 @@ class DenseEncoder:
             return np.asarray(sentence_model(self.model).encode([text], normalize_embeddings=True))[0]
         if not self.vocab:
             return np.zeros(1)
-        return self._unit(self._tfidf([tokens(text)]) @ self.basis)[0]
+        return self._unit(self._tfidf([self.tokenize(text)]) @ self.basis)[0]
 
 
 class CorpusIndex:
-    def __init__(self, articles: list[Article], embedding: str = "lsa", model: str = ""):
+    def __init__(
+        self, articles: list[Article], embedding: str = "lsa", model: str = "",
+        *, tokenize: Callable[[str], list[str]] = folded_tokens,
+    ):
         self.articles = {a.id: a for a in articles}
         if len(self.articles) != len(articles):
             raise ValueError("Article IDs must be unique within the corpus")
         self.chunks = [c for a in articles for c in chunk_article(a)]
-        self.docs = [tokens(c.text) for c in self.chunks]
+        self.tokenize = tokenize
+        self.docs = [tokenize(c.text) for c in self.chunks]
         self.freqs = [Counter(d) for d in self.docs]
         self.df = Counter(w for d in self.docs for w in set(d))
         self.avg_length = sum(map(len, self.docs)) / max(1, len(self.docs))
-        self.dense = DenseEncoder([c.text for c in self.chunks], embedding, model)
+        self.dense = DenseEncoder([c.text for c in self.chunks], embedding, model, tokenize=tokenize)
 
     def bm25(self, query: str) -> list[float]:
         n = len(self.docs)
         scores = []
+        query_words = set(self.tokenize(query))
         for doc, tf in zip(self.docs, self.freqs, strict=True):
             score = 0.0
-            for word in set(tokens(query)):
+            for word in query_words:
                 if word not in tf:
                     continue
                 idf = math.log(1 + (n - self.df[word] + 0.5) / (self.df[word] + 0.5))
@@ -199,45 +210,27 @@ class CorpusIndex:
         return mean / max(float(np.linalg.norm(mean)), 1e-12)
 
 
-# Small deterministic alias map widening profile interests for retrieval recall.
-INTEREST_EXPANSIONS: dict[str, tuple[str, ...]] = {
-    "llm": ("large language model",),
-    "large language model": ("llm",),
-    "ai": ("artificial intelligence", "trí tuệ nhân tạo"),
-    "artificial intelligence": ("ai", "trí tuệ nhân tạo"),
-    "trí tuệ nhân tạo": ("ai", "artificial intelligence"),
-    "rag": ("retrieval augmented generation",),
-    "retrieval augmented generation": ("rag",),
-    "machine learning": ("ml",),
-    "ml": ("machine learning",),
-    "nlp": ("natural language processing",),
-    "natural language processing": ("nlp",),
-}
-
-
 def expand_interest(interest: str) -> list[str]:
-    """The interest plus aliases whose key tokens occur inside the interest."""
-    interest_tokens = set(tokens(interest))
     candidates = [interest.strip()] if interest.strip() else []
-    for key, synonyms in INTEREST_EXPANSIONS.items():
-        if set(tokens(key)) <= interest_tokens:
-            candidates.extend(synonyms)
+    clusters = dict.fromkeys(cluster for cluster, _ in cluster_matches(tokens(interest)))
+    for cluster in clusters:
+        candidates.extend((cluster.canonical, *cluster.variants))
     return candidates
 
 
 def expanded_interests(profile: Profile) -> list[str]:
-    """All profile interests and aliases, deduplicated in stable profile order."""
+    """All profile interests and variants, deduplicated in profile order."""
     unique: dict[str, str] = {}
     for interest in profile.interests:
         for candidate in expand_interest(interest):
-            term = " ".join(tokens(candidate))
+            term = " ".join(folded_tokens(candidate))
             if term:
                 unique.setdefault(term, candidate)
     return list(unique.values())
 
 
 def expanded_query(profile: Profile) -> str:
-    """Retrieval query widened with deterministic interest aliases."""
+    """Retrieval query widened with deterministic bilingual clusters."""
     parts = expanded_interests(profile)
     if profile.description:
         parts.append(profile.description)
@@ -245,10 +238,26 @@ def expanded_query(profile: Profile) -> str:
 
 
 def matched_keywords(article: Article, profile: Profile) -> list[str]:
-    """Plain interest terms whose tokens all occur in the title or content."""
-    article_tokens = set(tokens(article.title + " " + article.content))
-    phrases = (tokens(keyword) for keyword in expanded_interests(profile))
-    return [" ".join(phrase) for phrase in phrases if set(phrase) <= article_tokens]
+    """Return canonical labels and matching spellings as plain text."""
+    title, content = tokens(article.title), tokens(article.content)
+    article_terms = set(folded_tokens(article.title + " " + article.content))
+    spellings: dict[str, dict[str, None]] = {}
+    for field in (title, content):
+        for cluster, spelling in cluster_matches(field, precise=True):
+            spellings.setdefault(cluster.canonical, {}).setdefault(spelling, None)
+
+    keywords: dict[str, None] = {}
+    for interest in profile.interests:
+        words = tokens(interest)
+        clusters, modifiers = topic_components(words)
+        if not modifiers <= article_terms or any(cluster not in spellings for cluster in clusters):
+            continue
+        for cluster in clusters:
+            keywords.setdefault(cluster, None)
+            keywords.update(spellings[cluster])
+        if not clusters and modifiers:
+            keywords.setdefault(" ".join(words), None)
+    return list(keywords)
 
 
 def _excluded(text: str, topics: list[str]) -> bool:

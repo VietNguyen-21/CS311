@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -18,6 +19,7 @@ from psycopg.types.json import Jsonb
 from veribrief.core.models import DigestRun, Source, utcnow
 from veribrief.storage._common import _SOURCE_ID_CONFLICT, public_snapshot
 from veribrief.storage._sql import _INSERT_SOURCE, _OWNED, _Execute, _SQLRepository
+from veribrief.storage.base import SourceQuota
 
 _Scope = Literal["user", "reader", "cron"]
 
@@ -75,6 +77,37 @@ class SupabasePostgresRepository(_SQLRepository):
         self._conn = conn
         self._scope = scope
         self._claims_json = claims_json
+        self._deadline: float | None = None
+
+    @contextmanager
+    def time_budget(self, deadline: float) -> Iterator[None]:
+        previous = self._deadline
+        self._deadline = deadline if previous is None else min(previous, deadline)
+        try:
+            yield
+        finally:
+            self._deadline = previous
+
+    def _apply_timeouts(self, cursor: psycopg.Cursor) -> None:
+        if self._deadline is None:
+            return
+        milliseconds = int((self._deadline - time.monotonic()) * 1000)
+        if milliseconds <= 0:
+            raise TimeoutError("Postgres operation deadline expired")
+        timeout = f"{milliseconds}ms"
+        cursor.execute(
+            "select set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
+            (timeout, timeout),
+        )
+
+    @contextmanager
+    def _budget_errors(self) -> Iterator[None]:
+        try:
+            yield
+        except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
+            if self._deadline is None:
+                raise
+            raise TimeoutError("Postgres operation deadline expired") from None
 
     @classmethod
     @contextmanager
@@ -113,8 +146,17 @@ class SupabasePostgresRepository(_SQLRepository):
         with self._transaction(write=True) as execute:
             self._save_run(execute, public_snapshot(run))
 
-    def upsert_source(self, source: Source) -> None:
-        with self._transaction(write=True) as execute:
+    @contextmanager
+    def _source_write(self, quota: SourceQuota | None) -> Iterator[_Execute]:
+        with self._transaction(write=True, read_committed=quota is not None) as execute:
+            if quota:
+                # The next statement sees the committed selection of the previous lock holder.
+                execute("select pg_advisory_xact_lock(hashtextextended('account-sources:' || ?, 0))", (self._owner_id,))
+            yield execute
+
+    def upsert_source(self, source: Source, *, quota: SourceQuota | None = None) -> Source:
+        with self._source_write(quota) as execute:
+            self._check_source_upsert(execute, source, quota)
             values = self._source_params(source)
             # The primary-key arbiter also checks IDs of rows that RLS hides from SELECT.
             execute("savepoint source_id", ())
@@ -127,8 +169,8 @@ class SupabasePostgresRepository(_SQLRepository):
                     raise
                 execute("rollback to savepoint source_id", ())
                 execute("release savepoint source_id", ())
-                self._save_source_by_locator(execute, source, values)
-                return
+                source_id = self._save_source_by_locator(execute, source, values)
+                return source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
             execute("release savepoint source_id", ())
             if not inserted:
                 updated = execute(
@@ -146,13 +188,18 @@ class SupabasePostgresRepository(_SQLRepository):
                 ).rowcount
                 if not updated:
                     raise ValueError(_SOURCE_ID_CONFLICT)
+            return source.model_copy(update={"shared": self._owner_id is None})
 
     @contextmanager
-    def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:
-        if self._scope == "reader" and not corpus:
-            raise PermissionError("Reader scope can only read articles")
-        with _driver_errors("Supabase Postgres transaction failed"), self._conn.transaction():
+    def _transaction(
+        self, *, write: bool = False, corpus: bool = False, read_committed: bool = False
+    ) -> Iterator[_Execute]:
+        if self._scope == "reader" and (write or not corpus):
+            raise PermissionError("Reader scope can only read the shared corpus")
+        with _driver_errors("Supabase Postgres transaction failed"), self._budget_errors(), self._conn.transaction():
             with self._conn.cursor() as cursor:
+                if read_committed:
+                    cursor.execute("set transaction isolation level read committed")
                 if self._scope == "user":
                     cursor.execute("set local role authenticated")
                     cursor.execute("select set_config('request.jwt.claims', %s, true)", (self._claims_json,))
@@ -161,9 +208,11 @@ class SupabasePostgresRepository(_SQLRepository):
 
                 def execute(sql: str, params: tuple):
                     # Translate only the fixed query text. Values remain native driver parameters.
+                    self._apply_timeouts(cursor)
                     return cursor.execute(sql.replace("main.", "public.").replace("?", "%s"), params)
 
                 yield execute
+                self._apply_timeouts(cursor)
 
     @staticmethod
     def _time(value: datetime | None) -> datetime | None:

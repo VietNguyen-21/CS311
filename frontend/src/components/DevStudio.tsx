@@ -28,6 +28,7 @@ import { SplitWorkbench } from "./SplitWorkbench.tsx";
 type DevSubTab = "overrides" | "inputs" | "annotations" | "trace" | "adlc";
 
 interface DevStudioProps {
+  accessToken?: string | null;
   devOptions: DevOptionsDraft;
   onDevOptionsChange: (next: DevOptionsDraft) => void;
   healthLlm?: HealthLlm;
@@ -60,6 +61,7 @@ const NODE_TOGGLES: ReadonlyArray<{
 ];
 
 export function DevStudio({
+  accessToken,
   devOptions,
   onDevOptionsChange,
   healthLlm,
@@ -476,7 +478,8 @@ export function DevStudio({
 
       {/* Tab 3: Claim Annotations (/api/dev/annotations) */}
       {subTab === "annotations" && (
-        <DevAnnotationsPanel key={`annotations-${activeResult?.run_id ?? ""}`} result={activeResult} />
+        <DevAnnotationsPanel key={`annotations-${activeResult?.run_id ?? ""}`}
+          result={activeResult} accessToken={accessToken} />
       )}
 
       {/* Tab 4: Trace & Latency (Real result.trace, redacted text only) */}
@@ -531,6 +534,7 @@ export function DevStudio({
       {/* Tab 5: ADLC / SDLC Dashboard (Computed from real session runs; zero fake data) */}
       {subTab === "adlc" && (
         <AdlcDashboard
+          accessToken={accessToken}
           sessionRuns={sessionRuns}
           selectedAdlcIdx={selectedAdlcIdx}
           setSelectedAdlcIdx={setSelectedAdlcIdx}

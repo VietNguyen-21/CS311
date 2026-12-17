@@ -1,8 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, streamBrief } from "../api/client.ts";
 import { isAbortError } from "../api/sse.ts";
-import type { ByokConfig, OutputLanguage } from "../api/types.ts";
-import { applyStreamFrame, createInitialRunState, createRunningState, finishRun } from "./pipelineState.ts";
+import type { BriefResult, ByokConfig, OutputLanguage } from "../api/types.ts";
+import {
+  applyStreamFrame,
+  createCompletedStateFromResult,
+  createInitialRunState,
+  createRunningState,
+  finishRun,
+} from "./pipelineState.ts";
 import type { PipelineRunState } from "./pipelineState.ts";
 import { computeTotalLatencyMs, countResultClaims } from "./presets.ts";
 import type { SessionRunRecord } from "./presets.ts";
@@ -11,10 +17,21 @@ import type { SubmitBriefPayload } from "./requestBuilder.ts";
 export function useRunSession(
   source: SessionRunRecord["source"],
   notify: (message: string) => void,
+  options?: {
+    accountId?: string | null;
+    getAccessToken?: () => string | null;
+    onRunCompleted?: (result: BriefResult) => void;
+  },
 ) {
   const [runState, setRunState] = useState<PipelineRunState>(createInitialRunState);
   const [sessionHistory, setSessionHistory] = useState<SessionRunRecord[]>([]);
   const runAbortRef = useRef<AbortController | null>(null);
+  const accountId = options?.accountId ?? null;
+  const previousAccountId = useRef(accountId);
+  const getAccessTokenRef = useRef(options?.getAccessToken);
+  const onRunCompletedRef = useRef(options?.onRunCompleted);
+  getAccessTokenRef.current = options?.getAccessToken;
+  onRunCompletedRef.current = options?.onRunCompleted;
   const result = getCompletedResult(runState);
   const selectedResultRef = useRef(result);
 
@@ -25,11 +42,19 @@ export function useRunSession(
 
   useEffect(() => () => runAbortRef.current?.abort(), []);
 
-  const detachRun = () => {
+  const detachRun = useCallback(() => {
     const controller = runAbortRef.current;
     runAbortRef.current = null;
     controller?.abort();
-  };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (previousAccountId.current === accountId) return;
+    previousAccountId.current = accountId;
+    detachRun();
+    setRunState(createInitialRunState());
+    setSessionHistory([]);
+  }, [accountId, detachRun]);
 
   const handleCancelRun = () => {
     if (!runAbortRef.current) return;
@@ -55,6 +80,12 @@ export function useRunSession(
     notify(`Đã mở lại bản tin “${record.profileName}” (${record.runId}).`);
   };
 
+  const restoreBriefResult = (briefResult: BriefResult, engineLabel?: string) => {
+    detachRun();
+    setRunState(createCompletedStateFromResult(briefResult, engineLabel ?? null));
+    notify(`Đã mở lại bản tin “${briefResult.profile.name}” (${briefResult.run_id}).`);
+  };
+
   const executeStream = async (
     payload: SubmitBriefPayload,
     meta: {
@@ -77,10 +108,15 @@ export function useRunSession(
     setRunState(latestState);
 
     try {
+      const accessToken = getAccessTokenRef.current
+        ? getAccessTokenRef.current()
+        : null;
+
       const outcome = await streamBrief({
-        request: payload.request,
+        request: source === "dev" ? { ...payload.request, workspace: source } : payload.request,
         files: payload.files,
         byok,
+        accessToken,
         signal: controller.signal,
         onFrame: (frame) => {
           if (runAbortRef.current !== controller || controller.signal.aborted) return;
@@ -124,6 +160,7 @@ export function useRunSession(
         };
         setSessionHistory((prev) => [record, ...prev]);
         setRunState(latestState);
+        onRunCompletedRef.current?.(result);
         notify(
           `Hoàn tất tổng hợp (${result.items.length} bài · ${supported} nhận định xác minh).`,
         );
@@ -163,6 +200,7 @@ export function useRunSession(
     handleCancelRun,
     reportInvalidRequest,
     restoreRun,
+    restoreBriefResult,
   };
 }
 

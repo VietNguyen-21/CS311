@@ -30,6 +30,7 @@ from veribrief.core.models import (
 )
 from veribrief.core.text import is_safe_article_url
 from veribrief.ingestion.sources import source_url
+from veribrief.rag.synonyms import matched_cluster_names
 
 _Topic = Annotated[str, Field(min_length=1, max_length=100)]
 OriginType = Literal["paste", "upload", "web"]
@@ -101,12 +102,15 @@ class WebSourceInput(Record):
         return Source(id=source_id, kind=self.kind, locator=self.locator, name=self.name)
 
 
+MAX_WEB_SOURCES = 10
+
+
 class WebInput(Record):
     origin_type: Literal["web"]
     urls: list[Annotated[str, Field(max_length=2048), AfterValidator(_web_url)]] | None = Field(
         default=None, min_length=1, max_length=10
     )
-    sources: list[WebSourceInput] | None = Field(default=None, min_length=1, max_length=10)
+    sources: list[WebSourceInput] | None = Field(default=None, min_length=1, max_length=MAX_WEB_SOURCES)
     crawl: Literal["fetch", "llm"] = "fetch"
 
     @model_validator(mode="after")
@@ -179,6 +183,7 @@ class BriefRequest(Record):
     profile: ProfileInput
     inputs: list[BriefInput] = Field(min_length=1, max_length=20)
     options: BriefOptions = Field(default_factory=BriefOptions)
+    workspace: Literal["user", "dev"] = "user"
 
 
 class AnnotationInput(Record):
@@ -207,6 +212,9 @@ class DigestItemView(Record):
     contradicted_claims: list[ClaimView]
     match_tier: Literal["in_profile", "filter_fill"]
     matched_keywords: list[str]
+    matched_clusters: list[str] = Field(
+        default_factory=lambda data: matched_cluster_names(data.get("matched_keywords", []))
+    )
     background: list[dict]
     what_changed: str
     translation: str
@@ -235,6 +243,7 @@ class BriefResult(Record):
     created_at: AwareDatetime
     status: Literal["completed"]
     verified: bool
+    workspace: Literal["user", "dev"] | None = None
     run_mode: RunMode
     backend: str
     verification_backend: str

@@ -9,10 +9,20 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, is_source_id
+from veribrief.core.models import (
+    Article,
+    CrawlEntry,
+    DigestRun,
+    Feedback,
+    Profile,
+    RunWorkspace,
+    Source,
+    is_source_id,
+)
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
     _SOURCE_ID_CONFLICT,
+    _adlc_summary,
     _article_key,
     _article_metadata,
     _content_hash,
@@ -28,6 +38,7 @@ from veribrief.storage._sql_corpus import (
     select_articles,
     upsert_article,
 )
+from veribrief.storage.base import SourceQuota
 
 _OWNED = "(owner_id = ? or (owner_id is null and ?))"
 _INSERT_SOURCE = """insert into main.sources
@@ -231,7 +242,7 @@ class _SQLRepository(ABC):
             raise PermissionError("Postgres profile writes require a user owner")
 
     def list_sources(self) -> list[Source]:
-        with self._transaction() as execute:
+        with self._transaction(corpus=True) as execute:
             rows = execute(
                 """select id, kind, locator, retention_hours, name, enabled, owner_id is null
                    from main.sources where owner_id is null or owner_id = ? order by created_at, id""",
@@ -253,9 +264,24 @@ class _SQLRepository(ABC):
                 sources.append(source.model_copy(update={"id": raw_id}))
             return sources
 
-    def upsert_source(self, source: Source) -> None:
-        with self._transaction(write=True) as execute:
-            self._save_source_by_locator(execute, source, self._source_params(source))
+    def _source_write(self, quota: SourceQuota | None) -> AbstractContextManager[_Execute]:
+        return self._transaction(write=True)
+
+    def _source_selection(self, execute: _Execute) -> list[tuple[str, str, str, bool]]:
+        rows = execute(
+            f"select id, kind, locator, enabled from main.sources where {_OWNED}", self._owner_params,
+        ).fetchall()
+        return [(str(id_), kind, locator, enabled) for id_, kind, locator, enabled in rows]
+
+    def _check_source_upsert(self, execute: _Execute, source: Source, quota: SourceQuota | None) -> None:
+        if quota and source.enabled:
+            quota.check_activation(self._source_selection(execute), (source.kind, source.locator))
+
+    def upsert_source(self, source: Source, *, quota: SourceQuota | None = None) -> Source:
+        with self._source_write(quota) as execute:
+            self._check_source_upsert(execute, source, quota)
+            source_id = self._save_source_by_locator(execute, source, self._source_params(source))
+            return source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
 
     def _source_params(self, source: Source) -> tuple:
         return (
@@ -269,21 +295,25 @@ class _SQLRepository(ABC):
             self._time(self._clock()),
         )
 
-    def _save_source_by_locator(self, execute: _Execute, source: Source, values: tuple) -> None:
+    def _save_source_by_locator(self, execute: _Execute, source: Source, values: tuple) -> str:
         saved = execute(
             f"""{_INSERT_SOURCE}
                 select ?, ?, ?, ?, ?, ?, ?, ?
                 where not exists (select 1 from main.sources where id = ?
                                   and (not coalesce({_OWNED}, false) or kind <> ? or locator <> ?))
                 on conflict ({self._conflict_owner}, kind, locator) do update set
-                    retention_hours = excluded.retention_hours, name = excluded.name, enabled = excluded.enabled""",
+                    retention_hours = excluded.retention_hours, name = excluded.name, enabled = excluded.enabled
+                returning id""",
             (*values, source.id, *self._owner_params, source.kind, source.locator),
-        ).rowcount
-        if not saved:
+        ).fetchone()
+        if saved is None:
             raise ValueError(_SOURCE_ID_CONFLICT)
+        return str(saved[0])
 
-    def delete_source(self, source_id: str) -> bool:
-        with self._transaction(write=True) as execute:
+    def delete_source(self, source_id: str, *, quota: SourceQuota | None = None) -> bool:
+        with self._source_write(quota) as execute:
+            if quota:
+                quota.check_delete(self._source_selection(execute), source_id)
             return (
                 execute(
                     f"delete from main.sources where {_OWNED} and id = ?", (*self._owner_params, source_id)
@@ -411,40 +441,66 @@ class _SQLRepository(ABC):
             ).fetchone()
             return DigestRun.model_validate(self._decode_json(row[0])) if row is not None else None
 
-    def list_runs(self, limit: int, cursor: tuple[datetime, str] | None = None) -> list[DigestRun]:
+    def list_runs(
+        self, limit: int, cursor: tuple[datetime, str] | None = None, *, workspace: RunWorkspace | None = None
+    ) -> list[DigestRun]:
         with self._transaction() as execute:
             after = "and (created_at, run_id) < (?, ?)" if cursor is not None else ""
             key = (self._time(cursor[0]), cursor[1]) if cursor is not None else ()
+            workspace_filter = "and payload ->> 'workspace' = ?" if workspace is not None else ""
             rows = execute(
-                f"""select payload from main.runs where {_OWNED} {after}
+                f"""select payload from main.runs where {_OWNED} {after} {workspace_filter}
                     order by created_at desc, run_id desc limit ?""",
-                (*self._owner_params, *key, max(0, limit)),
+                (*self._owner_params, *key, *((workspace,) if workspace is not None else ()), max(0, limit)),
             ).fetchall()
             return [DigestRun.model_validate(self._decode_json(payload)) for (payload,) in rows]
 
     def adlc_metrics(
-        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
+        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime, *,
+        workspace: RunWorkspace | None = None,
     ) -> list[dict]:
         with self._transaction() as execute:
             if group_by not in ("prompt_version", "pipeline_version"):
                 raise ValueError("Group by prompt_version or pipeline_version")
+            workspace_filter = "and payload ->> 'workspace' = ?" if workspace is not None else ""
             rows = execute(
-                f"""select case when ? then prompt_version else pipeline_version end as version,
-                           count(*), sum(supported_count), sum(contradicted_count),
-                           coalesce(1.0 * sum(supported_count) / nullif(sum(supported_count + contradicted_count), 0), 0),
-                           avg(duration_ms)
-                    from main.runs where {_OWNED} and created_at >= ? and created_at < ?
-                    group by 1 order by 1""",
-                (group_by == "prompt_version", *self._owner_params, self._time(start), self._time(end)),
+                f"""with window_runs as (
+                        select case when ? then prompt_version else pipeline_version end as version,
+                               run_id, owner_id, supported_count, contradicted_count, duration_ms
+                        from main.runs where {_OWNED} and created_at >= ? and created_at < ? {workspace_filter}
+                    ), run_metrics as (
+                        select version, count(*) as runs, sum(supported_count) as supported,
+                               sum(contradicted_count) as contradicted, avg(duration_ms) as mean_latency
+                        from window_runs group by version
+                    ), ranked_durations as (
+                        select version, duration_ms,
+                               cume_dist() over (partition by version order by duration_ms) as cumulative_share
+                        from window_runs where duration_ms is not null
+                    ), percentiles as (
+                        select version, min(duration_ms) as p95_latency
+                        from ranked_durations where cumulative_share >= 0.95 group by version
+                    ), feedback_metrics as (
+                        select r.version,
+                               count(case when f.label = 'correct' then 1 end) as correct,
+                               count(case when f.label = 'incorrect' then 1 end) as incorrect,
+                               count(case when f.label = 'unsure' then 1 end) as unsure
+                        from window_runs r join main.feedback f on f.run_id = r.run_id
+                            and (f.owner_id = r.owner_id or (f.owner_id is null and r.owner_id is null))
+                        group by r.version
+                    )
+                    select version, runs, supported, contradicted, mean_latency, p95_latency,
+                           coalesce(correct, 0), coalesce(incorrect, 0), coalesce(unsure, 0)
+                    from run_metrics
+                    left join percentiles using (version)
+                    left join feedback_metrics using (version)
+                    order by version""",
+                (group_by == "prompt_version", *self._owner_params, self._time(start), self._time(end),
+                 *((workspace,) if workspace is not None else ())),
             ).fetchall()
             return [
-                dict(
-                    version=version,
-                    runs=runs,
-                    supported=supported,
-                    contradicted=contradicted,
-                    supported_ratio=float(ratio),
-                    avg_latency_ms=latency,
+                _adlc_summary(
+                    version, runs, supported, contradicted, average, p95,
+                    {"correct": correct, "incorrect": incorrect, "unsure": unsure},
                 )
-                for version, runs, supported, contradicted, ratio, latency in rows
+                for version, runs, supported, contradicted, average, p95, correct, incorrect, unsure in rows
             ]

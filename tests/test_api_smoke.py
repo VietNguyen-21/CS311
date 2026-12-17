@@ -30,6 +30,7 @@ def test_health(client):
         "storage": {"backend": "memory", "status": "not_configured"},
         "db_configured": False,
         "llm": {"server_ai": True},
+        "auth": {"enabled": False},
     }
 
 

@@ -1,14 +1,18 @@
 """FastAPI entry point for the VeriBrief Vercel function."""
 
+import hmac
 import json
+import os
 import re
 from collections.abc import AsyncGenerator
 from contextlib import closing, contextmanager
 from email.message import Message
+from typing import Annotated
+from uuid import UUID
 
 from anyio import CancelScope, create_task_group, to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.datastructures import UploadFile
@@ -21,12 +25,31 @@ from starlette.types import Receive, Scope, Send
 
 import veribrief.services as services
 from veribrief.core.body import BodyLimitError, check_content_length
-from veribrief.core.models import Feedback
+from veribrief.core.models import Feedback, Profile, Source
 from veribrief.services import WorkbenchError
+from veribrief.services.accounts import (
+    PersonalProfileInput,
+    PersonalSourceInput,
+    RunPage,
+    RunSummary,
+    delete_personal_source,
+    get_personal_run,
+    list_personal_runs,
+    list_personal_sources,
+    save_personal_source,
+)
+from veribrief.services.auth import AuthenticatedUser, authenticate
+from veribrief.services.runtime import account_session
 
 _BODY_CAP = 4_000_000
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"}
+_ACCOUNT_ERRORS = {
+    "internal_error": "Không thể xử lý yêu cầu tài khoản.",
+    "invalid_encoding": "Nội dung yêu cầu phải dùng mã hóa UTF-8.",
+    "invalid_request": "Yêu cầu không hợp lệ.",
+    "payload_too_large": "Nội dung yêu cầu vượt quá giới hạn cho phép.",
+}
 
 
 class _JSONResponse(JSONResponse):
@@ -39,8 +62,13 @@ app = FastAPI(
 
 
 @app.exception_handler(WorkbenchError)
-async def _workbench_error(_request: Request, error: WorkbenchError) -> JSONResponse:
-    return _JSONResponse(error.envelope(), status_code=error.status)
+async def _workbench_error(request: Request, error: WorkbenchError) -> JSONResponse:
+    headers = {}
+    if request.url.path.startswith("/api/me/"):
+        headers["Cache-Control"] = "no-store"
+    if error.status == 401:
+        headers["WWW-Authenticate"] = "Bearer"
+    return _JSONResponse(error.envelope(), status_code=error.status, headers=headers)
 
 
 @app.exception_handler(services.ValidationError)
@@ -62,6 +90,11 @@ async def _validation_error(request: Request, error: services.ValidationError | 
         if path:
             paths.add(path)
     problem = WorkbenchError("invalid_request")
+    if request.url.path.startswith("/api/me/"):
+        problem.message = _ACCOUNT_ERRORS["invalid_request"]
+        if paths:
+            problem.message += " Kiểm tra các trường " + ", ".join(sorted(paths)) + "."
+        return await _workbench_error(request, problem)
     if paths:
         problem.message += " Fields: " + ", ".join(sorted(paths)) + "."
     return await _workbench_error(request, problem)
@@ -80,7 +113,8 @@ async def _annotation_error(request: Request, error: services.InvalidServiceInpu
 
 
 async def _internal_error(request: Request, _error: Exception) -> JSONResponse:
-    return await _workbench_error(request, WorkbenchError("internal_error"))
+    message = _ACCOUNT_ERRORS["internal_error"] if request.url.path.startswith("/api/me/") else None
+    return await _workbench_error(request, WorkbenchError("internal_error", message=message))
 
 
 # Handle unexpected route errors before Starlette's server handler can re-raise them to the host.
@@ -222,8 +256,14 @@ class _BriefResponse(StreamingResponse):
             raise error
 
 
+def _optional_user(request: Request) -> AuthenticatedUser | None:
+    return authenticate(request.headers.getlist("authorization"))
+
+
 @app.post("/api/briefs/stream")
-async def brief_stream(request: Request) -> StreamingResponse:
+async def brief_stream(
+    request: Request, user: Annotated[AuthenticatedUser | None, Depends(_optional_user)]
+) -> StreamingResponse:
     media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if media_type not in {"application/json", "multipart/form-data"}:
         raise WorkbenchError("unsupported_media_type")
@@ -235,8 +275,9 @@ async def brief_stream(request: Request) -> StreamingResponse:
 
     @contextmanager
     def session():
-        with services.brief_session() as workbench, closing(
-            workbench.stream_brief(brief, request.headers, uploads)
+        headers = {name: value for name, value in request.headers.items() if name.startswith("x-llm-")}
+        with services.brief_session(user=user) as workbench, closing(
+            workbench.stream_brief(brief, headers, uploads)
         ) as iterator:
             yield iterator
 
@@ -246,6 +287,93 @@ async def brief_stream(request: Request) -> StreamingResponse:
 @app.get("/api/health")
 def health() -> dict:
     return services.health()
+
+
+def _account_user(request: Request, response: Response) -> AuthenticatedUser:
+    user = _optional_user(request)
+    if user is None:
+        raise WorkbenchError("unauthorized")
+    response.headers["Cache-Control"] = "no-store"
+    return user
+
+
+_AccountUser = Annotated[AuthenticatedUser, Depends(_account_user)]
+
+
+async def _account_json(request: Request) -> str:
+    try:
+        return _decode_json(await _body(request))
+    except WorkbenchError as error:
+        raise WorkbenchError(error.code, message=_ACCOUNT_ERRORS[error.code]) from None
+
+
+@app.get("/api/me/profile")
+def get_profile(user: _AccountUser) -> list[Profile]:
+    with account_session(user) as repository:
+        return repository.list_profiles()
+
+
+@app.put("/api/me/profile")
+async def put_profile(request: Request, user: _AccountUser) -> Profile:
+    profile = PersonalProfileInput.model_validate_json(await _account_json(request)).to_profile()
+
+    def save() -> None:
+        with account_session(user) as repository:
+            repository.upsert_profile(profile)
+
+    await to_thread.run_sync(save)
+    return profile
+
+
+@app.get("/api/me/sources")
+def get_sources(user: _AccountUser) -> list[Source]:
+    with account_session(user) as repository:
+        return list_personal_sources(repository)
+
+
+@app.post("/api/me/sources", status_code=201)
+async def post_source(request: Request, user: _AccountUser) -> Source:
+    source = PersonalSourceInput.model_validate_json(await _account_json(request)).to_source()
+
+    def save() -> Source:
+        with account_session(user) as repository:
+            return save_personal_source(repository, source)
+
+    return await to_thread.run_sync(save)
+
+
+@app.delete("/api/me/sources/{source_id}", status_code=204)
+def delete_source(source_id: UUID, user: _AccountUser) -> None:
+    with account_session(user) as repository:
+        delete_personal_source(repository, source_id)
+
+
+@app.get("/api/me/runs")
+def get_runs(
+    user: _AccountUser,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+    cursor: Annotated[str | None, Query(max_length=512)] = None,
+) -> RunPage:
+    with account_session(user) as repository:
+        return list_personal_runs(repository, limit, cursor)
+
+
+@app.get("/api/me/runs/{run_id}")
+def get_run(run_id: str, user: _AccountUser) -> services.BriefResult | RunSummary:
+    with account_session(user) as repository:
+        return get_personal_run(repository, run_id)
+
+
+@app.get("/api/cron/refresh")
+def cron_refresh(request: Request) -> dict:
+    secret = os.environ.get("CRON_SECRET")
+    if not secret:
+        raise WorkbenchError("cron_unavailable")
+    headers = request.headers.getlist("authorization")
+    scheme, _, token = headers[0].partition(" ") if len(headers) == 1 else ("", "", "")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode("latin-1"), secret.encode("utf-8")):
+        raise WorkbenchError("unauthorized")
+    return services.refresh_shared_corpus()
 
 
 @app.post("/api/byok/probe")
@@ -261,23 +389,42 @@ async def byok_probe(request: Request) -> dict:
 
 
 @app.get("/api/dev/annotations")
-def get_annotations(run_id: str | None = None) -> list[Feedback]:
+def get_annotations(request: Request, response: Response, run_id: str | None = None) -> list[Feedback]:
     if not services.dev_mode():
         raise WorkbenchError("not_found")
     if run_id is None:
         raise RequestValidationError([{"loc": ("query", "run_id"), "type": "missing"}])
-    with services.annotation_store() as repository:
-        return services.list_annotations(repository, run_id)
+    response.headers["Cache-Control"] = "no-store"
+    with services.annotation_store(_optional_user(request)) as repository:
+        return services.list_annotations(repository, run_id, workspace="dev")
 
 
 @app.post("/api/dev/annotations", status_code=201)
-async def post_annotation(request: Request) -> dict[str, str]:
+async def post_annotation(request: Request, response: Response) -> dict[str, str]:
     if not services.dev_mode():
         raise WorkbenchError("not_found")
     entry = services.AnnotationInput.model_validate_json(_decode_json(await _body(request)))
+    user = _optional_user(request)
+    response.headers["Cache-Control"] = "no-store"
 
     def save() -> str:
-        with services.annotation_store() as repository:
-            return services.add_annotation(repository, entry.run_id, entry.claim_id, entry.label, entry.note)
+        with services.annotation_store(user) as repository:
+            return services.add_annotation(
+                repository, entry.run_id, entry.claim_id, entry.label, entry.note, workspace="dev",
+            )
 
     return {"id": await to_thread.run_sync(save)}
+
+
+@app.get("/api/dev/metrics/adlc")
+def get_adlc_metrics(
+    request: Request,
+    response: Response,
+    group_by: str = "prompt_version",
+    from_time: Annotated[str | None, Query(alias="from")] = None,
+    to_time: Annotated[str | None, Query(alias="to")] = None,
+) -> services.AdlcMetrics:
+    if not services.dev_mode():
+        raise WorkbenchError("not_found", message="Không tìm thấy tài nguyên được yêu cầu.")
+    response.headers["Cache-Control"] = "no-store"
+    return services.adlc_metrics(group_by, from_time, to_time, _optional_user(request))

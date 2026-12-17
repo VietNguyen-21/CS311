@@ -1,7 +1,9 @@
 import json
 import logging
 import traceback
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from threading import Barrier, Lock
 from types import SimpleNamespace
 
 import psycopg
@@ -20,6 +22,8 @@ from test_storage_contract import (
 )
 
 from veribrief.core.models import Source
+from veribrief.services.accounts import PersonalSourceInput, save_personal_source
+from veribrief.services.errors import WorkbenchError
 from veribrief.storage import Repository
 from veribrief.storage.postgres import SupabasePostgresRepository
 
@@ -48,7 +52,7 @@ class FakeConnection:
     def execute(self, sql, params=None):
         sql = " ".join(sql.lower().split())
         self.transactions[-1].append((sql, params))
-        self.result = (params[0],) if sql.endswith("returning uid") else None
+        self.result = (params[0],) if sql.endswith(("returning uid", "returning id")) else None
         return self
 
     def fetchone(self):
@@ -101,6 +105,16 @@ def test_connect_and_role_applied_in_every_transaction(connection, scope):
         assert dataset in statements[-1][1]
 
 
+def test_cron_applies_a_shrinking_statement_and_lock_budget(connection, monkeypatch):
+    clock_values = iter([10.0, 10.5, 11.0])
+    monkeypatch.setattr("veribrief.storage.postgres.time", SimpleNamespace(monotonic=lambda: next(clock_values)))
+    with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(12):
+        assert repo.purge_expired(NOW) == 1
+    settings = [params for sql, params in connection.transactions[0]
+                if "statement_timeout" in sql and "lock_timeout" in sql]
+    assert settings == [("2000ms", "2000ms"), ("1500ms", "1500ms"), ("1000ms", "1000ms")]
+
+
 @pytest.mark.parametrize(
     "dsn", [DSN.replace(":6543", ":5432"), DSN.replace(":6543", ""), f"invalid dsn {DSN}"]
 )
@@ -140,7 +154,6 @@ def test_scope_validation_precedes_connect(connection, scope, options):
         ("list_profiles", ()),
         ("upsert_profile", (PROFILE,)),
         ("delete_profile", ("profile",)),
-        ("list_sources", ()),
         ("upsert_source", (None,)),
         ("delete_source", ("source",)),
         ("get_crawl", ("not a URL",)),
@@ -153,11 +166,27 @@ def test_scope_validation_precedes_connect(connection, scope, options):
         ("list_feedback", ("run",)),
     ],
 )
-def test_reader_rejects_non_article_methods_before_sql(connection, method, args):
+def test_reader_rejects_methods_outside_shared_corpus_before_sql(connection, method, args):
     with SupabasePostgresRepository.connect(DSN, scope="reader") as repo:
         with pytest.raises(PermissionError):
             getattr(repo, method)(*args)
     assert connection.transactions == []
+
+
+def test_reader_lists_shared_sources_with_reader_role(connection, monkeypatch):
+    source_id = "3f274e15-2714-4d04-bc72-f8b2ebb544db"
+    monkeypatch.setattr(connection, "fetchall", lambda: [
+        (source_id, "rss", "https://example.org/feed", 720, "Shared feed", True, True),
+    ])
+    with SupabasePostgresRepository.connect(DSN, scope="reader") as repo:
+        source, = repo.list_sources()
+    assert (source.id, source.kind, source.locator, source.shared) == (
+        source_id, "rss", "https://example.org/feed", True,
+    )
+    role, (query, params) = connection.transactions[0]
+    assert role == ("set local role veribrief_reader", None)
+    assert "from public.sources where owner_id is null or owner_id = %s" in query
+    assert params == (None,)
 
 
 def test_article_values_and_run_payload_are_bound_parameters(connection):
@@ -240,6 +269,59 @@ def test_source_identity_conflict_is_reported_with_user_role_in_same_transaction
     assert params[-3:] == (source.id, source.kind, source.locator)
 
 
+def test_personal_activation_locks_owner_before_counting_and_writing():
+    rows = [(str(OWNER_A), "rss", f"https://example.org/feed/{i}", True) for i in range(4)]
+    barrier = Barrier(2, timeout=5)
+    owner_lock = Lock()
+
+    class ConcurrentConnection(FakeConnection):
+        held = False
+
+        @contextmanager
+        def transaction(self):
+            try:
+                with super().transaction():
+                    yield
+            finally:
+                if self.held:
+                    owner_lock.release()
+
+        def execute(self, sql, params=None):
+            cursor = super().execute(sql, params)
+            if "pg_advisory_xact_lock" in sql:
+                assert self.transactions[-1][0][0] == "set transaction isolation level read committed"
+                assert "%s" in sql and params == (str(OWNER_A),)
+                barrier.wait()
+                assert owner_lock.acquire(timeout=5)
+                self.held = True
+            if "select id, kind, locator, enabled" in sql:
+                assert self.held
+            if "on conflict (id) do nothing" in sql:
+                assert self.held
+                rows.append((params[0], params[2], params[3], params[6]))
+            return cursor
+
+        def fetchall(self):
+            assert self.held
+            return list(rows)
+
+    def activate(i):
+        connection = ConcurrentConnection()
+        repo = SupabasePostgresRepository(connection, "user", OWNER_A, json.dumps(CLAIMS), None, clock)
+        source = PersonalSourceInput(kind="rss", locator=f"https://example.org/pending/{i}").to_source()
+        try:
+            assert save_personal_source(repo, source).enabled
+            return 201
+        except WorkbenchError as error:
+            assert error.code == "source_limit_reached"
+            assert not any(sql.startswith("insert") for sql, _ in connection.transactions[0])
+            return error.status
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(activate, (1, 2))) == [201, 409]
+    assert len(rows) == 5
+
+
 def test_source_upsert_preserves_existing_id_on_locator_conflict(connection, monkeypatch):
     class LocatorConflict(psycopg.errors.UniqueViolation):
         @property
@@ -308,6 +390,22 @@ def test_history_keyset_and_metrics_are_in_sql(connection):
     [(sql, params)] = connection.transactions[1]
     assert "count(*)" in sql and "avg(duration_ms)" in sql and "group by" in sql
     assert NOW in params and NOW + HOUR in params
+
+
+def test_adlc_query_preserves_user_scope_and_decodes_aggregates(connection, monkeypatch):
+    monkeypatch.setattr(connection, "fetchall", lambda: [("p1", 2, 3, 1, 20.0, 28.0, 2, 0, 1)])
+    with SupabasePostgresRepository.connect(DSN, scope="user", owner_id=OWNER_A, jwt_claims=CLAIMS) as repo:
+        [metrics] = repo.adlc_metrics("pipeline_version", NOW, NOW + HOUR)
+
+    [statements] = connection.transactions
+    assert statements[0] == ("set local role authenticated", None)
+    sql, params = statements[-1]
+    assert params == (False, str(OWNER_A), False, NOW, NOW + HOUR)
+    assert "from public.runs where (owner_id = %s or (owner_id is null and %s))" in sql
+    assert "f.run_id = r.run_id and (f.owner_id = r.owner_id" in sql
+    assert metrics["supported_ratio"] == 0.75 and metrics["contradicted_ratio"] == 0.25
+    assert metrics["p95_latency_ms"] == 28.0
+    assert metrics["feedback_ratios"] == {"correct": 2 / 3, "incorrect": 0.0, "unsure": 1 / 3}
 
 
 def test_connection_closes_when_caller_raises(connection):

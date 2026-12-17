@@ -1,8 +1,8 @@
-import { Plus, Trash2, Zap } from "lucide-react";
+import { AlertCircle, Cloud, Loader2, Plus, Trash2, Zap } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { BriefResult } from "../api/types.ts";
-import { formatDateTime } from "../lib/messages.ts";
+import { formatDateTime, sourceOverflowMessage } from "../lib/messages.ts";
 import type { FollowedSource } from "../lib/presets.ts";
 import { MAX_WEB_SOURCES, inferCustomSourceKind } from "../lib/requestBuilder.ts";
 import { validateWebUrl } from "../lib/urls.ts";
@@ -14,12 +14,16 @@ interface SourcesViewProps {
   sources: readonly FollowedSource[];
   latestResult: BriefResult | null;
   serverAiUnavailable?: boolean;
+  isSignedIn?: boolean;
+  syncing?: boolean;
+  pendingSources?: ReadonlySet<string>;
+  syncError?: string | null;
+  onRetrySync?: () => void;
   onToggleSource: (sourceId: string) => void;
-  onAddCustomSource: (source: FollowedSource) => void;
+  onAddCustomSource: (source: Omit<FollowedSource, "active">) => void;
   onRemoveCustomSource: (sourceId: string) => void;
   onSynthesize: () => void;
   onOpenBrief: () => void;
-  onNotify: (message: string) => void;
 }
 
 const PRIVATE_HOST_RE =
@@ -29,12 +33,16 @@ export function SourcesView({
   sources,
   latestResult,
   serverAiUnavailable = false,
+  isSignedIn = false,
+  syncing = false,
+  pendingSources,
+  syncError = null,
+  onRetrySync,
   onToggleSource,
   onAddCustomSource,
   onRemoveCustomSource,
   onSynthesize,
   onOpenBrief,
-  onNotify,
 }: SourcesViewProps) {
   const [category, setCategory] = useState<FeedCatFilter>("all");
   const [urlInput, setUrlInput] = useState("");
@@ -48,6 +56,7 @@ export function SourcesView({
 
   const handleSubscribe = (event: FormEvent) => {
     event.preventDefault();
+    if (syncing) return;
     const raw = urlInput.trim();
     const invalid = validateWebUrl(raw);
     if (invalid) {
@@ -65,19 +74,17 @@ export function SourcesView({
     }
 
     const kind = inferCustomSourceKind(raw);
-    const canActivate = activeCount < MAX_WEB_SOURCES;
     const host = parsed.hostname;
     const display = `${host}${parsed.pathname === "/" ? "" : parsed.pathname}`.slice(0, 48);
 
     onAddCustomSource({
-      id: `custom-${Date.now()}`,
+      id: `custom-${crypto.randomUUID()}`,
       name: host,
       kind,
       locator: raw,
       displayDomain: display,
       category: "infra",
       ttlLabel: kind === "rss" ? "RSS tùy chỉnh" : "Trang web tùy chỉnh",
-      active: canActivate,
       custom: true,
       desc:
         kind === "rss"
@@ -87,11 +94,6 @@ export function SourcesView({
 
     setUrlInput("");
     setUrlError(null);
-    onNotify(
-      canActivate
-        ? `Đã thêm nguồn “${host}” (${kind}) vào danh sách theo dõi.`
-        : `Đã thêm nguồn “${host}” ở trạng thái tắt (tối đa ${MAX_WEB_SOURCES} nguồn bật cùng lúc).`,
-    );
   };
 
   return (
@@ -130,6 +132,7 @@ export function SourcesView({
             type="submit"
             className="btn btn-primary"
             data-testid="add-source-submit-btn"
+            disabled={syncing}
           >
             <Plus size={15} aria-hidden="true" />
             <span>Theo dõi nguồn tin</span>
@@ -156,10 +159,41 @@ export function SourcesView({
             { id: "infra", label: "Hạ tầng & Runtime", testId: "source-cat-infra" },
           ]}
         />
-        <span className="meta-badge ttl">
-          Đang bật {activeCount}/{MAX_WEB_SOURCES} nguồn · SafeFetcher
-        </span>
+        <div className="source-tag-group">
+          <span className="meta-badge ttl">
+            Đang bật {activeCount}/{MAX_WEB_SOURCES} nguồn · SafeFetcher
+          </span>
+          {isSignedIn && (
+            <span className="meta-badge verified" data-testid="sources-sync-badge">
+              {syncing ? (
+                <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              ) : (
+                <Cloud size={13} aria-hidden="true" />
+              )}
+              <span>{syncing ? "Đang đồng bộ…" : "Đồng bộ tài khoản"}</span>
+            </span>
+          )}
+        </div>
       </div>
+
+      {activeCount > MAX_WEB_SOURCES && (
+        <p role="status" className="status-banner warning">{sourceOverflowMessage(MAX_WEB_SOURCES)}</p>
+      )}
+
+      {isSignedIn && syncError && (
+        <div role="alert" data-testid="sources-sync-error" className="status-banner error">
+          <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+          <div style={{ flex: 1 }}>
+            <strong>Lỗi đồng bộ nguồn theo dõi</strong>
+            <p style={{ margin: "2px 0 0" }}>{syncError}</p>
+          </div>
+          {onRetrySync && (
+            <button type="button" className="btn btn-sm" disabled={!!pendingSources?.size} onClick={onRetrySync}>
+              Thử lại
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Preset & Custom Sources Grid */}
       <div className="feeds-list" data-testid="sources-grid">
@@ -184,6 +218,7 @@ export function SourcesView({
                     className="btn btn-sm btn-ghost"
                     data-testid={`remove-source-${source.id}`}
                     aria-label={`Xóa nguồn ${source.name}`}
+                    disabled={syncing || pendingSources?.has(source.id)}
                     onClick={() => onRemoveCustomSource(source.id)}
                   >
                     <Trash2 size={14} aria-hidden="true" />
@@ -196,16 +231,9 @@ export function SourcesView({
                   role="switch"
                   data-testid={`toggle-source-${source.id}`}
                   aria-checked={source.active}
+                  disabled={syncing || pendingSources?.has(source.id)}
                   aria-label={`${source.active ? "Tắt" : "Bật"} theo dõi ${source.name}`}
-                  onClick={() => {
-                    if (!source.active && activeCount >= MAX_WEB_SOURCES) {
-                      onNotify(
-                        `Chỉ có thể bật tối đa ${MAX_WEB_SOURCES} nguồn tin trong một lần tổng hợp.`,
-                      );
-                      return;
-                    }
-                    onToggleSource(source.id);
-                  }}
+                  onClick={() => onToggleSource(source.id)}
                 >
                   <span className="switch-track" aria-hidden="true" />
                 </button>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -10,7 +11,7 @@ from threading import Event
 from pydantic import AwareDatetime, Field
 from pydantic_core import PydanticSerializationError
 
-from veribrief.core.models import Article, Record, Source
+from veribrief.core.models import Article, DigestRun, Record, Source
 from veribrief.core.text import normalize, sentences
 from veribrief.ingestion.fetcher import FetchError, SafeFetcher
 from veribrief.ingestion.inputs import (
@@ -22,9 +23,13 @@ from veribrief.ingestion.inputs import (
 )
 from veribrief.ingestion.sources import fetch_source
 from veribrief.rag.providers import ProviderSession
+from veribrief.storage.base import Repository
 
-from .dto import BriefRequest, PasteInput, UploadInput
+from .dto import BriefRequest, PasteInput, UploadInput, WebInput
 from .errors import WorkbenchError
+from .seed_sources import DEFAULT_SOURCES
+
+_SEEDED_SOURCE_KEYS = {(source.kind, source.locator) for source in DEFAULT_SOURCES}
 
 WARNING_MESSAGES = {
     "content_too_short": "Skipped article text shorter than 30 characters.",
@@ -33,6 +38,7 @@ WARNING_MESSAGES = {
     "robots_disallowed": "The site does not permit fetching this resource.",
     "fetch_failed": "The resource could not be fetched.",
     "feed_rejected": "The source feed could not be parsed.",
+    "corpus_miss": "Kho dùng chung chưa có bài phù hợp cho nguồn này. Đang lấy bài trực tiếp từ nguồn.",
     "llm_crawl_unverifiable": "The model extraction contained too little verifiable source text.",
     "translation_requires_byok": "Vietnamese translation needs an LLM API key. English text was retained.",
 }
@@ -44,6 +50,40 @@ class UploadPart:
     filename: str
     content_type: str
     data: bytes
+
+
+@dataclass
+class BriefCorpus:
+    articles: list[Article]
+    presets: dict[tuple[str, str], list[Article]]
+
+
+def read_brief_corpus(
+    repository: Repository, run: DigestRun, web_inputs: Sequence[WebInput], *, shared_presets: bool,
+) -> BriefCorpus:
+    now = min(run.created_at, run.options.as_of or run.created_at)
+    articles = [article for article in repository.articles(run.options.dataset) if article.published_at <= now]
+    if run.options.dataset != "live":
+        return BriefCorpus(articles, {})
+    if not shared_presets:
+        return BriefCorpus([], {})
+    requested = {
+        (entry.kind, entry.locator) for item in web_inputs for entry in item.sources or ()
+    } & _SEEDED_SOURCE_KEYS
+    if not requested:
+        return BriefCorpus([], {})
+
+    # Postgres assigns UUIDs at seed time, so resolve catalog keys against the shared rows.
+    by_id = {source.id: (source.kind, source.locator) for source in repository.list_sources()
+             if source.shared and source.enabled and (source.kind, source.locator) in requested}
+    batches: dict[tuple[str, str], list[Article]] = defaultdict(list)
+    for article in articles:
+        key = by_id.get(article.source_id) if article.source_id is not None else None
+        if key is not None and article.origin_type == "web" and not article.is_demo:
+            batches[key].append(article)
+    presets = {key: sorted(batches[key], key=lambda article: article.published_at, reverse=True)[:10]
+               for key in requested}
+    return BriefCorpus([], presets)
 
 
 def prepare_local_inputs(

@@ -4,6 +4,12 @@
   "installCommand": "npm ci --prefix frontend",
   "buildCommand": "npm run build --prefix frontend",
   "outputDirectory": "frontend/dist",
+  "crons": [
+    {
+      "path": "/api/cron/refresh",
+      "schedule": "0 23 * * *"
+    }
+  ],
   "functions": {
     "api/index.py": {
       "maxDuration": 60,

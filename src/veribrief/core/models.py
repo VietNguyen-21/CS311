@@ -201,11 +201,15 @@ class Trace(Record):
     timestamp: datetime = Field(default_factory=utcnow)
 
 
+RunWorkspace = Literal["user", "dev"]
+
+
 class DigestRun(Record):
     run_id: str
     created_at: datetime = Field(default_factory=utcnow)
     profile: Profile
     options: RunOptions
+    workspace: RunWorkspace | None = None
     status: str = "running"
     mode: str
     backend: str

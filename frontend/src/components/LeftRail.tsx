@@ -4,13 +4,16 @@ import {
   ChevronRight,
   Code2,
   Cpu,
+  LogIn,
   PenLine,
   Rss,
   ShieldCheck,
+  UserCheck,
 } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { USER_DEFAULT_ENGINE_LABEL } from "../lib/llmProviders.ts";
+import type { AuthUser } from "../lib/supabaseAuth.ts";
 
 export type UserNavTab = "brief" | "sources" | "profile";
 
@@ -27,12 +30,17 @@ interface LeftRailProps {
   theme: "light" | "dark";
   themeAnim: "none" | "to-night" | "to-day";
   serverAiUnavailable?: boolean;
+  authEnabled?: boolean;
+  authLoading?: boolean;
+  authUser?: AuthUser | null;
+  authTriggerRef?: RefObject<HTMLButtonElement | null>;
   briefCount: number;
   activeFeedCount: number;
   historyCount: number;
   onSelectNav: (nav: UserNavTab) => void;
   onToggleCollapse: (collapsed: boolean) => void;
   onToggleTheme: () => void;
+  onOpenAuth?: (trigger?: HTMLElement | null) => void;
   onToggleDevStudio: () => void;
 }
 
@@ -56,12 +64,17 @@ export function LeftRail({
   theme,
   themeAnim,
   serverAiUnavailable = false,
+  authEnabled = false,
+  authLoading = false,
+  authUser = null,
+  authTriggerRef,
   briefCount,
   activeFeedCount,
   historyCount,
   onSelectNav,
   onToggleCollapse,
   onToggleTheme,
+  onOpenAuth,
   onToggleDevStudio,
 }: LeftRailProps) {
   const railRef = useRef<HTMLElement>(null);
@@ -349,6 +362,52 @@ export function LeftRail({
             {theme === "dark" ? "Chuyển sang Chế độ Sáng" : "Chuyển sang Chế độ Tối"}
           </span>
         </button>
+
+        {authEnabled && onOpenAuth && (
+          <button
+            ref={authTriggerRef}
+            type="button"
+            className={`rail-util-btn${authUser ? " auth-signed-in" : ""}`}
+            data-testid={authUser ? "rail-account-btn" : "rail-auth-btn"}
+            aria-label={
+              authUser
+                ? `Tài khoản đã đăng nhập: ${authUser.email ?? "Người dùng"}`
+                : "Đăng nhập bằng liên kết email"
+            }
+            disabled={authLoading}
+            onClick={(event) => onOpenAuth(event.currentTarget)}
+          >
+            <span className="rail-icon" aria-hidden="true">
+              {authUser ? (
+                <>
+                  <UserCheck size={18} strokeWidth={1.9} />
+                  <span className="engine-dot" />
+                </>
+              ) : (
+                <LogIn size={18} strokeWidth={1.9} />
+              )}
+            </span>
+            <span className="rail-label-wrap">
+              <span className="util-meta">
+                <span className="util-title">
+                  {authLoading
+                    ? "Đang kiểm tra…"
+                    : authUser
+                      ? authUser.email ?? "Tài khoản của tôi"
+                      : "Đăng nhập"}
+                </span>
+                <span className="util-sub">
+                  {authUser ? "Đã đồng bộ · Tài khoản" : "Lưu hồ sơ & lịch sử"}
+                </span>
+              </span>
+            </span>
+            <span className="rail-tooltip">
+              {authUser
+                ? `Tài khoản: ${authUser.email ?? "Đã đăng nhập"}`
+                : "Đăng nhập bằng email"}
+            </span>
+          </button>
+        )}
 
         {devMode && (
           <button

@@ -49,6 +49,10 @@ export const CONTENT_KIND_LABELS: Record<FilterContentKind, string> = {
 
 export const MISSING_SOURCES_MESSAGE = "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin.";
 
+export function sourceOverflowMessage(limit: number): string {
+  return `Bản tin sẽ dùng ${limit} nguồn đang bật đầu tiên. Tắt bớt nguồn trong kho nguồn để chọn đúng những nguồn bạn muốn dùng.`;
+}
+
 const BYOK_ERROR_MESSAGES: Record<string, string> = {
   byok_required:
     "Để trích xuất bằng LLM, hãy nhập khóa API trong cấu hình BYOK hoặc chuyển sang tải trực tiếp.",
@@ -70,9 +74,16 @@ const ERROR_MESSAGES: Record<string, string> = {
     SERVER_OPTION_UNAVAILABLE,
   unauthorized:
     "Yêu cầu chưa được xác thực hoặc thông tin xác thực không hợp lệ.",
+  invalid_token:
+    "Phiên đăng nhập không hợp lệ hoặc đã hết hạn. Vui lòng đăng nhập lại.",
   not_found: "Không tìm thấy tài nguyên hoặc tuyến API được yêu cầu.",
+  source_limit_reached: "Tài khoản đã chạm giới hạn 10 nguồn đang bật. Hãy tải lại danh sách nguồn, tắt bớt nguồn rồi thử lại.",
   export_unverified:
     "Không thể xuất bản tin chưa qua kiểm chứng (verify = false).",
+  cron_unavailable:
+    "Dịch vụ làm mới nguồn tin định kỳ chưa được cấu hình trên máy chủ.",
+  storage_unavailable:
+    "Kho lưu trữ dữ liệu trên máy chủ hiện không sẵn sàng. Vui lòng thử lại sau.",
   payload_too_large:
     "Dữ liệu gửi lên vượt quá giới hạn cho phép (tối đa 4 MB toàn yêu cầu, 1 MB mỗi tệp và giới hạn số lượng mục).",
   unsupported_media_type:
@@ -97,8 +108,7 @@ const ERROR_MESSAGES: Record<string, string> = {
 };
 
 const WARNING_MESSAGES: Record<string, string> = {
-  translation_requires_byok:
-    "Chế độ Local giữ nguyên ngôn ngữ gốc của kết quả đã kiểm chứng.",
+  translation_requires_byok: "Chế độ Local giữ nguyên ngôn ngữ gốc.",
   content_too_short:
     "Một hoặc nhiều mục có nội dung ngắn hơn 30 ký tự sau chuẩn hóa nên đã được bỏ qua.",
   future_dated:
@@ -111,6 +121,8 @@ const WARNING_MESSAGES: Record<string, string> = {
     "Không thể tải nội dung từ một URL (lỗi kết nối, hết thời gian chờ hoặc nội dung không hợp lệ).",
   feed_rejected:
     "Một nguồn RSS/Atom/GitHub trả về định dạng không hợp lệ hoặc bị bộ lọc an toàn từ chối.",
+  corpus_miss:
+    "Kho dùng chung chưa có bài phù hợp cho nguồn này. Hệ thống đã chuyển sang tải trực tiếp từ nguồn gốc.",
   llm_crawl_unverifiable:
     "Một đoạn trích xuất từ LLM không khớp nguyên văn với câu nguồn nên đã được bỏ qua.",
   local_verification:
@@ -134,6 +146,8 @@ const SERVER_WARNING_TEXT_TO_CODE: Record<string, string> = {
   "The site does not permit fetching this resource.": "robots_disallowed",
   "The resource could not be fetched.": "fetch_failed",
   "The feed could not be parsed safely.": "feed_rejected",
+  "The source feed could not be parsed.": "feed_rejected",
+  "Kho dùng chung chưa có bài phù hợp cho nguồn này. Đang lấy bài trực tiếp từ nguồn.": "corpus_miss",
   "The model extraction contained too little verifiable source text.": "llm_crawl_unverifiable",
   "Vietnamese translation needs an LLM API key. English text was retained.":
     "translation_requires_byok",

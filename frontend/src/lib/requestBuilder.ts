@@ -6,6 +6,7 @@ import type {
   FilterContentKind,
   OutputLanguage,
   PastedArticle,
+  ProfileFiltersInput,
   ServerLlmProvider,
   WebSourceInput,
 } from "../api/types.ts";
@@ -112,6 +113,7 @@ export interface BriefDraft {
   interests: string[];
   excluded: string[];
   description: string;
+  profileFilters?: ProfileFiltersInput;
   contentKinds: FilterContentKind[];
   languagesText: string;
   topK: number;
@@ -236,7 +238,7 @@ function isIntegerInRange(value: number, min: number, max: number): boolean {
 
 export function buildBriefRequest(draft: BriefDraft): SubmitBriefPayload | ValidationError {
   const { interests, excluded, contentKinds, topK, days, devOptions } = draft;
-  const description = draft.description.trim();
+  const description = draft.profileFilters ? draft.description : draft.description.trim();
   if (interests.length === 0) return { error: "Vui lòng nhập ít nhất 1 chủ đề quan tâm (tối đa 30 chủ đề)." };
   if (interests.length > 30) return { error: "Tối đa 30 chủ đề quan tâm." };
   if (interests.some((item) => item.length > 100)) {
@@ -286,7 +288,7 @@ export function buildBriefRequest(draft: BriefDraft): SubmitBriefPayload | Valid
   }
 
   const languages = parseCommaList(draft.languagesText);
-  const filters = {
+  const filters = draft.profileFilters ?? {
     ...(contentKinds.length > 0 ? { content_kinds: contentKinds } : {}),
     ...(languages.length > 0 ? { languages } : {}),
   };
@@ -297,8 +299,8 @@ export function buildBriefRequest(draft: BriefDraft): SubmitBriefPayload | Valid
         ...(profileName ? { name: profileName } : {}),
         interests,
         ...(excluded.length > 0 ? { excluded_topics: excluded } : {}),
-        ...(description ? { description } : {}),
-        ...(contentKinds.length > 0 || languages.length > 0 ? { filters } : {}),
+        ...(draft.profileFilters || description ? { description } : {}),
+        ...(draft.profileFilters || contentKinds.length > 0 || languages.length > 0 ? { filters } : {}),
       },
       inputs: built.inputs,
       options,

@@ -380,6 +380,24 @@ def test_refresh_conditional_304_keeps_articles_and_updates_validators():
     assert any(host == "a.example" and inm == '"a1"' for host, _, inm in calls)
 
 
+def test_refresh_drops_validators_when_article_retention_expires():
+    now = NOW
+    repo = MemoryRepository(clock=lambda: now)
+    repo.upsert_source(_source("src-a", "a.example", retention=24))
+    handler, _ = _handler_factory()
+    with _fetcher(handler) as fetcher:
+        refresh_corpus(repo, fetcher=fetcher, now=now)
+    conditional_handler, calls = _handler_factory(conditional=True)
+    now = NOW + timedelta(hours=12)
+    with _fetcher(conditional_handler) as fetcher:
+        assert refresh_corpus(repo, fetcher=fetcher, now=now)["fetched"] == 0
+    now = NOW + timedelta(hours=24)
+    with _fetcher(conditional_handler) as fetcher:
+        assert refresh_corpus(repo, fetcher=fetcher, now=now)["fetched"] == 2
+    assert calls[-1][1] == "/feed.xml" and calls[-1][2] is None
+    assert len(repo.articles()) == 2
+
+
 class _ExplodingFetcher:
     def fetch(self, *args, **kwargs):
         raise AssertionError("fetcher must not be called")

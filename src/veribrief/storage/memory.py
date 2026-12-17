@@ -2,21 +2,32 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from math import ceil
 from statistics import mean
 from threading import Lock
 from typing import Literal
 from uuid import UUID
 
-from veribrief.core.models import Article, CrawlEntry, DigestRun, Feedback, Profile, Source, utcnow
+from veribrief.core.models import (
+    Article,
+    CrawlEntry,
+    DigestRun,
+    Feedback,
+    Profile,
+    RunWorkspace,
+    Source,
+    utcnow,
+)
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
     _SOURCE_ID_CONFLICT,
     OriginKey,
     Owner,
+    _adlc_summary,
     _article_key,
     _article_metadata,
     _expired,
@@ -27,6 +38,7 @@ from veribrief.storage._common import (
     _run_metrics,
     public_snapshot,
 )
+from veribrief.storage.base import SourceQuota
 
 
 @dataclass(frozen=True)
@@ -160,17 +172,30 @@ class MemoryRepository:
                 if owner is None or owner == self._owner_id
             ]
 
-    def upsert_source(self, source: Source) -> None:
+    def _source_selection(self) -> list[tuple[str, str, str, bool]]:
+        return [
+            (row.id, kind, locator, row.enabled)
+            for (owner, kind, locator), row in self._sources.items()
+            if owner == self._owner_id
+        ]
+
+    def upsert_source(self, source: Source, *, quota: SourceQuota | None = None) -> Source:
         key = self._owner_id, source.kind, source.locator
         with self._lock:
             if any(other != key and row.id == source.id for other, row in self._sources.items()):
                 raise ValueError(_SOURCE_ID_CONFLICT)
+            if quota and source.enabled:
+                quota.check_activation(self._source_selection(), (source.kind, source.locator))
             previous = self._sources.get(key)
             source_id = previous.id if previous is not None else source.id
-            self._sources[key] = source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
+            saved = source.model_copy(update={"id": source_id, "shared": self._owner_id is None})
+            self._sources[key] = saved
+            return saved.model_copy()
 
-    def delete_source(self, source_id: str) -> bool:
+    def delete_source(self, source_id: str, *, quota: SourceQuota | None = None) -> bool:
         with self._lock:
+            if quota:
+                quota.check_delete(self._source_selection(), source_id)
             key = next(
                 (
                     key
@@ -214,36 +239,46 @@ class MemoryRepository:
             row = self._runs.get(run_id)
             return row.run.model_copy(deep=True) if row is not None else None
 
-    def list_runs(self, limit: int, cursor: tuple[datetime, str] | None = None) -> list[DigestRun]:
+    def list_runs(
+        self, limit: int, cursor: tuple[datetime, str] | None = None, *, workspace: RunWorkspace | None = None
+    ) -> list[DigestRun]:
         with self._lock:
             runs = sorted((row.run for row in self._runs.values()), key=_run_key, reverse=True)
-        page = [run for run in runs if cursor is None or _run_key(run) < cursor][: max(0, limit)]
+        page = [
+            run for run in runs
+            if (workspace is None or run.workspace == workspace) and (cursor is None or _run_key(run) < cursor)
+        ][: max(0, limit)]
         return [run.model_copy(deep=True) for run in page]
 
     def adlc_metrics(
-        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
+        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime, *,
+        workspace: RunWorkspace | None = None,
     ) -> list[dict]:
+        if group_by not in ("prompt_version", "pipeline_version"):
+            raise ValueError("Group by prompt_version or pipeline_version")
+        start = start.replace(tzinfo=start.tzinfo or UTC)
+        end = end.replace(tzinfo=end.tzinfo or UTC)
         groups: dict[str, list[_RunRow]] = defaultdict(list)
+        feedback: dict[str, Counter[str]] = defaultdict(Counter)
         with self._lock:
             for row in self._runs.values():
-                if start <= row.run.created_at < end:
-                    groups[getattr(row.run, group_by)].append(row)
+                if workspace is not None and row.run.workspace != workspace:
+                    continue
+                created_at = row.run.created_at
+                if start <= created_at.replace(tzinfo=created_at.tzinfo or UTC) < end:
+                    version = getattr(row.run, group_by)
+                    groups[version].append(row)
+                    feedback[version].update(entry.label for entry in self._feedback.get(row.run.run_id, ()))
 
         results = []
         for version, rows in sorted(groups.items()):
-            supported = sum(row.supported for row in rows)
-            contradicted = sum(row.contradicted for row in rows)
-            durations = [row.duration_ms for row in rows if row.duration_ms is not None]
+            durations = sorted(row.duration_ms for row in rows if row.duration_ms is not None)
             results.append(
-                {
-                    "version": version,
-                    "runs": len(rows),
-                    "supported": supported,
-                    "contradicted": contradicted,
-                    "supported_ratio": supported / (supported + contradicted)
-                    if supported + contradicted
-                    else 0.0,
-                    "avg_latency_ms": mean(durations) if durations else None,
-                }
+                _adlc_summary(
+                    version, len(rows), sum(row.supported for row in rows), sum(row.contradicted for row in rows),
+                    mean(durations) if durations else None,
+                    durations[ceil(0.95 * len(durations)) - 1] if durations else None,
+                    feedback[version],
+                )
             )
         return results
