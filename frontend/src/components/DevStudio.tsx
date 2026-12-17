@@ -127,7 +127,7 @@ export function DevStudio({
         `trace_stages (${traceRows.length}):`,
         ...traceRows.map(
           (row) =>
-            `  - [${row.stage}] status=${row.status} duration_ms=${Math.round(row.duration_ms)} :: ${row.message}`,
+            `  - [${row.stage}] status=${row.status} duration_ms=${Math.round(row.duration_ms)}${row.code ? ` code=${row.code}` : ""}${row.error_kind ? ` error_kind=${row.error_kind}` : ""} :: ${row.message}`,
         ),
         `total_trace_ms: ${Math.round(totalTraceMs)}`,
       ].join("\n")
@@ -551,13 +551,30 @@ export function DevStudio({
         <div role="alert" data-testid="dev-error-banner" className="status-banner error">
           <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
           <div>
-            <strong>Không thể hoàn tất lượt chạy thử ({runState.error.code})</strong>
-            <p style={{ margin: "4px 0 0" }}>
+            <div className="source-tag-group" style={{ marginBottom: "4px" }}>
+              <strong>Không thể hoàn tất lượt chạy thử ({runState.error.code})</strong>
+              {runState.error.error_kind && (
+                <span
+                  className="meta-badge contradicted"
+                  data-testid="dev-error-kind"
+                  translate="no"
+                >
+                  error_kind: {runState.error.error_kind}
+                </span>
+              )}
+              {runState.error.stage && (
+                <span className="meta-badge ttl" translate="no">
+                  giai đoạn: {runState.error.stage}
+                </span>
+              )}
+            </div>
+            <p style={{ margin: 0 }}>
               {runState.localValidationMessage
                 ?? formatErrorMessage(
                   runState.error.code,
                   runState.error.message,
                   runState.submittedByok || runState.error.code === "byok_required",
+                  runState.error.error_kind,
                 )}
             </p>
           </div>

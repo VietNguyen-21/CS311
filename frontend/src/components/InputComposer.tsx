@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { FormEvent } from "react";
 import type { CrawlMode, OutputLanguage, OriginType } from "../api/types.ts";
 import {
+  DEFAULT_TOP_K,
   buildBriefRequest,
   parseCommaList,
 } from "../lib/requestBuilder.ts";
@@ -50,7 +51,7 @@ const INITIAL_DRAFT: ComposerDraft = {
   crawlMode: "fetch",
   interestsText: "RAG, LLM evaluation",
   excludedText: "",
-  topK: 10,
+  topK: DEFAULT_TOP_K,
   days: 7,
   outputLanguage: "vi",
 };

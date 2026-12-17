@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { buildBriefRequest, INITIAL_DEV_OPTIONS, parseCommaList } from "../src/lib/requestBuilder.ts";
+import {
+  buildBriefRequest,
+  DEFAULT_TOP_K,
+  INITIAL_DEV_OPTIONS,
+  parseCommaList,
+} from "../src/lib/requestBuilder.ts";
 import type { BriefDraft } from "../src/lib/requestBuilder.ts";
 
 const draft: BriefDraft = {
@@ -9,7 +14,7 @@ const draft: BriefDraft = {
   description: "  ",
   contentKinds: [],
   languagesText: "",
-  topK: 10,
+  topK: DEFAULT_TOP_K,
   days: 7,
   outputLanguage: "en",
 };
@@ -52,7 +57,45 @@ it("normalizes the request and omits disabled developer overrides", () => {
     request: {
       profile: { interests: ["RAG", "An toàn"], filters: { content_kinds: ["abstract"], languages: ["vi", "en"] } },
       inputs: [{ origin_type: "paste", text: "Nguồn kiểm chứng" }],
-      options: { top_k: 10, days: 7, language: "en" },
+      options: { top_k: 5, days: 7, language: "en" },
+    },
+  });
+});
+
+it("defaults to top_k=5 and single-agent, single-round Dev Studio options", () => {
+  expect(DEFAULT_TOP_K).toBe(5);
+  expect(INITIAL_DEV_OPTIONS).toMatchObject({
+    enabled: false,
+    multi_agent: false,
+    max_rounds: 1,
+  });
+
+  const devBuilt = buildBriefRequest({
+    ...draft,
+    devOptions: { ...INITIAL_DEV_OPTIONS, enabled: true },
+  });
+  expect(devBuilt).toMatchObject({
+    request: {
+      options: {
+        top_k: 5,
+        multi_agent: false,
+        max_rounds: 1,
+      },
+    },
+  });
+
+  const overridden = buildBriefRequest({
+    ...draft,
+    topK: 20,
+    devOptions: { ...INITIAL_DEV_OPTIONS, enabled: true, multi_agent: true, max_rounds: 2 },
+  });
+  expect(overridden).toMatchObject({
+    request: {
+      options: {
+        top_k: 20,
+        multi_agent: true,
+        max_rounds: 2,
+      },
     },
   });
 });

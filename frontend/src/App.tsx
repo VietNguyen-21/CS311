@@ -28,6 +28,7 @@ import type { SupabaseAuthState } from "./lib/supabaseAuth.ts";
 import { useAccountSync } from "./lib/useAccountSync.ts";
 import { useRunSession } from "./lib/useRunSession.ts";
 import {
+  DEFAULT_TOP_K,
   INITIAL_DEV_OPTIONS,
   MAX_WEB_SOURCES,
   buildBriefRequest,
@@ -473,7 +474,7 @@ function AccountWorkspace({
       profileFilters: activeProfile.filters,
       contentKinds: [],
       languagesText: "",
-      topK: 10,
+      topK: DEFAULT_TOP_K,
       days,
       outputLanguage: language,
       devOptions: studioRun?.options,
@@ -785,7 +786,12 @@ function AccountWorkspace({
                             </div>
                             <p style={{ margin: 0 }}>
                               {runState.localValidationMessage
-                                ?? formatErrorMessage(runState.error.code, runState.error.message)}
+                                ?? formatErrorMessage(
+                                  runState.error.code,
+                                  runState.error.message,
+                                  false,
+                                  runState.error.error_kind,
+                                )}
                             </p>
                           </div>
                         </div>

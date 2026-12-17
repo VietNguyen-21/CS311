@@ -14,6 +14,7 @@ import { validateModelId } from "./llmProviders.ts";
 import { formatCount, MISSING_SOURCES_MESSAGE } from "./messages.ts";
 import { validateWebUrl } from "./urls.ts";
 
+export const DEFAULT_TOP_K = 5;
 export const MAX_PASTE_TEXT_CHARS = 200_000;
 export const MAX_PASTE_ARTICLES = 50;
 export const MAX_UPLOAD_FILES = 10;
@@ -95,8 +96,8 @@ export const INITIAL_DEV_OPTIONS: DevOptionsDraft = {
   deduplicate: true,
   history: true,
   routing: true,
-  multi_agent: true,
-  max_rounds: 2,
+  multi_agent: false,
+  max_rounds: 1,
   candidate_k: 20,
   as_of: "",
 };

@@ -990,3 +990,85 @@ it("uses natural Vietnamese headings and explanations without SSRF or 0-based ja
     checkClean(screen.getByTestId("dev-studio-workspace").textContent ?? "");
   }
 });
+
+it("sends default top_k=5 in User UI and defaults InputComposer top_k to 5 with range 1-20", async () => {
+  const { runs } = mockApi(true);
+  render(<App />);
+  await submit();
+  const userRequest = JSON.parse(String(runs.mock.calls[0][0].body)) as BriefRequest;
+  expect(userRequest.options?.top_k).toBe(5);
+
+  await openDev();
+  click("dev-tab-inputs");
+  const topKInput = screen.getByLabelText("top_k (1–20)") as HTMLInputElement;
+  expect([topKInput.value, topKInput.min, topKInput.max]).toEqual(["5", "1", "20"]);
+  fireEvent.change(screen.getByLabelText("Nội dung văn bản nguồn"), { target: { value: pasteText } });
+  click("dev-submit-inputs-btn");
+  await waitFor(() => expect(runs).toHaveBeenCalledTimes(2));
+  const devRequest = JSON.parse(String(runs.mock.calls[1][0].body)) as BriefRequest;
+  expect(devRequest.options?.top_k).toBe(5);
+});
+
+it("shows localized error_kind messaging in User UI and renders raw error_kind as plain text only in Dev Studio", async () => {
+  const rateLimitSse = encodeFrames([
+    ["error", {
+      error: {
+        code: "provider_error",
+        message: "Rate limit hit.",
+        stage: "writer",
+        error_kind: "rate_limit",
+      },
+    }],
+    ["done", { status: "failed", duration_ms: 25 }],
+  ]);
+  const xssKindSse = encodeFrames([
+    ["error", {
+      error: {
+        code: "provider_error",
+        message: "Custom failure.",
+        stage: "verifier",
+        error_kind: "<img src=x onerror=alert(1)>",
+      },
+    }],
+    ["done", { status: "failed", duration_ms: 25 }],
+  ]);
+  const traceResult = makeResult();
+  traceResult.trace = [{
+    stage: "writer",
+    status: "failed",
+    message: "Provider throttled",
+    duration_ms: 42,
+    timestamp: traceResult.created_at,
+    code: "provider_error",
+    error_kind: "rate_limit",
+  }];
+
+  mockApi(true, vi.fn()
+    .mockImplementationOnce(() => new Response(rateLimitSse))
+    .mockImplementationOnce(() => new Response(rateLimitSse))
+    .mockImplementationOnce(() => new Response(xssKindSse))
+    .mockImplementationOnce(() => new Response(sseForResult(traceResult))));
+
+  render(<App />);
+  click("synthesize-btn");
+  const userBanner = await screen.findByTestId("error-banner");
+  expect(userBanner.textContent).toContain("giới hạn tốc độ (429)");
+  expect(userBanner.textContent).not.toContain("rate_limit");
+  expect(screen.queryByTestId("dev-error-kind")).toBeNull();
+
+  await openDev();
+  click("dev-quick-run-btn");
+  const devBanner = await screen.findByTestId("dev-error-banner");
+  expect(devBanner.textContent).toContain("giới hạn tốc độ (429)");
+  expect(screen.getByTestId("dev-error-kind").textContent).toContain("rate_limit");
+
+  click("dev-quick-run-btn");
+  await waitFor(() =>
+    expect(screen.getByTestId("dev-error-kind").textContent).toContain("<img src=x onerror=alert(1)>"),
+  );
+  expect(screen.getByTestId("dev-error-banner").querySelector("img")).toBeNull();
+
+  await submit("dev-quick-run-btn");
+  click("dev-tab-trace");
+  expect(screen.getByTestId("dev-trace-pre").textContent).toContain("error_kind=rate_limit");
+});

@@ -53,6 +53,19 @@ export function sourceOverflowMessage(limit: number): string {
   return `Bản tin sẽ dùng ${limit} nguồn đang bật đầu tiên. Tắt bớt nguồn trong kho nguồn để chọn đúng những nguồn bạn muốn dùng.`;
 }
 
+const PROVIDER_ERROR_KIND_MESSAGES: Record<string, string> = {
+  rate_limit:
+    "Nhà cung cấp LLM đang giới hạn tốc độ (429). Vui lòng thử lại sau ít phút hoặc giảm số bài.",
+  timeout:
+    "Nhà cung cấp LLM phản hồi quá thời gian chờ. Vui lòng thử lại sau ít phút hoặc giảm số bài.",
+  schema_error:
+    "Phản hồi từ nhà cung cấp LLM không đúng định dạng cấu trúc yêu cầu. Vui lòng thử lại.",
+  http_error:
+    "Lỗi kết nối hoặc phản hồi HTTP từ nhà cung cấp LLM. Vui lòng thử lại sau ít phút.",
+  budget:
+    "Lượt xử lý đã vượt giới hạn số lần gọi AI cho phép. Hãy giảm số bài hoặc thử lại sau.",
+};
+
 const BYOK_ERROR_MESSAGES: Record<string, string> = {
   byok_required:
     "Để trích xuất bằng LLM, hãy nhập khóa API trong cấu hình BYOK hoặc chuyển sang tải trực tiếp.",
@@ -209,7 +222,18 @@ function resolveKnownWarning(code: string, message: string): DisplayWarning | nu
   return null;
 }
 
-export function formatErrorMessage(code: string, serverMessage?: string, useByokAdvice = false): string {
+export function formatErrorMessage(
+  code: string,
+  serverMessage?: string,
+  useByokAdvice = false,
+  errorKind?: string | null,
+): string {
+  if (code === "provider_error" && errorKind) {
+    const kindMessage = PROVIDER_ERROR_KIND_MESSAGES[errorKind];
+    if (kindMessage) {
+      return kindMessage;
+    }
+  }
   const mapped = (useByokAdvice ? BYOK_ERROR_MESSAGES[code] : undefined) ?? ERROR_MESSAGES[code];
   if (mapped) {
     return mapped;
