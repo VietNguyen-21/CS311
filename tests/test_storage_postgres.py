@@ -189,6 +189,26 @@ def test_reader_lists_shared_sources_with_reader_role(connection, monkeypatch):
     assert params == (None,)
 
 
+def test_reader_coverage_and_table_counts_use_only_the_aggregate_queries(connection, monkeypatch):
+    source_id = "3f274e15-2714-4d04-bc72-f8b2ebb544db"
+    monkeypatch.setattr(connection, "fetchall", lambda: [
+        (source_id, "Shared feed", "rss", "https://example.org/feed", 2, 1, NOW, NOW, None, None),
+    ])
+    monkeypatch.setattr(connection, "fetchone", lambda: (12, 6, 3, 5, 4, 2))
+    with SupabasePostgresRepository.connect(DSN, scope="reader") as repo:
+        source, = repo.corpus_stats(NOW)
+        assert source.source_id == source_id and source.status == "healthy"
+        assert repo.table_counts() == {
+            "articles": 12, "sources": 6, "runs": 3, "crawl_cache": 5, "feedback": 4, "profiles": 2,
+        }
+    [(coverage_role, (query, params)), (counts_role, counts_query)] = connection.transactions
+    assert coverage_role == counts_role == ("set local role veribrief_reader", None)
+    assert "left join public.articles as a on a.owner_id is null" in query
+    assert "from public.sources as s" in query and "where s.owner_id is null" in query
+    assert params == (NOW, NOW)
+    assert counts_query == ("select * from public.veribrief_table_counts()", ())
+
+
 def test_article_values_and_run_payload_are_bound_parameters(connection):
     title = "Solar'; drop table articles; --"
     url = "https://example.org/article"
