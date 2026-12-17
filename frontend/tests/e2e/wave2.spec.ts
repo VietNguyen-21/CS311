@@ -32,9 +32,11 @@ const savedRun: RunSummary = {
   contradicted_count: 1,
 };
 
-usePageChecks(test);
+usePageChecks(test, [503]);
 
-async function mockAuth(page: Page, appURL: string) {
+async function mockAuth(page: Page, appURL: string, account = {
+  id: "21f800cb-bdfa-4a74-a4fa-c0de07653b43", email, accessToken,
+}) {
   await page.route("https://wave2.invalid/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -51,8 +53,8 @@ async function mockAuth(page: Page, appURL: string) {
         expect(url.searchParams.get("redirect_to")).toBe(`${appURL}/`);
         return route.fulfill({ json: {}, headers });
       case "/auth/v1/user":
-        expect(request.headers().authorization).toBe(authorization);
-        return route.fulfill({ json: { id: "21f800cb-bdfa-4a74-a4fa-c0de07653b43", email }, headers });
+        expect(request.headers().authorization).toBe(`Bearer ${account.accessToken}`);
+        return route.fulfill({ json: { id: account.id, email: account.email }, headers });
       case "/auth/v1/logout":
         expect(request.method()).toBe("POST");
         expect(request.headers().authorization).toBe(authorization);
@@ -64,6 +66,74 @@ async function mockAuth(page: Page, appURL: string) {
   await page.route("**/api/health", (route) =>
     route.fulfill({ json: { ...health(false), auth: { enabled: true } } }));
 }
+
+function magicLink(token = accessToken) {
+  return `/?callback=1#${new URLSearchParams({
+    access_token: token, refresh_token: refreshToken,
+    expires_in: "3600", token_type: "bearer", type: "magiclink",
+  })}`;
+}
+
+test("switching accounts clears private account state while the new profile loads", async ({ page, context, baseURL }) => {
+  const nextAccount = { id: "31f800cb-bdfa-4a74-a4fa-c0de07653b43",
+    email: "next@example.invalid", accessToken: "next-account-fixture" };
+  await mockAuth(page, baseURL!);
+  let finishNext!: () => void;
+  const pendingNext = new Promise<void>((resolve) => { finishNext = resolve; });
+  let finishPrevious!: () => void;
+  const pendingPrevious = new Promise<void>((resolve) => { finishPrevious = resolve; });
+  await context.route("**/api/me/**", async (route) => {
+    if (route.request().headers().authorization === `Bearer ${nextAccount.accessToken}`) {
+      await pendingNext;
+      await route.fulfill({ status: 503, json: { code: "storage_unavailable" } }).catch(() => {});
+      return;
+    }
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (url.searchParams.has("cursor") || route.request().method() === "POST") {
+      await pendingPrevious;
+      await route.fulfill({ json: path.endsWith("/sources") ? personalSource
+        : { items: [{ ...savedRun, run_id: "run_prior_page" }], next_cursor: null } }).catch(() => {});
+      return;
+    }
+    await route.fulfill({ json: path.endsWith("/profile") ? [personalProfile]
+      : path.endsWith("/sources") ? [personalSource] : { items: [savedRun], next_cursor: "previous-page" } });
+  });
+  const other = await context.newPage();
+  await mockAuth(other, baseURL!, nextAccount);
+  try {
+    await page.goto(magicLink());
+    await railClick(page, "rail-nav-sources");
+    await expect(page.getByText(personalSource.name, { exact: true })).toBeVisible();
+    const saving = page.waitForRequest((request) => request.method() === "POST" && request.url().endsWith("/api/me/sources"));
+    await page.getByTestId(`toggle-source-me-${personalSource.id}`).click();
+    await saving;
+    await railClick(page, "rail-nav-profile");
+    await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
+    const paging = page.waitForRequest((request) => new URL(request.url()).searchParams.has("cursor"));
+    await page.getByTestId("server-history-load-more").click();
+    await paging;
+    await railClick(page, "rail-nav-sources");
+    await other.goto(magicLink(nextAccount.accessToken));
+    await expect(page.getByTestId("rail-account-btn")).toHaveAttribute("aria-label", /next@example.invalid/);
+    await railClick(page, "rail-account-btn");
+    await expect(page.getByTestId("auth-user-email")).toHaveText(nextAccount.email);
+    await page.keyboard.press("Escape");
+    await expect(page.getByText(personalSource.name, { exact: true })).toHaveCount(0);
+    finishPrevious();
+    await railClick(page, "rail-nav-profile");
+    await expect(page.getByText(personalProfile.name, { exact: true })).toHaveCount(0);
+    finishNext();
+    await expect(page.getByTestId("profile-sync-error")).toBeVisible();
+    await expect(page.getByText(personalProfile.name, { exact: true })).toHaveCount(0);
+    await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
+    await expect(page.getByTestId("server-history-item-run_prior_page")).toHaveCount(0);
+  } finally {
+    finishPrevious();
+    finishNext();
+    await other.close();
+  }
+});
 
 async function mockAccount(page: Page) {
   let profile = personalProfile;

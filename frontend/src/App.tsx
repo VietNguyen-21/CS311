@@ -24,6 +24,7 @@ import { formatErrorMessage, MISSING_SOURCES_MESSAGE } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
 import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
 import { useSupabaseAuth } from "./lib/supabaseAuth.ts";
+import type { SupabaseAuthState } from "./lib/supabaseAuth.ts";
 import { useAccountSync } from "./lib/useAccountSync.ts";
 import { useRunSession } from "./lib/useRunSession.ts";
 import {
@@ -61,6 +62,38 @@ const NAV_HEADERS: Record<UserNavTab, { eyebrow: string; title: string }> = {
 export function App() {
   const [healthState, setHealthState] = useState<HealthState>({ kind: "loading" });
   const [theme, setTheme] = useState<"light" | "dark">("light");
+  const [activeNav, setActiveNav] = useState<UserNavTab>("brief");
+  const health = healthState.kind === "ready" ? healthState.health : null;
+  const auth = useSupabaseAuth(health?.auth?.enabled !== false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getHealth(controller.signal)
+      .then((health) => {
+        if (!controller.signal.aborted) setHealthState({ kind: "ready", health });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || isAbortError(error)) return;
+        const message = error instanceof ApiError
+          ? formatErrorMessage(error.code, error.message)
+          : "Không thể kết nối tới máy chủ kiểm chứng (/api/health).";
+        setHealthState({ kind: "error", message });
+      });
+    return () => controller.abort();
+  }, []);
+
+  return <AccountWorkspace key={auth.user?.id ?? "anonymous"}
+    {...{ auth, healthState, theme, setTheme, activeNav, setActiveNav }} />;
+}
+
+function AccountWorkspace({ auth, healthState, theme, setTheme, activeNav, setActiveNav }: {
+  auth: SupabaseAuthState;
+  healthState: HealthState;
+  theme: "light" | "dark";
+  setTheme: (theme: "light" | "dark") => void;
+  activeNav: UserNavTab;
+  setActiveNav: (tab: UserNavTab) => void;
+}) {
   const [themeAnim, setThemeAnim] = useState<"none" | "to-night" | "to-day">("none");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
@@ -69,7 +102,6 @@ export function App() {
       : false,
   );
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
-  const [activeNav, setActiveNav] = useState<UserNavTab>("brief");
   const [isDevOpen, setIsDevOpen] = useState(false);
 
   const [profiles, setProfiles] = useState<UserProfile[]>(createInitialProfiles);
@@ -96,15 +128,13 @@ export function App() {
   const health = healthState.kind === "ready" ? healthState.health : null;
   const devMode = health?.dev_mode === true;
   const serverAiUnavailable = health !== null && !isServerAiAvailable(health);
-  const serverAuthAllowed = health?.auth?.enabled !== false;
-  const auth = useSupabaseAuth(serverAuthAllowed);
   const isSignedIn = auth.status === "signed_in" && auth.user !== null;
   const accountId = isSignedIn ? auth.user?.id ?? null : null;
-  const accountGeneration = useRef(0);
-
+  const accountActive = useRef(false);
   useLayoutEffect(() => {
-    accountGeneration.current += 1;
-  }, [accountId]);
+    accountActive.current = true;
+    return () => { accountActive.current = false; };
+  }, []);
 
   const workspace = isDevOpen && devMode ? "dev" : "user";
   const workspaceRef = useRef(workspace);
@@ -167,21 +197,18 @@ export function App() {
     [],
   );
 
-  const handleResetLocalData = useCallback(() => {
-    const defaults = createInitialProfiles();
-    setProfiles(defaults);
-    setActiveProfileId(defaults[0]?.id ?? "ai-rag");
-    setSources(createInitialSources());
-  }, []);
+  const getAccountToken = useCallback(
+    () => accountId ? auth.getAccessToken(accountId) : Promise.resolve(null),
+    [auth.getAccessToken, accountId],
+  );
 
   const accountSync = useAccountSync({
     signedIn: isSignedIn,
     userId: accountId,
-    getAccessToken: auth.getAccessToken,
+    getAccessToken: getAccountToken,
     onProfilesHydrated: handleProfilesHydrated,
     onSourcesHydrated: handleSourcesHydrated,
     onSourceServerIdLinked: handleSourceServerIdLinked,
-    onResetLocalData: handleResetLocalData,
     onNotify: notifyUser,
   });
 
@@ -237,26 +264,6 @@ export function App() {
       setAuthModalOpen(false);
     }
   }, [auth.enabled, authModalOpen]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    getHealth(controller.signal)
-      .then((health) => {
-        if (!controller.signal.aborted) {
-          setHealthState({ kind: "ready", health });
-        }
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) return;
-        const message =
-          error instanceof ApiError
-            ? formatErrorMessage(error.code, error.message)
-            : "Không thể kết nối tới máy chủ kiểm chứng (/api/health).";
-        setHealthState({ kind: "error", message });
-      });
-
-    return () => controller.abort();
-  }, []);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -432,9 +439,8 @@ export function App() {
   };
 
   const handleRestoreServerRun = async (runId: string) => {
-    const generation = accountGeneration.current;
     const detail = await accountSync.openServerRun(runId);
-    if (!detail || accountGeneration.current !== generation) return;
+    if (!detail || !accountActive.current || workspaceRef.current !== "user") return;
     userSession.restoreBriefResult(detail, USER_DEFAULT_ENGINE_LABEL);
     setIsDevOpen(false);
     setActiveNav("brief");

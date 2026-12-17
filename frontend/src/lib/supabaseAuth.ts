@@ -1,5 +1,5 @@
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 export interface AuthUser {
   id: string;
@@ -15,7 +15,7 @@ export interface SupabaseAuthState {
   status: AuthStatus;
   user: AuthUser | null;
   accessToken: string | null;
-  getAccessToken: () => Promise<string | null>;
+  getAccessToken: (userId: string) => Promise<string | null>;
   sendMagicLink: (email: string) => Promise<MagicLinkOutcome>;
   signOut: () => Promise<void>;
 }
@@ -113,18 +113,12 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
   const [status, setStatus] = useState<AuthStatus>(() => (enabled ? "loading" : "disabled"));
   const [user, setUser] = useState<AuthUser | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(null);
-  const tokenRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    tokenRef.current = accessToken;
-  }, [accessToken]);
 
   useEffect(() => {
     if (!enabled) {
       setStatus("disabled");
       setUser(null);
       setAccessToken(null);
-      tokenRef.current = null;
       return;
     }
 
@@ -137,7 +131,6 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
       const next = extractSessionState(session);
       setUser(next.user);
       setAccessToken(next.accessToken);
-      tokenRef.current = next.accessToken;
       setStatus(next.user ? "signed_in" : "signed_out");
     };
 
@@ -148,20 +141,24 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
           setStatus("disabled");
           setUser(null);
           setAccessToken(null);
-          tokenRef.current = null;
           return;
         }
+        let receivedAuthEvent = false;
         const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
+          receivedAuthEvent = true;
           applySession(session);
         });
         unsubscribe = () => listener.subscription.unsubscribe();
-        return client.auth.getSession().then(({ data }) => applySession(data.session));
+        return client.auth.getSession().then(({ data }) => {
+          if (!receivedAuthEvent) applySession(data.session);
+        }, () => {
+          if (!receivedAuthEvent) applySession(null);
+        });
       })
       .catch(() => {
         if (!active) return;
         setUser(null);
         setAccessToken(null);
-        tokenRef.current = null;
         setStatus("signed_out");
       });
 
@@ -171,17 +168,14 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
     };
   }, [enabled]);
 
-  const getAccessToken = useCallback(async (): Promise<string | null> => {
+  const getAccessToken = useCallback(async (userId: string): Promise<string | null> => {
     if (!enabled) return null;
-    const client = await getSupabaseClient();
-    if (!client) return null;
     try {
-      const { data } = await client.auth.getSession();
-      const token = data.session?.access_token ?? null;
-      tokenRef.current = token;
-      return token;
+      const client = await getSupabaseClient();
+      const session = (await client?.auth.getSession())?.data.session;
+      return session?.user.id === userId ? session.access_token : null;
     } catch {
-      return tokenRef.current;
+      return null;
     }
   }, [enabled]);
 
@@ -230,7 +224,6 @@ export function useSupabaseAuth(serverAuthAllowed: boolean): SupabaseAuthState {
     }
     setUser(null);
     setAccessToken(null);
-    tokenRef.current = null;
     setStatus(enabled ? "signed_out" : "disabled");
   }, [enabled]);
 

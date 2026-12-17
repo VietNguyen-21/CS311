@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   ApiError,
   createMySource,
@@ -27,7 +27,6 @@ export interface AccountSyncOptions {
   onProfilesHydrated: (profiles: UserProfile[]) => void;
   onSourcesHydrated: (sources: FollowedSource[]) => void;
   onSourceServerIdLinked: (localId: string, serverSource: PersonalSource) => void;
-  onResetLocalData: () => void;
   onNotify: (message: string) => void;
 }
 
@@ -174,7 +173,6 @@ export function useAccountSync({
   onProfilesHydrated,
   onSourcesHydrated,
   onSourceServerIdLinked,
-  onResetLocalData,
   onNotify,
 }: AccountSyncOptions): AccountSyncState {
   const [syncing, setSyncing] = useState(false);
@@ -187,14 +185,22 @@ export function useAccountSync({
   const [restoringRunId, setRestoringRunId] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const wasSignedInRef = useRef(false);
+  const scopeRef = useRef<AbortController | null>(null);
   const runsAbortRef = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const scope = new AbortController();
+    scopeRef.current = scope;
+    return () => {
+      scopeRef.current = null;
+      scope.abort();
+      runsAbortRef.current?.abort();
+    };
+  }, [userId]);
   const callbacksRef = useRef({
     getAccessToken,
     onProfilesHydrated,
     onSourcesHydrated,
     onSourceServerIdLinked,
-    onResetLocalData,
     onNotify,
   });
   callbacksRef.current = {
@@ -202,30 +208,12 @@ export function useAccountSync({
     onProfilesHydrated,
     onSourcesHydrated,
     onSourceServerIdLinked,
-    onResetLocalData,
     onNotify,
   };
 
   useEffect(() => {
-    if (!signedIn || !userId) {
-      runsAbortRef.current?.abort();
-      runsAbortRef.current = null;
-      setSyncing(false);
-      setSyncError(null);
-      setServerRuns([]);
-      setNextCursor(null);
-      setLoadingRuns(false);
-      setLoadingMoreRuns(false);
-      setRunsError(null);
-      setRestoringRunId(null);
-      if (wasSignedInRef.current) {
-        wasSignedInRef.current = false;
-        callbacksRef.current.onResetLocalData();
-      }
-      return;
-    }
-
-    wasSignedInRef.current = true;
+    const scope = scopeRef.current;
+    if (!signedIn || !userId || !scope) return;
     const controller = new AbortController();
     setSyncing(true);
     setSyncError(null);
@@ -235,7 +223,7 @@ export function useAccountSync({
     void (async () => {
       try {
         const token = await callbacksRef.current.getAccessToken();
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || scope.signal.aborted) return;
         if (!token) {
           setSyncing(false);
           setLoadingRuns(false);
@@ -248,7 +236,7 @@ export function useAccountSync({
           getMyRuns(token, { limit: 20 }, controller.signal),
         ]);
 
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || scope.signal.aborted) return;
 
         let firstSyncError: string | null = null;
         if (profilesRes.status === "fulfilled") {
@@ -281,7 +269,7 @@ export function useAccountSync({
 
         setSyncError(firstSyncError);
       } finally {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && !scope.signal.aborted) {
           setSyncing(false);
           setLoadingRuns(false);
         }
@@ -318,7 +306,7 @@ export function useAccountSync({
         if (controller.signal.aborted || isAbortError(error)) return;
         setRunsError(formatAccountError(error, "Không thể tải lịch sử phiên từ máy chủ."));
       } finally {
-        if (runsAbortRef.current === controller) {
+        if (!controller.signal.aborted && runsAbortRef.current === controller) {
           runsAbortRef.current = null;
           setLoadingRuns(false);
         }
@@ -327,13 +315,15 @@ export function useAccountSync({
   }, [signedIn]);
 
   const loadMoreRuns = useCallback(async () => {
-    if (!signedIn || !nextCursor || loadingMoreRuns) return;
+    const signal = scopeRef.current?.signal;
+    if (!signal || !signedIn || !nextCursor || loadingMoreRuns) return;
     setLoadingMoreRuns(true);
     setRunsError(null);
     try {
       const token = await callbacksRef.current.getAccessToken();
-      if (!token) return;
-      const page = await getMyRuns(token, { limit: 20, cursor: nextCursor });
+      if (!token || signal.aborted) return;
+      const page = await getMyRuns(token, { limit: 20, cursor: nextCursor }, signal);
+      if (signal.aborted) return;
       setServerRuns((prev) => {
         const existing = new Set(prev.map((item) => item.run_id));
         const fresh = page.items.filter((item) => !existing.has(item.run_id));
@@ -341,22 +331,24 @@ export function useAccountSync({
       });
       setNextCursor(page.next_cursor);
     } catch (error: unknown) {
-      if (!isAbortError(error)) {
+      if (!signal.aborted && !isAbortError(error)) {
         setRunsError(formatAccountError(error, "Không thể tải thêm lịch sử phiên."));
       }
     } finally {
-      setLoadingMoreRuns(false);
+      if (!signal.aborted) setLoadingMoreRuns(false);
     }
   }, [signedIn, nextCursor, loadingMoreRuns]);
 
   const openServerRun = useCallback(
     async (runId: string): Promise<BriefResult | null> => {
-      if (!signedIn) return null;
+      const signal = scopeRef.current?.signal;
+      if (!signal || !signedIn) return null;
       setRestoringRunId(runId);
       try {
         const token = await callbacksRef.current.getAccessToken();
-        if (!token) return null;
-        const detail = await getMyRunDetail(token, runId);
+        if (!token || signal.aborted) return null;
+        const detail = await getMyRunDetail(token, runId, signal);
+        if (signal.aborted) return null;
         if ("items" in detail && detail.status === "completed") {
           return detail;
         }
@@ -365,14 +357,14 @@ export function useAccountSync({
         );
         return null;
       } catch (error: unknown) {
-        if (!isAbortError(error)) {
+        if (!signal.aborted && !isAbortError(error)) {
           callbacksRef.current.onNotify(
             formatAccountError(error, "Không thể mở lại bản tin đã lưu từ máy chủ."),
           );
         }
         return null;
       } finally {
-        setRestoringRunId((current) => (current === runId ? null : current));
+        if (!signal.aborted) setRestoringRunId((current) => (current === runId ? null : current));
       }
     },
     [signedIn],
@@ -380,7 +372,8 @@ export function useAccountSync({
 
   const syncProfile = useCallback(
     async (profile: UserProfile): Promise<void> => {
-      if (!signedIn) return;
+      const signal = scopeRef.current?.signal;
+      if (!signal || !signedIn) return;
       if (profile.interests.length === 0) {
         callbacksRef.current.onNotify(
           "Cần ít nhất 1 chủ đề quan tâm để đồng bộ hồ sơ lên tài khoản.",
@@ -389,17 +382,17 @@ export function useAccountSync({
       }
       try {
         const token = await callbacksRef.current.getAccessToken();
-        if (!token) return;
+        if (!token || signal.aborted) return;
         await putMyProfile(token, {
           id: profile.id,
           name: profile.name,
           interests: profile.interests,
           excluded_topics: profile.excludes,
           description: profile.desc,
-        });
-        setSyncError(null);
+        }, signal);
+        if (!signal.aborted) setSyncError(null);
       } catch (error: unknown) {
-        if (!isAbortError(error)) {
+        if (!signal.aborted && !isAbortError(error)) {
           const message = formatAccountError(error, "Không thể đồng bộ hồ sơ lên máy chủ.");
           setSyncError(message);
           callbacksRef.current.onNotify(message);
@@ -412,21 +405,24 @@ export function useAccountSync({
   const syncSourceUpsert = useCallback(
     async (source: FollowedSource, enabled: boolean): Promise<boolean> => {
       if (!signedIn) return true;
+      const signal = scopeRef.current?.signal;
+      if (!signal) return false;
       try {
         const token = await callbacksRef.current.getAccessToken();
-        if (!token) return false;
+        if (!token || signal.aborted) return false;
         const saved = await createMySource(token, {
           kind: source.kind,
           locator: source.locator,
           name: source.name,
           enabled,
           ...(source.retentionHours ? { retention_hours: source.retentionHours } : {}),
-        });
+        }, signal);
+        if (signal.aborted) return false;
         callbacksRef.current.onSourceServerIdLinked(source.id, saved);
         setSyncError(null);
         return true;
       } catch (error: unknown) {
-        if (!isAbortError(error)) {
+        if (!signal.aborted && !isAbortError(error)) {
           const message = formatAccountError(error, "Không thể lưu nguồn tin lên tài khoản.");
           setSyncError(message);
           callbacksRef.current.onNotify(message);
@@ -440,14 +436,17 @@ export function useAccountSync({
   const syncSourceDelete = useCallback(
     async (source: FollowedSource): Promise<boolean> => {
       if (!signedIn || !source.serverId) return true;
+      const signal = scopeRef.current?.signal;
+      if (!signal) return false;
       try {
         const token = await callbacksRef.current.getAccessToken();
-        if (!token) return false;
-        await deleteMySource(token, source.serverId);
+        if (!token || signal.aborted) return false;
+        await deleteMySource(token, source.serverId, signal);
+        if (signal.aborted) return false;
         setSyncError(null);
         return true;
       } catch (error: unknown) {
-        if (!isAbortError(error)) {
+        if (!signal.aborted && !isAbortError(error)) {
           const message = formatAccountError(error, "Không thể xóa nguồn tin trên máy chủ.");
           setSyncError(message);
           callbacksRef.current.onNotify(message);
