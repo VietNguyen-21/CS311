@@ -83,7 +83,7 @@ def _llm_health(dev: bool) -> dict:
         return {"server_ai": default == "local" or credentials is not None}
     model = credentials.llm_model if credentials is not None else None
     if model is not None and (
-        not config.LLM_MODEL_PATTERN.fullmatch(model) or "://" in model
+        not config.is_server_model_id(model)
         or any(provider.llm_api_key.get_secret_value() in model for provider in providers.values())
     ):
         model = None

@@ -77,6 +77,38 @@ test("ADLC labels a run with missing provider metadata as server default", async
   await expect(page.getByTestId("dev-adlc-panel").getByRole("button", { name: "Mặc định server · local/lsa" })).toBeVisible();
 });
 
+test("Studio hides URL-shaped model labels while preserving the BYOK model header", async ({ page }) => {
+  const urlModel = "https://fixture.invalid/path";
+  const defaultModel = "//fixture.invalid/default";
+  await mockHealth(page, true, { ...configuredStudioLlm, default_model: defaultModel });
+  const runs = await observeRuns(page);
+  await page.route("**/api/byok/probe", (route) => route.fulfill({
+    json: { ok: true, provider_host: "fixture.invalid", model: urlModel, model_listed: true, latency_ms: 5 },
+  }));
+  await gotoWorkbench(page, "light");
+  await railClick(page, "dev-studio-btn");
+  const studio = page.getByTestId("dev-studio-workspace");
+  await expect(page.getByTestId("dev-provider-helper")).toContainText("Gemini");
+  await expect(studio).not.toContainText(defaultModel);
+
+  await openByok(page);
+  await page.getByTestId("byok-api-key-input").fill("fixture-key-for-model-label");
+  await page.getByTestId("byok-model-input").fill(urlModel);
+  const modal = page.getByTestId("byok-modal");
+  await expect(modal).not.toContainText(urlModel);
+  await page.getByTestId("byok-probe-btn").click();
+  await expect(modal).toContainText("Kết nối thành công");
+  await expect(modal).not.toContainText(urlModel);
+  await page.getByTestId("byok-save-btn").click();
+  await expect(page.getByTestId("dev-quick-engine")).toHaveText("Xử lý bằng BYOK · LLM");
+  await expect(page.getByTestId("toast-host")).not.toContainText(urlModel);
+  await page.getByTestId("dev-quick-run-btn").click();
+  await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+  expect(runs[0].headers["x-llm-model"]).toBe(urlModel);
+  await page.getByTestId("dev-tab-adlc").click();
+  await expect(studio).not.toContainText(urlModel);
+});
+
 function expectNoLlmOverrides(run: Awaited<ReturnType<typeof observeRuns>>[number]) {
   expect(run.options).not.toHaveProperty("provider");
   expect(run.options).not.toHaveProperty("model");
@@ -190,7 +222,7 @@ for (const theme of ["light", "dark"] as const) {
       expect(runs[2].options).toMatchObject({ provider: "openai", model: customModel });
       await expect(page.getByTestId("stepper-status-text")).toContainText(`OpenAI · ${customModel}`);
 
-      for (const invalid of ["model with spaces", "a".repeat(101)]) {
+      for (const invalid of ["model with spaces", "a".repeat(101), "https://fixture.invalid/path", "//fixture.invalid/path"]) {
         await model.fill(invalid);
         await expect(model).toHaveAttribute("aria-invalid", "true");
         await expect(page.getByTestId("dev-model-error")).toBeVisible();

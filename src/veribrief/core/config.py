@@ -21,6 +21,10 @@ _SERVER_PROVIDERS = {
 }
 
 
+def is_server_model_id(model: str) -> bool:
+    return bool(LLM_MODEL_PATTERN.fullmatch(model)) and "://" not in model and not model.startswith("//")
+
+
 class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid")
     llm_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))

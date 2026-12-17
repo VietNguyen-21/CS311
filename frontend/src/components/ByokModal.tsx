@@ -2,6 +2,7 @@ import { Eye, EyeOff, Loader2, PlugZap, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import { ApiError, probeByok } from "../api/client.ts";
+import { MODEL_ID_RE, modelIdForLabel } from "../lib/llmProviders.ts";
 import { isAbortError } from "../api/sse.ts";
 import type { ByokConfig } from "../api/types.ts";
 import { formatErrorMessage, formatProbeResult } from "../lib/messages.ts";
@@ -58,7 +59,7 @@ function validateByokDraft(draft: ByokConfig, requireKey: boolean): string | nul
     }
   }
 
-  if (model.length > 0 && !/^[A-Za-z0-9._:/-]{1,100}$/.test(model)) {
+  if (model.length > 0 && !MODEL_ID_RE.test(model)) {
     return "Tên Model chỉ chứa ký tự chữ, số hoặc . _ : / - (tối đa 100 ký tự).";
   }
 
@@ -519,7 +520,7 @@ export function ByokModal({
         <div className="article-meta-row">
           <span className="feed-domain" data-testid="byok-mode-summary">
             {mode === "byok"
-              ? `Đang chọn: BYOK (${model.trim() || "mô hình mặc định"}) · Chỉ lưu trong RAM`
+              ? ["Đang chọn: BYOK", modelIdForLabel(model), "Chỉ lưu trong RAM"].filter(Boolean).join(" · ")
               : "Đang chọn: AI Máy chủ (Miễn phí)"}
           </span>
           <button

@@ -4,6 +4,7 @@ import type {
   NodeName,
   OriginType,
 } from "../api/types.ts";
+import { modelIdForLabel } from "./llmProviders.ts";
 
 export const DEFAULT_PIPELINE_NODES: readonly NodeName[] = [
   "ingest",
@@ -316,6 +317,8 @@ export function formatProbeResult(result: ByokProbeResult): {
 } {
   const latency = formatDurationMs(result.latency_ms);
   if (result.ok) {
+    const model = modelIdForLabel(result.model);
+    const provider = model ? `${result.provider_host} · ${model}` : result.provider_host;
     const modelNote =
       result.model_listed === true
         ? "mô hình có trong danh sách"
@@ -324,7 +327,7 @@ export function formatProbeResult(result: ByokProbeResult): {
           : "kết nối sẵn sàng";
     return {
       ok: true,
-      message: `Kết nối thành công tới ${result.provider_host} · ${result.model} (${modelNote}) · ${latency}`,
+      message: `Kết nối thành công tới ${provider} (${modelNote}) · ${latency}`,
     };
   }
   const reasonText =

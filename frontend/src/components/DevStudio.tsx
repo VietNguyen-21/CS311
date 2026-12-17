@@ -10,6 +10,7 @@ import {
   getUnconfiguredRemoteProviders,
   isModelInputDisabled,
   isServerProviderConfigured,
+  modelIdForLabel,
   validateModelId,
 } from "../lib/llmProviders.ts";
 import { formatDurationMs, formatErrorMessage } from "../lib/messages.ts";
@@ -103,7 +104,7 @@ export function DevStudio({
   const modelPlaceholder =
     devOptions.provider === "local" || (devOptions.provider === "" && healthLlm?.default_provider === "local")
       ? "Không áp dụng cho Local"
-      : modelPresets[0] || healthLlm?.default_model || "Mặc định của nhà cung cấp";
+      : modelPresets[0] || modelIdForLabel(healthLlm?.default_model) || "Mặc định của nhà cung cấp";
 
   const modelHelperText = hasByok
     ? "Đang vô hiệu hóa do BYOK đang bật."

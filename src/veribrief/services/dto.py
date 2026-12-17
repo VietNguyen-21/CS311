@@ -16,7 +16,7 @@ from pydantic import (
     model_validator,
 )
 
-from veribrief.core.config import LLM_MODEL_PATTERN, LLMProvider
+from veribrief.core.config import LLMProvider, is_server_model_id
 from veribrief.core.models import (
     Claim,
     ContentKind,
@@ -166,7 +166,7 @@ class BriefOptions(Record):
     @field_validator("model")
     @classmethod
     def valid_model(cls, value: str | None) -> str | None:
-        if value is not None and not LLM_MODEL_PATTERN.fullmatch(value):
+        if value is not None and not is_server_model_id(value):
             raise ValueError("Expected a valid LLM model ID")
         return value
 

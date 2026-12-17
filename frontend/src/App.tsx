@@ -670,7 +670,7 @@ export function App() {
           value={byok}
           onSave={(next) => {
             setByok(next);
-            notifyDev(`Đã áp dụng BYOK (${next.model || "mô hình mặc định"}) trong bộ nhớ phiên.`);
+            notifyDev("Đã bật BYOK cho phiên Dev Studio.");
           }}
           onClear={() => {
             setByok({ apiKey: "" });

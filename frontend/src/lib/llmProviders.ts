@@ -97,11 +97,10 @@ export function getModelPresetsForSelection(
   }
 
   const presets = [...PROVIDER_MODEL_PRESETS[effectiveProvider]];
-  const defaultModel = llm?.default_model?.trim();
+  const defaultModel = modelIdForLabel(llm?.default_model);
   if (
     provider === "" &&
     defaultModel &&
-    MODEL_ID_RE.test(defaultModel) &&
     !presets.includes(defaultModel)
   ) {
     presets.unshift(defaultModel);
@@ -112,10 +111,18 @@ export function getModelPresetsForSelection(
 export function validateModelId(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
+  if (trimmed.includes("://") || trimmed.startsWith("//")) {
+    return "Hãy nhập mã mô hình, chẳng hạn qwen/qwen3.8-27b hoặc llama3:8b.";
+  }
   if (!MODEL_ID_RE.test(trimmed)) {
     return "Model ID chỉ chứa chữ cái, số và các ký tự . _ : / - (1–100 ký tự).";
   }
   return null;
+}
+
+export function modelIdForLabel(raw: string | null | undefined): string {
+  const model = raw?.trim() ?? "";
+  return validateModelId(model) ? "" : model;
 }
 
 export function formatServerDefaultHelper(llm: HealthLlm | undefined): string {
@@ -123,7 +130,7 @@ export function formatServerDefaultHelper(llm: HealthLlm | undefined): string {
     return "Mặc định máy chủ: không có thông tin nhà cung cấp từ /api/health.";
   }
   const provider = llm.default_provider?.trim();
-  const model = llm.default_model?.trim();
+  const model = modelIdForLabel(llm.default_model);
   if (!provider) {
     return "Mặc định máy chủ: Chưa cấu hình.";
   }
@@ -153,7 +160,7 @@ export function resolveStudioRun(
   const model = useOverride && !isModelInputDisabled(provider, llm, false) ? draft.model.trim() : "";
   const options = { ...draft, provider, model };
   if (byok) {
-    return { options, byok, engineLabel: `BYOK · ${byok.model?.trim() || "LLM"}`, unavailable: false };
+    return { options, byok, engineLabel: `BYOK · ${modelIdForLabel(byok.model) || "LLM"}`, unavailable: false };
   }
 
   const destination = provider || llm?.default_provider;
@@ -170,7 +177,7 @@ export function resolveStudioRun(
 
   const name = PROVIDER_LABELS[destination];
   const effectiveModel = destination === "local" ? ""
-    : model || (destination === llm?.default_provider ? llm.default_model?.trim() : "");
+    : modelIdForLabel(model || (destination === llm?.default_provider ? llm.default_model : ""));
   const engineLabel = effectiveModel ? `${name} · ${effectiveModel}` : name;
   return { options, byok, engineLabel, unavailable: false };
 }

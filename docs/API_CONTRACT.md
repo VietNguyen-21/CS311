@@ -128,7 +128,7 @@ The browser uses `fetch()` + `ReadableStream` (not `EventSource`, which cannot `
 | `options.days` | int | no | 1–90, default 7 (`RunOptions.days`) |
 | `options.language` | `"en" \| "vi"` | no | Output language, default `en`; `vi` → `RunOptions.translate = true` |
 | `options.provider` | `"gemini" \| "groq" \| "openai" \| "local" \| null` | no | Dev mode only. Omit or use `null` to select the server default (§4). |
-| `options.model` | `str \| null` | no | Dev mode only. A model ID has 1–100 characters from `[A-Za-z0-9._:/-]`. Omit or use `null` for the provider's configured model. |
+| `options.model` | `str \| null` | no | Dev mode only. A model ID has 1–100 characters from `[A-Za-z0-9._:/-]`, excludes `://` and cannot start with `//`. IDs such as `qwen/qwen3.8-27b`, `gemini-3.5-flash-lite` and `llama3:8b` are valid. Omit or use `null` for the provider's configured model. |
 | `options.*` (other `RunOptions` fields) | — | no | Dev mode only (§8) |
 
 `days` and `language` are per-request and never stored on the profile.
@@ -242,6 +242,7 @@ The User app uses the server's default provider. The Dev Studio can select a pro
 3. Without `X-LLM-Api-Key` in Dev mode, `options.provider` selects the provider or inherits the server default.
    `options.model` overrides the configured model for the run, including calls that route to the large model.
    A model ID with `local` returns `400 invalid_request`.
+   URL-shaped IDs in `options.model` return `422 invalid_request` before a run is created or stored.
 
 `DEFAULT_LLM_PROVIDER` accepts `gemini`, `groq`, `openai`, or `local`. When unset or blank, the server selects
 the first provider with a configured key in order `gemini`, `groq`, `openai`, then uses `local` if no keys are

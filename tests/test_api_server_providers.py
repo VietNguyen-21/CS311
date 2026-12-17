@@ -70,14 +70,14 @@ def test_user_cannot_override_server_provider(client, options):
 
 
 @pytest.mark.parametrize(
-    ("provider", "host", "path"),
+    ("provider", "host", "path", "model"),
     [
-        ("gemini", "generativelanguage.googleapis.com", "/v1beta/openai"),
-        ("groq", "api.groq.com", "/openai/v1"),
-        ("openai", "llm.example", "/v1/tok_SECRET"),
+        ("gemini", "generativelanguage.googleapis.com", "/v1beta/openai", "gemini-3.5-flash-lite"),
+        ("groq", "api.groq.com", "/openai/v1", "qwen/qwen3.8-27b"),
+        ("openai", "llm.example", "/v1/tok_SECRET", "llama3:8b"),
     ],
 )
-def test_dev_provider_override_uses_provider_endpoint_and_model(client, monkeypatch, provider, host, path):
+def test_dev_provider_override_uses_provider_endpoint_and_model(client, monkeypatch, provider, host, path, model):
     monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
     monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "local")
     monkeypatch.setenv(f"{provider.upper()}_API_KEY", FAKE_KEY)
@@ -88,7 +88,6 @@ def test_dev_provider_override_uses_provider_endpoint_and_model(client, monkeypa
     patch_public_dns(monkeypatch)
     install_fakes(monkeypatch, provider_transport=httpx.MockTransport(llm_success_handler(seen)))
 
-    model = "fixture/model:1"
     response = client.post(BRIEFS, json=paste_payload(options={"provider": provider, "model": model}))
     _, result, _ = assert_happy_stream(response, run_mode="byok")
     assert seen and all(request.headers["host"] == host for request in seen)
@@ -145,11 +144,21 @@ def test_dev_model_override_uses_default_provider(client, monkeypatch):
         ({"provider": "local", "model": "fixture-model"}, 400, "invalid_request"),
         ({"model": "invalid model"}, 422, "invalid_request"),
         ({"model": "fixture-model\n"}, 422, "invalid_request"),
+        ({"model": "https://fixture.invalid/path"}, 422, "invalid_request"),
+        ({"model": "//fixture.invalid/path"}, 422, "invalid_request"),
     ],
 )
 def test_dev_provider_option_errors(client, monkeypatch, options, status, code):
     monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
     assert_error(client.post(BRIEFS, json=paste_payload(options=options)), status, code)
+
+
+@pytest.mark.parametrize("model", ["https://fixture.invalid/path", "//fixture.invalid/path"])
+def test_dev_health_omits_url_shaped_default_models(client, monkeypatch, model):
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    monkeypatch.setenv("GEMINI_API_KEY", FAKE_KEY)
+    monkeypatch.setenv("GEMINI_MODEL", model)
+    assert client.get(HEALTH).json()["llm"]["default_model"] is None
 
 
 @pytest.mark.parametrize("options", [{"provider": "local"}, {"model": "fixture-model"}])
@@ -158,14 +167,20 @@ def test_byok_cannot_be_combined_with_server_provider_options(client, options):
     assert_error(response, 400, "invalid_request")
 
 
-def test_byok_header_bypasses_unavailable_server_default(client, monkeypatch):
+@pytest.mark.parametrize("model", [None, "https://fixture.invalid/path", "//fixture.invalid/path"])
+def test_byok_header_bypasses_unavailable_server_default(client, monkeypatch, model):
     monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "groq")
     seen = []
     patch_public_dns(monkeypatch)
     install_fakes(monkeypatch, provider_transport=httpx.MockTransport(llm_success_handler(seen)))
-    response = client.post(BRIEFS, json=paste_payload(), headers={"X-LLM-Api-Key": FAKE_KEY})
+    headers = {"X-LLM-Api-Key": FAKE_KEY}
+    if model is not None:
+        headers["X-LLM-Model"] = model
+    response = client.post(BRIEFS, json=paste_payload(), headers=headers)
     assert_happy_stream(response, run_mode="byok")
     assert seen and all(request.headers["host"] == "api.openai.com" for request in seen)
+    if model is not None:
+        assert any(json.loads(request.content)["model"] == model for request in seen)
 
 
 def test_server_provider_error_body_is_redacted(client, monkeypatch, caplog):
