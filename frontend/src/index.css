@@ -2641,6 +2641,15 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   border-left: 3px solid var(--accent);
 }
 
+.dev-run-action {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .dev-overrides-stack {
   display: flex;
   flex-direction: column;

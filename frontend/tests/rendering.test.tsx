@@ -305,6 +305,7 @@ it("deduplicates, consolidates, and localizes real Local API warnings without wa
 it("implements roving tabIndex, focus movement, and wraparound across composer, mobile, and source tab lists (FE-10)", () => {
   render(
     <InputComposer
+      engineLabel="Local"
       hasByok={false}
       isRunning={false}
       onOpenByok={noop}

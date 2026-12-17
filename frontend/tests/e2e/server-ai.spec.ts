@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
-import { configuredStudioLlm, successfulSse } from "../fixtures.ts";
+import { configuredStudioLlm, pasteText, successfulSse } from "../fixtures.ts";
 import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, openMobileRail, railClick, usePageChecks } from "./workbench.ts";
 
 usePageChecks(test);
@@ -21,6 +21,41 @@ function expectNoLlmOverrides(run: Awaited<ReturnType<typeof observeRuns>>[numbe
   expect(run.options).not.toHaveProperty("provider");
   expect(run.options).not.toHaveProperty("model");
   expect(Object.keys(run.headers).filter((name) => name.startsWith("x-llm-"))).toEqual([]);
+}
+
+for (const [defaultProvider, override, defaultLabel, overrideLabel] of [
+  ["gemini", "local", "Gemini · gemini-3.5-flash-lite", "Local"],
+  ["local", "gemini", "Local", "Gemini"],
+] as const) {
+  test(`Studio displays the ${defaultProvider} input destination and the ${override} quick-run destination before submission`, async ({ page }) => {
+    await mockHealth(page, true, {
+      ...configuredStudioLlm,
+      default_provider: defaultProvider,
+      default_model: defaultProvider === "gemini" ? "gemini-3.5-flash-lite" : null,
+    });
+    const runs = await observeRuns(page);
+    await gotoWorkbench(page, "light");
+    await railClick(page, "dev-studio-btn");
+    await page.getByTestId("dev-provider-select").selectOption(override);
+    await page.getByTestId("dev-tab-inputs").click();
+    await page.locator("#paste-single-text").fill(pasteText);
+
+    const input = page.getByTestId("dev-submit-inputs-btn");
+    const quickRun = page.getByTestId("dev-quick-run-btn");
+    await expect(input).toHaveAccessibleDescription(`Xử lý bằng ${defaultLabel}`);
+    await expect(quickRun).toHaveAccessibleDescription(`Xử lý bằng ${overrideLabel}`);
+    await expect(page.getByTestId("dev-input-engine")).toBeVisible();
+    await expect(page.getByTestId("dev-quick-engine")).toBeVisible();
+    await expect(page.getByTestId("stepper-status-text")).toContainText(defaultLabel);
+
+    await input.click();
+    await expect(page.getByTestId("stepper-status-text")).toContainText(`Đã hoàn tất 11/11 bước LangGraph · ${defaultLabel}`);
+    expect(runs).toHaveLength(1);
+    expectNoLlmOverrides(runs[0]);
+    await quickRun.click();
+    await expect.poll(() => runs.length).toBe(2);
+    expect(runs[1].options?.provider).toBe(override);
+  });
 }
 
 for (const theme of ["light", "dark"] as const) {
@@ -137,11 +172,20 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByTestId("dev-byok-active-note")).toBeVisible();
       await expect(provider).toBeDisabled();
       await expect(model).toBeDisabled();
-      await page.getByTestId("dev-quick-run-btn").click();
+      await page.getByTestId("dev-tab-inputs").click();
+      await expect(page.getByTestId("dev-submit-inputs-btn")).toHaveAccessibleDescription(/Xử lý bằng BYOK/);
+      await page.locator("#paste-single-text").fill(pasteText);
+      await page.getByTestId("dev-submit-inputs-btn").click();
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       expect(runs[0].headers["x-llm-api-key"]).toBe(marker);
       expect(runs[0].options).not.toHaveProperty("provider");
       expect(runs[0].options).not.toHaveProperty("model");
+
+      await page.getByTestId("dev-quick-run-btn").click();
+      await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+      expect(runs[1].headers["x-llm-api-key"]).toBe(marker);
+      expect(runs[1].options).not.toHaveProperty("provider");
+      expect(runs[1].options).not.toHaveProperty("model");
 
       await page.getByTestId("dev-exit-btn").click();
       for (const id of ["dev-byok-btn", "dev-provider-select", "dev-model-input"]) {
@@ -149,8 +193,8 @@ for (const theme of ["light", "dark"] as const) {
       }
       await page.getByTestId("synthesize-btn").click();
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
-      expect(runs).toHaveLength(2);
-      expectNoLlmOverrides(runs[1]);
+      expect(runs).toHaveLength(3);
+      expectNoLlmOverrides(runs[2]);
     });
   });
 }

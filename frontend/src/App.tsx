@@ -16,11 +16,9 @@ import { SplitWorkbench } from "./components/SplitWorkbench.tsx";
 import {
   SERVER_AI_UNAVAILABLE_MESSAGE,
   USER_DEFAULT_ENGINE_LABEL,
-  formatDevEngineLabel,
   formatDevPipelineLabel,
-  isModelInputDisabled,
   isServerAiAvailable,
-  withoutServerLlmOverrides,
+  resolveStudioRun,
 } from "./lib/llmProviders.ts";
 import { formatErrorMessage, MISSING_SOURCES_MESSAGE } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
@@ -90,12 +88,13 @@ export function App() {
   const restoreMobileFocusRef = useRef(false);
   const themeAnimTimerRef = useRef<number | null>(null);
 
-  const hasByok = byok.apiKey.trim().length > 0;
   const health = healthState.kind === "ready" ? healthState.health : null;
   const devMode = health?.dev_mode === true;
   const serverAiUnavailable = health !== null && !isServerAiAvailable(health);
   const workspace = isDevOpen && devMode ? "dev" : "user";
   const workspaceRef = useRef(workspace);
+  const quickRun = resolveStudioRun("quick", devOptions, health?.llm, byok);
+  const inputRun = resolveStudioRun("input", devOptions, health?.llm, byok);
 
   const activeProfile = useMemo(
     () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
@@ -123,8 +122,8 @@ export function App() {
 
   const notifyUser = useCallback((message: string) => notify(message, "user"), [notify]);
   const notifyDev = useCallback((message: string) => notify(message, "dev"), [notify]);
-  const userSession = useRunSession("user", undefined, notifyUser);
-  const devSession = useRunSession("dev", byok, notifyDev);
+  const userSession = useRunSession("user", notifyUser);
+  const devSession = useRunSession("dev", notifyDev);
   const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
   const isRunning = runState.phase === "running";
 
@@ -266,23 +265,13 @@ export function App() {
     setProfiles((prev) => prev.map((p) => (p.id === profileId ? updater(p) : p)));
   };
 
-  const getEffectiveDevOptions = (): DevOptionsDraft => {
-    if (hasByok) {
-      return withoutServerLlmOverrides(devOptions);
-    }
-    if (isModelInputDisabled(devOptions.provider, health?.llm, false)) {
-      return { ...devOptions, model: "" };
-    }
-    return devOptions;
-  };
-
   const handleSynthesizeUserBrief = (includeDevOverrides = false) => {
     if (!includeDevOverrides && serverAiUnavailable) {
       return;
     }
 
     const session = includeDevOverrides ? devSession : userSession;
-    const effectiveDev = includeDevOverrides && devMode ? getEffectiveDevOptions() : undefined;
+    const studioRun = includeDevOverrides && devMode ? quickRun : undefined;
     const built = buildBriefRequest({
       source: {
         tab: "sources",
@@ -301,7 +290,7 @@ export function App() {
       topK: 10,
       days,
       outputLanguage: language,
-      devOptions: effectiveDev,
+      devOptions: studioRun?.options,
     });
 
     if (!includeDevOverrides && activeNav !== "brief") {
@@ -313,22 +302,12 @@ export function App() {
       return;
     }
 
-    const engineLabel =
-      includeDevOverrides && effectiveDev
-        ? formatDevEngineLabel({
-            hasByok,
-            byokModel: byok.model,
-            devOptions: effectiveDev,
-            llm: health?.llm,
-          })
-        : USER_DEFAULT_ENGINE_LABEL;
-
     const pipelineLabel =
-      includeDevOverrides && effectiveDev
+      studioRun
         ? formatDevPipelineLabel({
-            hasByok,
-            byokModel: byok.model,
-            devOptions: effectiveDev,
+            hasByok: Boolean(studioRun.byok),
+            byokModel: studioRun.byok?.model,
+            devOptions: studioRun.options,
             llm: health?.llm,
           })
         : "server/default";
@@ -339,22 +318,15 @@ export function App() {
       days,
       language,
       pipelineLabel,
-      engineLabel,
-    });
+      engineLabel: studioRun?.engineLabel ?? USER_DEFAULT_ENGINE_LABEL,
+    }, studioRun?.byok);
   };
 
   const handleRunDevInputs = (payload: SubmitBriefPayload) => {
-    const effectiveDev = withoutServerLlmOverrides(devOptions);
-    const engineLabel = formatDevEngineLabel({
-      hasByok,
-      byokModel: byok.model,
-      devOptions: effectiveDev,
-      llm: health?.llm,
-    });
     const pipelineLabel = formatDevPipelineLabel({
-      hasByok,
-      byokModel: byok.model,
-      devOptions: effectiveDev,
+      hasByok: Boolean(inputRun.byok),
+      byokModel: inputRun.byok?.model,
+      devOptions: inputRun.options,
       llm: health?.llm,
       fallbackLocalLabel: "local/dev-input",
     });
@@ -365,8 +337,8 @@ export function App() {
       days: payload.request.options?.days ?? 7,
       language: payload.request.options?.language ?? "vi",
       pipelineLabel,
-      engineLabel,
-    });
+      engineLabel: inputRun.engineLabel,
+    }, inputRun.byok);
   };
 
   const handleRestoreHistoryRun = (record: SessionRunRecord) => {
@@ -522,8 +494,11 @@ export function App() {
                   devOptions={devOptions}
                   onDevOptionsChange={setDevOptions}
                   healthLlm={health?.llm}
-                  hasByok={hasByok}
-                  byokModel={byok.model}
+                  hasByok={Boolean(inputRun.byok)}
+                  quickEngineLabel={quickRun.engineLabel}
+                  quickEngineUnavailable={quickRun.unavailable}
+                  inputEngineLabel={inputRun.engineLabel}
+                  inputOptions={inputRun.options}
                   runState={devSession.runState}
                   activeResult={devSession.result}
                   sessionRuns={devSession.sessionHistory}

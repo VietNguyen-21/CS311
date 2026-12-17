@@ -1,4 +1,4 @@
-import type { Health, HealthLlm, ServerLlmProvider } from "../api/types.ts";
+import type { ByokConfig, Health, HealthLlm, ServerLlmProvider } from "../api/types.ts";
 import type { DevOptionsDraft } from "./requestBuilder.ts";
 
 export const MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,100}$/;
@@ -30,10 +30,6 @@ export const PROVIDER_MODEL_PRESETS: Record<ServerLlmProvider, readonly string[]
   openai: ["gpt-4.1-mini", "gpt-4.1"],
   local: [],
 };
-
-export function withoutServerLlmOverrides(options: DevOptionsDraft): DevOptionsDraft {
-  return { ...options, provider: "", model: "" };
-}
 
 const REMOTE_PROVIDERS: readonly ServerLlmProvider[] = ["gemini", "groq", "openai"];
 
@@ -145,48 +141,38 @@ export function formatServerDefaultHelper(llm: HealthLlm | undefined): string {
     : `Mặc định máy chủ: ${base} (Chưa cấu hình khóa API).`;
 }
 
-export function formatDevEngineLabel(params: {
-  hasByok: boolean;
-  byokModel?: string;
-  devOptions: DevOptionsDraft;
-  llm?: HealthLlm;
-}): string {
-  const { hasByok, byokModel, devOptions, llm } = params;
-  if (hasByok) {
-    return `BYOK · ${byokModel?.trim() || "LLM"}`;
+export function resolveStudioRun(
+  action: "quick" | "input",
+  draft: DevOptionsDraft,
+  llm: HealthLlm | undefined,
+  byokConfig: ByokConfig,
+) {
+  const byok = byokConfig.apiKey.trim() ? byokConfig : undefined;
+  const useOverride = action === "quick" && draft.enabled && !byok;
+  const provider = useOverride ? draft.provider : "";
+  const model = useOverride && !isModelInputDisabled(provider, llm, false) ? draft.model.trim() : "";
+  const options = { ...draft, provider, model };
+  if (byok) {
+    return { options, byok, engineLabel: `BYOK · ${byok.model?.trim() || "LLM"}`, unavailable: false };
   }
 
-  if (devOptions.enabled && (devOptions.provider !== "" || devOptions.model.trim().length > 0)) {
-    if (devOptions.provider === "local") {
-      return "Local";
-    }
-    const providerLabel =
-      devOptions.provider !== ""
-        ? PROVIDER_LABELS[devOptions.provider]
-        : llm?.default_provider === "unavailable"
-          ? "Chưa cấu hình"
-          : llm?.default_provider && isKnownServerProvider(llm.default_provider)
-            ? PROVIDER_LABELS[llm.default_provider]
-            : "Mặc định server";
-    const model = devOptions.model.trim();
-    return model ? `${providerLabel} · ${model}` : providerLabel;
+  const destination = provider || llm?.default_provider;
+  if (
+    (!provider && llm?.server_ai === false) ||
+    (destination && (!isKnownServerProvider(destination) ||
+      (Array.isArray(llm?.configured_providers) && !isServerProviderConfigured(destination, llm))))
+  ) {
+    return { options, byok, engineLabel: "dịch vụ AI chưa khả dụng", unavailable: true };
+  }
+  if (!isKnownServerProvider(destination)) {
+    return { options, byok, engineLabel: "Mặc định server", unavailable: false };
   }
 
-  if (llm?.default_provider === "unavailable") {
-    return "AI Máy chủ (Chưa cấu hình)";
-  }
-
-  if (llm?.default_provider && isKnownServerProvider(llm.default_provider)) {
-    const providerLabel = PROVIDER_LABELS[llm.default_provider];
-    const model = llm.default_model?.trim();
-    return llm.default_provider === "local"
-      ? "Local (Mặc định)"
-      : model
-        ? `${providerLabel} · ${model}`
-        : `${providerLabel} (Mặc định)`;
-  }
-
-  return USER_DEFAULT_ENGINE_LABEL;
+  const name = PROVIDER_LABELS[destination];
+  const effectiveModel = destination === "local" ? ""
+    : model || (destination === llm?.default_provider ? llm.default_model?.trim() : "");
+  const engineLabel = effectiveModel ? `${name} · ${effectiveModel}` : name;
+  return { options, byok, engineLabel, unavailable: false };
 }
 
 export function formatDevPipelineLabel(params: {

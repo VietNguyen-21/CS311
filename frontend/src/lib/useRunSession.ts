@@ -10,13 +10,11 @@ import type { SubmitBriefPayload } from "./requestBuilder.ts";
 
 export function useRunSession(
   source: SessionRunRecord["source"],
-  byok: ByokConfig | undefined,
   notify: (message: string) => void,
 ) {
   const [runState, setRunState] = useState<PipelineRunState>(createInitialRunState);
   const [sessionHistory, setSessionHistory] = useState<SessionRunRecord[]>([]);
   const runAbortRef = useRef<AbortController | null>(null);
-  const hasByok = Boolean(byok && byok.apiKey.trim().length > 0);
   const result = getCompletedResult(runState);
   const selectedResultRef = useRef(result);
 
@@ -67,13 +65,14 @@ export function useRunSession(
       pipelineLabel: string;
       engineLabel: string;
     },
+    byok?: ByokConfig,
   ) => {
     runAbortRef.current?.abort();
     const controller = new AbortController();
     runAbortRef.current = controller;
 
     let latestState = createRunningState(
-      hasByok ? "byok" : "local",
+      byok ? "byok" : "local",
       meta.engineLabel,
     );
     setRunState(latestState);
@@ -82,7 +81,7 @@ export function useRunSession(
       const outcome = await streamBrief({
         request: payload.request,
         files: payload.files,
-        byok: hasByok ? byok : undefined,
+        byok,
         signal: controller.signal,
         onFrame: (frame) => {
           if (runAbortRef.current !== controller || controller.signal.aborted) return;

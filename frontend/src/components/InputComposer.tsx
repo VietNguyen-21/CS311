@@ -22,6 +22,7 @@ interface InputComposerProps {
   onInvalidRequest?: () => void;
   onCancel: () => void;
   devOptions?: DevOptionsDraft;
+  engineLabel: string;
 }
 
 interface ComposerDraft {
@@ -62,6 +63,7 @@ export function InputComposer({
   onInvalidRequest,
   onCancel,
   devOptions,
+  engineLabel,
 }: InputComposerProps) {
   const [activeTab, setActiveTab] = useState<OriginType>("paste");
   const [draft, setDraft] = useState(INITIAL_DRAFT);
@@ -297,14 +299,20 @@ export function InputComposer({
             <span>Hủy chạy thử</span>
           </button>
         ) : (
-          <button
-            type="submit"
-            className="btn btn-primary"
-            data-testid="dev-submit-inputs-btn"
-          >
-            <Play size={15} aria-hidden="true" />
-            <span>Chạy thử nghiệm với đầu vào này</span>
-          </button>
+          <div className="dev-run-action">
+            <button
+              type="submit"
+              className="btn btn-primary"
+              data-testid="dev-submit-inputs-btn"
+              aria-describedby="dev-input-engine"
+            >
+              <Play size={15} aria-hidden="true" />
+              <span>Chạy thử nghiệm với đầu vào này</span>
+            </button>
+            <span className="feed-domain wrap-anywhere" id="dev-input-engine" data-testid="dev-input-engine">
+              Xử lý bằng {engineLabel}
+            </span>
+          </div>
         )}
       </div>
     </form>

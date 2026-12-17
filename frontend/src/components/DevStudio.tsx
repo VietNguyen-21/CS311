@@ -5,14 +5,12 @@ import type { BriefResult, HealthLlm, ServerLlmProvider } from "../api/types.ts"
 import {
   PROVIDER_LABELS,
   SERVER_PROVIDER_OPTIONS,
-  formatDevEngineLabel,
   formatServerDefaultHelper,
   getModelPresetsForSelection,
   getUnconfiguredRemoteProviders,
   isModelInputDisabled,
   isServerProviderConfigured,
   validateModelId,
-  withoutServerLlmOverrides,
 } from "../lib/llmProviders.ts";
 import { formatDurationMs, formatErrorMessage } from "../lib/messages.ts";
 import type { PipelineRunState } from "../lib/pipelineState.ts";
@@ -33,7 +31,10 @@ interface DevStudioProps {
   onDevOptionsChange: (next: DevOptionsDraft) => void;
   healthLlm?: HealthLlm;
   hasByok: boolean;
-  byokModel?: string;
+  quickEngineLabel: string;
+  quickEngineUnavailable: boolean;
+  inputEngineLabel: string;
+  inputOptions: DevOptionsDraft;
   runState: PipelineRunState;
   activeResult: BriefResult | null;
   sessionRuns: readonly SessionRunRecord[];
@@ -62,7 +63,10 @@ export function DevStudio({
   onDevOptionsChange,
   healthLlm,
   hasByok,
-  byokModel,
+  quickEngineLabel,
+  quickEngineUnavailable,
+  inputEngineLabel,
+  inputOptions,
   runState,
   activeResult,
   sessionRuns,
@@ -89,19 +93,6 @@ export function DevStudio({
   const unconfiguredProviders = getUnconfiguredRemoteProviders(healthLlm);
   const defaultHelperText = formatServerDefaultHelper(healthLlm);
 
-  const effectiveDevOptions: DevOptionsDraft = hasByok
-    ? withoutServerLlmOverrides(devOptions)
-    : modelDisabled
-      ? { ...devOptions, model: "" }
-      : devOptions;
-
-  const idleEngineLabel = formatDevEngineLabel({
-    hasByok,
-    byokModel,
-    devOptions: effectiveDevOptions,
-    llm: healthLlm,
-  });
-
   const handleProviderChange = (nextProvider: "" | ServerLlmProvider) => {
     patch({
       provider: nextProvider,
@@ -119,11 +110,6 @@ export function DevStudio({
     : devOptions.provider === "local" || (devOptions.provider === "" && healthLlm?.default_provider === "local")
       ? "Chế độ Local không sử dụng Model ID."
       : "Để trống để dùng mô hình mặc định; chấp nhận A-Z, 0-9 và . _ : / - (1–100 ký tự).";
-
-  const defaultProviderUnavailable =
-    !hasByok &&
-    devOptions.provider === "" &&
-    healthLlm?.default_provider === "unavailable";
 
   const traceRows = activeResult?.trace ?? [];
   const totalTraceMs = traceRows.reduce((sum, r) => sum + (Number(r.duration_ms) || 0), 0);
@@ -157,16 +143,22 @@ export function DevStudio({
             VeriBrief Dev Studio — Ghi đè tham số, Gán nhãn &amp; ADLC
           </h2>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          data-testid="dev-quick-run-btn"
-          disabled={isRunning}
-          onClick={onQuickRunFollowedSources}
-        >
-          <Play size={14} aria-hidden="true" />
-          <span>Chạy thử nghiệm Pipeline</span>
-        </button>
+        <div className="dev-run-action">
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            data-testid="dev-quick-run-btn"
+            aria-describedby="dev-quick-engine"
+            disabled={isRunning}
+            onClick={onQuickRunFollowedSources}
+          >
+            <Play size={14} aria-hidden="true" />
+            <span>Chạy thử nghiệm Pipeline</span>
+          </button>
+          <span className="feed-domain wrap-anywhere" id="dev-quick-engine" data-testid="dev-quick-engine">
+            Xử lý bằng {quickEngineLabel}
+          </span>
+        </div>
       </div>
 
       {/* Dev Studio Direct-Sliding Sub-Tabs */}
@@ -212,7 +204,7 @@ export function DevStudio({
                 <KeyRound size={14} aria-hidden="true" />
                 <span>
                   {hasByok
-                    ? `BYOK (thử nghiệm) · ${byokModel?.trim() || "Đang bật"}`
+                    ? `${quickEngineLabel} (thử nghiệm)`
                     : "BYOK (thử nghiệm)"}
                 </span>
               </button>
@@ -225,7 +217,7 @@ export function DevStudio({
               </p>
             )}
 
-            {defaultProviderUnavailable && (
+            {quickEngineUnavailable && (
               <p className="warning-row" role="status" data-testid="dev-default-unavailable-warning">
                 Mặc định máy chủ: Chưa cấu hình (DEFAULT_LLM_PROVIDER không khả dụng). Hãy chọn một
                 nhà cung cấp đã cấu hình hoặc Local để chạy thử nghiệm.
@@ -476,7 +468,8 @@ export function DevStudio({
           onSubmit={onRunWithDevInputs}
           onInvalidRequest={onInvalidDevInputs}
           onCancel={onCancelRun}
-          devOptions={withoutServerLlmOverrides(devOptions)}
+          devOptions={inputOptions}
+          engineLabel={inputEngineLabel}
         />
       </div>
 
@@ -544,7 +537,10 @@ export function DevStudio({
       )}
 
       {/* Live SSE Stepper + Error / Result Preview in Dev Studio */}
-      <PipelineStepper state={runState} idleEngineLabel={idleEngineLabel} />
+      <PipelineStepper
+        state={runState}
+        idleEngineLabel={subTab === "inputs" ? inputEngineLabel : quickEngineLabel}
+      />
 
       {runState.error && (
         <div role="alert" data-testid="dev-error-banner" className="status-banner error">
