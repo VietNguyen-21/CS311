@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 import httpx
 import psycopg
+from pydantic import ValidationError
 
 from veribrief.core.models import CrawlEntry, Source, is_source_id
 from veribrief.ingestion.fetcher import SafeFetcher
@@ -56,8 +57,23 @@ def _refresh_sources(
                 sources.append((source, source_url(source)))
             except ValueError as error:
                 errors.append({"source_id": _source_id(source), "code": _error_code(error)})
-    with _storage_budget(limit_storage, deadline):
-        crawls = repo.get_crawls([url for _, url in sources]) if sources else {}
+    try:
+        with _storage_budget(limit_storage, deadline):
+            crawls = repo.get_crawls([url for _, url in sources]) if sources else {}
+    except ValidationError:
+        valid_sources = []
+        crawls = {}
+        for source, url in sources:
+            try:
+                with _storage_budget(limit_storage, deadline):
+                    entry = repo.get_crawl(url)
+            except ValidationError as error:
+                errors.append({"source_id": _source_id(source), "code": _error_code(error)})
+                continue
+            valid_sources.append((source, url))
+            if entry is not None:
+                crawls[url] = entry
+        sources = valid_sources
     fetched_at = {url: entry.fetched_at for url, entry in crawls.items()}
     sources.sort(key=lambda item: (item[1] in fetched_at, fetched_at.get(item[1])))
     return sources, crawls

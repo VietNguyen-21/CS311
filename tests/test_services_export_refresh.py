@@ -578,3 +578,30 @@ def test_refresh_sqlite_second_run_updates_not_inserts(tmp_path):
             second = refresh_corpus(repo, fetcher=fetcher, now=NOW)
     assert (first["fetched"], first["inserted"], first["updated"]) == (2, 2, 0)
     assert (second["fetched"], second["inserted"], second["updated"]) == (2, 0, 2)
+
+
+def test_refresh_sqlite_isolates_invalid_cached_validator_and_purges(tmp_path):
+    path = tmp_path / "corpus.db"
+    valid_source = _source("src-good", "b.example")
+    invalid_source = _source("src-bad", "bad.example")
+    bad_url = source_url(invalid_source)
+    handler, calls = _handler_factory()
+    with SQLiteRepository(path, clock=lambda: NOW) as repo:
+        repo.upsert_source(valid_source)
+        repo.upsert_source(invalid_source)
+        repo.put_crawl(CrawlEntry(url=bad_url, status_code=200, fetched_at=NOW, expires_at=NOW + timedelta(hours=1)))
+        repo.upsert_articles([
+            Article(
+                id="expired", title="Expired", source="Old feed", url="https://old.example/expired",
+                published_at=NOW - timedelta(hours=3), fetched_at=NOW - timedelta(hours=2), content=BODY,
+            ),
+        ], retention_hours=1)
+        with sqlite3.connect(path) as conn:
+            conn.execute("update crawl_cache set fetched_at = ? where url = ?", ("2026-10-14 00:00:00", bad_url))
+        with _fetcher(handler) as fetcher:
+            summary = refresh_corpus(repo, fetcher=fetcher, now=NOW)
+        assert (summary["fetched"], summary["inserted"], summary["updated"], summary["purged"]) == (1, 1, 0, 1)
+        assert summary["errors_count"] == 1
+        assert summary["errors"] == [{"source_id": invalid_source.id, "code": "fetch_failed"}]
+        assert [(host, url) for host, url, _ in calls] == [("b.example", "/feed.xml")]
+        assert [article.title for article in repo.articles()] == ["B one"]

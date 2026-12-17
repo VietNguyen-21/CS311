@@ -16,6 +16,12 @@ ARTICLE_FIELDS = (
     "is_pinned",
 )
 
+ARTICLE_WRITE_FIELDS = (
+    "uid", "owner_id", "article_id", "origin_type", "url", "canonical_url", "content_hash",
+    "title", "source", "published_at", "fetched_at", "content", "content_kind", "is_demo",
+    "metadata", "expires_at", "is_pinned",
+)
+
 SELECT_CORPUS_STATS = """select cast(s.id as text), s.name, s.kind, s.locator,
        count(a.article_id),
        count(case when a.dataset = 'live' and a.published_at <= ?
@@ -47,27 +53,32 @@ def select_articles(position: str, *, filter_dataset: bool) -> str:
 def upsert_article(
     conflict_owner: str, *, web: bool, stores_dataset: bool, owner_bound: bool, guarded: bool
 ) -> str:
+    dataset_value = ", ?" if stores_dataset else ""
+    owned = "owner_id = ?" if owner_bound else "owner_id is null"
+    origin_guard = " and ?" if guarded else ""
+    # Each row checks its ID against earlier writes in this transaction. A conflicting
+    # ID produces no RETURNING row, even if the incoming origin already exists.
+    values = ", ".join("?" for _ in ARTICLE_WRITE_FIELDS)
+    select_rows = f"""select {values}{dataset_value}
+        where not exists (
+            select 1 from main.articles where {owned} and article_id = ?
+            and (origin_type <> ? or case when origin_type = 'web' then canonical_url else content_hash end <> ?)
+        ){origin_guard}"""
+    return insert_articles(conflict_owner, select_rows, web=web, stores_dataset=stores_dataset)
+
+
+def insert_articles(conflict_owner: str, select_rows: str, *, web: bool, stores_dataset: bool = False) -> str:
     conflict = (
         "canonical_url) where origin_type = 'web'"
         if web
         else "origin_type, content_hash) where origin_type in ('paste', 'upload')"
     )
     # SQLite binds a derived dataset. Postgres computes it from is_demo in its generated column.
+    fields = ", ".join(ARTICLE_WRITE_FIELDS)
     dataset_column = ", dataset" if stores_dataset else ""
-    dataset_value = ", ?" if stores_dataset else ""
     dataset_update = "dataset = excluded.dataset," if stores_dataset else ""
-    owned = "owner_id = ?" if owner_bound else "owner_id is null"
-    origin_guard = " and ?" if guarded else ""
-    # Each row checks its ID against earlier writes in this transaction. A conflicting
-    # ID produces no RETURNING row, even if the incoming origin already exists.
-    return f"""insert into main.articles (uid, owner_id, article_id, origin_type, url, canonical_url,
-              content_hash, title, source, published_at, fetched_at, content, content_kind, is_demo,
-              metadata, expires_at, is_pinned{dataset_column})
-        select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{dataset_value}
-        where not exists (
-            select 1 from main.articles where {owned} and article_id = ?
-            and (origin_type <> ? or case when origin_type = 'web' then canonical_url else content_hash end <> ?)
-        ){origin_guard}
+    return f"""insert into main.articles ({fields}{dataset_column})
+        {select_rows}
         on conflict ({conflict_owner}, {conflict} do update set
             url = excluded.url, content_hash = excluded.content_hash, title = excluded.title,
             source = excluded.source, published_at = excluded.published_at, fetched_at = excluded.fetched_at,
