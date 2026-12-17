@@ -245,10 +245,12 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
   in a worker thread that pushes node events into a queue; the FastAPI SSE generator drains the queue (e.g.
   `anyio.to_thread`) and interleaves `: ping` keepalives.
 - Provider failures use `error.code = "provider_error"` and `error.stage` identifies the failing stage.
-  The error envelope, failed pipeline node event, and stored node trace include `error_kind`. Possible values
+  The error envelope, failed node event, and stored node trace include `error_kind`. Possible values
   are `rate_limit` (HTTP 429), `timeout` (provider request timeout or exhausted request deadline),
   `schema_error` (invalid provider JSON or structured output), `http_error` (other HTTP or connection failure),
   `budget` (call limit), and `provider_error` (other provider failure). Error messages are safe to display.
+- For HTTP 429 and 503, the provider honors `Retry-After` delays of up to 30 s within the remaining run deadline.
+  Longer delays return the classified provider error immediately.
 
 ## 4. Server AI, Local Mode, and BYOK
 

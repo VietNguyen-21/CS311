@@ -342,10 +342,12 @@ class DecisionEngine:
                 decision = ClaimDecision.model_validate(matches[0]) if len(matches) == 1 else None
             except ValidationError:
                 decision = None
-            if decision is None or any(
-                ptr.article_id not in allowed
-                or ptr.sentence_id >= len(source_sentences.get(ptr.article_id, ()))
-                for ptr in decision.evidence
+            pointers = [(ptr.article_id, ptr.sentence_id) for ptr in decision.evidence] if decision else []
+            if (
+                decision is None
+                or (decision.verdict in {"supported", "contradicted"} and not pointers)
+                or len(pointers) != len(set(pointers))
+                or any(aid not in allowed or sid >= len(source_sentences.get(aid, ())) for aid, sid in pointers)
             ):
                 blocked += 1
                 result.append(claim.model_copy(update={
@@ -360,9 +362,7 @@ class DecisionEngine:
                 "verdict": decision.verdict,
                 "confidence": decision.confidence,
                 "reason": decision.reason,
-                "evidence": [
-                    source_evidence(amap[ptr.article_id], ptr.sentence_id) for ptr in decision.evidence
-                ],
+                "evidence": [source_evidence(amap[aid], sid) for aid, sid in pointers],
                 "verifier": "llm",
             })
             if new.verdict in {"supported", "contradicted"} and not validate_evidence(new, amap):

@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import UTC
 from email.utils import parsedate_to_datetime
-from threading import TIMEOUT_MAX, Event
+from threading import Event
 from typing import Any, Literal, TypeVar
 from urllib.parse import urlsplit
 
@@ -30,6 +30,7 @@ _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 _QUIET_PROBE = ContextVar("quiet_provider_probe", default=False)
 _ACTIVE_PROVIDER_KEY = ContextVar("active_provider_key", default="")
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
+_MAX_RETRY_AFTER_S = 30.0
 _SIZE_ERROR = "API response exceeded the size limit"
 _ENCODING_ERROR = "API response had invalid content encoding"
 
@@ -190,10 +191,7 @@ class ProviderSession:
                         break
                     retry_after = _retry_after(headers.get("Retry-After")) if status in {429, 503} else None
                     if retry_after is not None:
-                        deadline = self._budget.deadline
-                        if retry_after >= TIMEOUT_MAX or (
-                            deadline is not None and retry_after >= deadline - time.monotonic()
-                        ):
+                        if retry_after > self._budget.timeout(_MAX_RETRY_AFTER_S):
                             break
                         wait = retry_after
                 if attempt == 2 or self.calls >= self.credentials.max_calls:

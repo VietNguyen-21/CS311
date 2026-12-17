@@ -211,6 +211,46 @@ def test_llm_crawl_drops_page_without_grounded_sentences():
     assert "result" not in [name for name, _ in events]
 
 
+def test_rate_limited_llm_crawl_emits_and_persists_failed_ingest_trace():
+    key = "mock-confidential-crawl-key"
+    upstream_only = "upstream-crawl-failure-details"
+    retry_after = "Wed, 21 Oct 2099 07:28:00 GMT"
+
+    def fetch(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, text=STORY, headers={"Content-Type": "text/plain"})
+
+    def complete(request):
+        assert request.headers["Authorization"] == f"Bearer {key}"
+        return httpx.Response(
+            429, text=f"{key} {upstream_only}", headers={"Retry-After": retry_after, "X-Echo": key},
+        )
+
+    wb = workbench(
+        fetcher_factory=lambda: SafeFetcher(
+            resolver=lambda host: ["93.184.216.34"], transport=httpx.MockTransport(fetch)
+        ),
+        provider_transport=httpx.MockTransport(complete),
+    )
+    request = request_with({"origin_type": "web", "urls": ["https://example.test"], "crawl": "llm"})
+    frames = list(wb.stream_brief(request, {"X-LLM-Api-Key": key}))
+    events = [decode(frame) for frame in frames]
+    assert [name for name, _ in events] == ["node_started", "node_finished", "error", "done"]
+    started, finished, error, done = [payload for _, payload in events]
+    assert started["node"] == finished["node"] == error["error"]["stage"] == "ingest"
+    assert finished["status"] == done["status"] == "failed"
+    assert finished["code"] == error["error"]["code"] == "provider_error"
+    assert finished["error_kind"] == error["error"]["error_kind"] == "rate_limit"
+    snapshot = wb.repository.get_run(started["run_id"])
+    assert snapshot is not None and snapshot.status == "failed"
+    (trace,) = snapshot.trace
+    assert (trace.stage, trace.status, trace.code, trace.error_kind) == ("ingest", "failed", "provider_error", "rate_limit")
+    assert trace.message == finished["message"] and trace.duration_ms == finished["duration_ms"]
+    for secret in (key, upstream_only, retry_after):
+        assert secret not in "".join(frames) and secret not in snapshot.model_dump_json()
+
+
 def test_provider_failure_keeps_key_and_full_endpoint_out_of_frames_and_storage():
     key = "mock-confidential-llm-key"
     endpoint = "https://example.test/mock-confidential-path"
