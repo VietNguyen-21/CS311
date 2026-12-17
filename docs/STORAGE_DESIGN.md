@@ -70,7 +70,7 @@ class Repository(Protocol):
 | `purge_expired(now)` | Deletes rows with `expires_at <= now AND NOT is_pinned`; SQL adapters also skip rows referenced by `collection_articles` (`MemoryRepository` enforces `is_pinned` only until collections CRUD exists). Also deletes `crawl_cache` rows with `expires_at <= now` (not counted). Returns deleted article count. Atomic. Owner-bound repo: own rows only. **System scope (`owner_id=None`): all owners** (shared + user-owned). | Wave 1 retention TTL; Wave 2 cron |
 | `list_profiles` / `upsert_profile` / `delete_profile` | Profile picker, editor, delete. Upsert key `(owner_id, Profile.id)`, including `Profile.filters`. No `get_profile`: run requests carry the full `Profile` inline and `DigestRun.profile` keeps the snapshot. | Wave 2 Auth (stored profiles) |
 | `list_sources` / `upsert_source` / `delete_source` | Personal source management + cron feed list. Owner-bound repo lists own + shared; system scope lists shared only. Key `(owner_id, kind, locator)`. | Wave 2 personalized sources + cron |
-| `get_crawl` / `put_crawl` | Conditional fetch (`ETag` / `Last-Modified`). No list/delete: `purge_expired` deletes stale entries. | Wave 2 cron (also Wave 1 URL crawl) |
+| `get_crawl` / `get_crawls` / `put_crawl` | Read or update conditional fetch metadata (`ETag` / `Last-Modified`). `get_crawls` reads entries for a batch of URLs by canonical URL. `purge_expired` deletes stale entries. | Wave 2 cron (also Wave 1 URL crawl) |
 | `add_feedback` / `list_feedback` | Dev annotations (`/api/dev/annotations`): one row per `(run_id, claim_id, label, note)`, returns the new `Feedback.id`; list is one run's rows, oldest first. Wave 1 dev mode uses Memory/SQLite locally; Postgres use is Wave 2. | `API_CONTRACT` §8 |
 | `get_run` / `list_runs(limit, cursor)` | History page and re-opening a past brief. Keyset pagination on `created_at desc, run_id desc`; `cursor` = last row's `(created_at, run_id)`. `owner_id` is constructor-bound (§1.3). | Wave 2 history |
 | `adlc_metrics(group_by, start, end)` | Owner's runs with `start <= created_at < end`, grouped by `prompt_version` or `pipeline_version`; each dict = `{version, runs, supported, contradicted, supported_ratio, avg_latency_ms}` from `supported_count`, `contradicted_count`, `duration_ms`. | Wave 2 ADLC dashboard |
@@ -432,5 +432,7 @@ All tests: no network, no keys, only in-memory objects or `tmp_path`; fixed `clo
 2. **Cron refresh scope.** `/api/cron/refresh` refreshes shared sources only (`owner_id IS NULL`) and runs
    `purge_expired(now)` for all owners. User-owned sources are refreshed on demand when that user runs a brief,
    not by cron.
+   Cron starts with sources that lack a crawl-cache entry, then processes cached sources from oldest to newest
+   by `fetched_at`, so a partial run gives sources that are still due priority on the next run.
 3. **JWT verification (Wave 2).** Supabase JWKS with an in-memory cache — issuer, audience, `kid` lookup and
    refresh-on-unknown-`kid` are specified in `docs/API_CONTRACT.md` §9.

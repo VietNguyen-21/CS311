@@ -10,8 +10,9 @@ from datetime import datetime, timedelta
 
 import httpx
 import psycopg
+from pydantic import ValidationError
 
-from veribrief.core.models import CrawlEntry, is_source_id
+from veribrief.core.models import CrawlEntry, Source, is_source_id
 from veribrief.ingestion.fetcher import SafeFetcher
 from veribrief.ingestion.sources import fetch_source, source_url
 from veribrief.storage.base import Repository
@@ -39,6 +40,45 @@ def _storage_budget(
     return nullcontext() if limit_storage is None else limit_storage(deadline)
 
 
+def _source_id(source: Source) -> str:
+    return source.id if is_source_id(source.id) else "unknown"
+
+
+def _refresh_sources(
+    repo: Repository, errors: list[dict], limit_storage: Callable[[float], AbstractContextManager[None]] | None,
+    deadline: float | None,
+) -> tuple[list[tuple[Source, str]], dict[str, CrawlEntry]]:
+    with _storage_budget(limit_storage, deadline):
+        configured = repo.list_sources()
+    sources = []
+    for source in configured:
+        if source.enabled and source.shared:
+            try:
+                sources.append((source, source_url(source)))
+            except ValueError as error:
+                errors.append({"source_id": _source_id(source), "code": _error_code(error)})
+    try:
+        with _storage_budget(limit_storage, deadline):
+            crawls = repo.get_crawls([url for _, url in sources]) if sources else {}
+    except ValidationError:
+        valid_sources = []
+        crawls = {}
+        for source, url in sources:
+            try:
+                with _storage_budget(limit_storage, deadline):
+                    entry = repo.get_crawl(url)
+            except ValidationError as error:
+                errors.append({"source_id": _source_id(source), "code": _error_code(error)})
+                continue
+            valid_sources.append((source, url))
+            if entry is not None:
+                crawls[url] = entry
+        sources = valid_sources
+    fetched_at = {url: entry.fetched_at for url, entry in crawls.items()}
+    sources.sort(key=lambda item: (item[1] in fetched_at, fetched_at.get(item[1])))
+    return sources, crawls
+
+
 def refresh_corpus(
     repo: Repository, *, fetcher: SafeFetcher, now: datetime, purge_only: bool = False,
     deadline: float | None = None,
@@ -58,24 +98,21 @@ def refresh_corpus(
 
     if not purge_only:
         try:
-            with _storage_budget(limit_storage, work_deadline):
-                sources = repo.list_sources()
+            sources, crawls = _refresh_sources(repo, errors, limit_storage, work_deadline)
         except TimeoutError:
             if deadline is None:
                 raise
             sources = []
             partial = True
 
-        for source in sources:
-            if not source.enabled or not source.shared:
-                continue
-            source_id = source.id if is_source_id(source.id) else "unknown"
+        for source, url in sources:
+            source_id = _source_id(source)
             try:
-                url = source_url(source)
-                with _storage_budget(limit_storage, work_deadline):
-                    crawl = repo.get_crawl(url)
+                crawl = crawls.get(url)
                 if crawl is not None and crawl.expires_at <= now:
                     crawl = None
+                if work_deadline is not None and time.monotonic() >= work_deadline:
+                    raise TimeoutError
                 result = fetch_source(
                     fetcher,
                     source,
@@ -95,18 +132,18 @@ def refresh_corpus(
                         inserted += repo.upsert_articles(result.articles, retention_hours=source.retention_hours)
                         fetched += len(result.articles)
                 with _storage_budget(limit_storage, work_deadline):
-                    repo.put_crawl(
-                        CrawlEntry(
-                            url=url,
-                            status_code=304 if result.not_modified else 200,
-                            etag=result.etag,
-                            last_modified=result.last_modified,
-                            fetched_at=now,
-                            # A conditional response does not extend the lifetime of the stored articles.
-                            expires_at=(crawl.expires_at if result.not_modified and crawl is not None
-                                        else now + timedelta(hours=source.retention_hours or 24)),
-                        )
+                    entry = CrawlEntry(
+                        url=url,
+                        status_code=304 if result.not_modified else 200,
+                        etag=result.etag,
+                        last_modified=result.last_modified,
+                        fetched_at=now,
+                        # A conditional response does not extend the lifetime of the stored articles.
+                        expires_at=(crawl.expires_at if result.not_modified and crawl is not None
+                                    else now + timedelta(hours=source.retention_hours or 24)),
                     )
+                    repo.put_crawl(entry)
+                    crawls[url] = entry
             except (CancelledError, TimeoutError):
                 if deadline is None:
                     raise

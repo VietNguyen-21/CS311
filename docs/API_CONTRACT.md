@@ -106,7 +106,11 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
 **Robots policy:** the SSRF IP guard (DNS-resolved public-IP check and pinning) is unconditional on every hop, with
 or without a robots check. `robots.txt` is honoured only for page crawls — `web.urls` page fetches, LLM Crawl, and
 `kind: "web"` sources — and only when `respect_robots: true` (the default). `rss`, `arxiv` and `github`
-feeds/APIs are fetched without a robots check. `robots_disallowed` is emitted only when a fetched `robots.txt`
+feeds/APIs are fetched without a robots check.
+For `rss` sources, VeriBrief may fetch the linked page for items with fewer than 30 characters of normalized
+feed text, with up to 10 page attempts per source within its article limit and deadline, always checking robots
+for those pages and keeping the feed title, URL, and publication time.
+`robots_disallowed` is emitted only when a fetched `robots.txt`
 disallows the URL; a robots.txt network or 5xx failure is `fetch_failed` (4xx → allow-all), never
 `robots_disallowed`.
 
@@ -434,8 +438,9 @@ cấu hình kết nối hoặc gặp lỗi cơ sở dữ liệu, máy chủ tr�
 
 Tuyến này dùng kết nối cơ sở dữ liệu với quyền `cron` để đọc các nguồn dùng chung đang bật (`owner_id IS NULL`),
 lấy bài qua `SafeFetcher` (các feed/API `rss`/`arxiv`/`github` không kiểm tra `robots.txt`, xem §2), lưu với `retention_hours` của từng nguồn và dọn bài hết hạn trên mọi chủ sở hữu theo
-`docs/STORAGE_DESIGN.md` §1.2. Ngân sách 45 giây bao gồm đọc, tải, ghi và dọn TTL. Cron dành hai giây
-cuối để dọn TTL và cập nhật thời gian chờ khóa, câu lệnh theo ngân sách còn lại. Khi hết ngân sách,
+`docs/STORAGE_DESIGN.md` §1.2. Cron ưu tiên nguồn chưa có mục trong bộ nhớ đệm, rồi xử lý các nguồn còn lại
+theo thứ tự `fetched_at` từ cũ đến mới. Ngân sách 45 giây bao gồm đọc, tải, ghi và dọn TTL. Cron dành hai giây
+cuối để dọn TTL và đặt thời gian chờ khóa, câu lệnh theo ngân sách còn lại khi bắt đầu mỗi giao dịch. Khi hết ngân sách,
 cron trả `200` kèm `partial: true` và số liệu đã xử lý. Vercel giới hạn thời gian chạy hàm ở 60 giây.
 
 ```json

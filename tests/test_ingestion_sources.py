@@ -2,12 +2,15 @@ from __future__ import annotations
 
 import ipaddress
 import xml.etree.ElementTree as ET
+from asyncio import CancelledError
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from veribrief.core.models import Source, stable_id
+from veribrief.core.text import sentences
 from veribrief.ingestion.fetcher import SafeFetcher
 from veribrief.ingestion.sources import fetch_source, source_url
 
@@ -206,7 +209,7 @@ def test_naive_atom_date_is_skipped():
     assert result.warnings == []
 
 
-def test_non_http_links_and_short_content_are_skipped():
+def test_non_http_links_and_short_page_content_are_skipped():
     feed = rss_feed(
         rss_item("JS", "javascript:alert(1)")
         + rss_item("FTP", "ftp://news.example/story")
@@ -214,9 +217,123 @@ def test_non_http_links_and_short_content_are_skipped():
         + rss_item("Short", "https://news.example/short", "short")
         + rss_item("Valid", "https://news.example/valid")
     )
-    result = fetch_with(feed_handler(feed), make_source("rss", "https://origin.example/feed.xml"))
+    def route(request):
+        if request.url.path == "/short":
+            return httpx.Response(200, text="<p>Still short.</p>", headers={"Content-Type": "text/html"})
+        return feed_handler(feed)(request)
+
+    result = fetch_with(route, make_source("rss", "https://origin.example/feed.xml"))
     assert [article.title for article in result.articles] == ["Valid"]
     assert result.warnings == [{"code": "content_too_short", "index": 3}]
+
+
+def test_rss_enriches_two_title_only_items_and_keeps_feed_fields():
+    paths = []
+    feed = rss_feed("".join(
+        f"<item><title>Feed {i}</title><link>https://news.example/story-{i}?utm_source=feed</link>"
+        f"<pubDate>{RSS_DATE}</pubDate></item>" for i in range(2)
+    ))
+
+    def route(request):
+        paths.append((request.headers["Host"], request.url.path))
+        if request.url.path.startswith("/story-"):
+            return httpx.Response(
+                200,
+                text=f"<title>Page title</title><article><p>{BODY}</p>"
+                     '<time datetime="2026-12-17T12:00:00Z"></time></article>',
+                headers={"Content-Type": "text/html"},
+            )
+        return feed_handler(feed)(request)
+
+    result = fetch_with(route, make_source("rss", "https://origin.example/feed.xml"), respect_robots=False)
+    assert result.warnings == []
+    assert len(result.articles) == 2
+    for index, article in enumerate(result.articles):
+        assert article.url == f"https://news.example/story-{index}"
+        assert article.id == stable_id(article.url, "a_")
+        assert (article.title, article.published_at, article.content_kind) == (
+            f"Feed {index}", RSS_PUBLISHED, "full_text",
+        )
+        assert article.content == BODY
+        assert sentences(article.content) == sentences(BODY)
+    assert paths == [
+        ("origin.example", "/feed.xml"), ("news.example", "/robots.txt"),
+        ("news.example", "/story-0"), ("news.example", "/story-1"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "page_requested"),
+    [("404", True), ("robots", False), ("redirect", True)],
+)
+def test_rss_page_failure_skips_item_without_fetching_feed_summary_or_private_target(failure, page_requested):
+    paths = []
+    feed = rss_feed(
+        rss_item("Needs page", "https://news.example/short", "")
+        + rss_item("Has summary", "https://news.example/summary")
+    )
+
+    def route(request):
+        paths.append(request.url.path)
+        assert request.url.host == str(PUBLIC_IP)
+        if request.url.path == "/robots.txt" and failure == "robots":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /short\n")
+        if request.url.path == "/short":
+            if failure == "redirect":
+                return httpx.Response(302, headers={"Location": "http://127.0.0.1/private"})
+            return httpx.Response(404)
+        return feed_handler(feed)(request)
+
+    def resolve(host):
+        return ["127.0.0.1"] if host == "127.0.0.1" else public_resolver(host)
+
+    with SafeFetcher(transport=httpx.MockTransport(route), resolver=resolve) as fetcher:
+        result = fetch_source(fetcher, make_source("rss", "https://origin.example/feed.xml"), now=NOW)
+    assert [article.title for article in result.articles] == ["Has summary"]
+    assert result.articles[0].content_kind == "feed_summary"
+    assert result.warnings == [{"code": "content_too_short", "index": 0}]
+    assert paths == ["/feed.xml", "/robots.txt"] + (["/short"] if page_requested else [])
+
+
+@pytest.mark.parametrize(("newest_limit", "expected_attempts"), [(None, 10), (1, 1)])
+def test_rss_limits_page_attempts_even_when_pages_fail(newest_limit, expected_attempts):
+    pages = []
+    feed = rss_feed(
+        "".join(rss_item(f"Short {i}", f"https://news.example/short/{i}", "") for i in range(12))
+        + rss_item("With summary", "https://news.example/summary")
+    )
+
+    def route(request):
+        if request.url.path.startswith("/short/"):
+            pages.append(request.url.path)
+            return httpx.Response(404)
+        return feed_handler(feed)(request)
+
+    result = fetch_with(route, make_source("rss", "https://origin.example/feed.xml"), newest_limit=newest_limit)
+    assert pages == [f"/short/{i}" for i in range(expected_attempts)]
+    assert result.warnings == [{"code": "content_too_short", "index": i} for i in range(12)]
+    assert [article.title for article in result.articles] == ["With summary"]
+
+
+def test_rss_deadline_stops_enrichment(monkeypatch):
+    now = 0
+    paths = []
+    monkeypatch.setattr("veribrief.core.net.time", SimpleNamespace(monotonic=lambda: now))
+    feed = rss_feed(
+        rss_item("One", "https://news.example/one", "") + rss_item("Two", "https://news.example/two", "")
+    )
+
+    def route(request):
+        nonlocal now
+        paths.append(request.url.path)
+        if request.url.path == "/one":
+            now = 1
+            return httpx.Response(200, text=BODY, headers={"Content-Type": "text/plain"})
+        return feed_handler(feed)(request)
+
+    with pytest.raises(CancelledError):
+        fetch_with(route, make_source("rss", "https://origin.example/feed.xml"), deadline=1)
+    assert paths == ["/feed.xml", "/robots.txt", "/one"]
 
 
 def test_arxiv_abstract_mapping():

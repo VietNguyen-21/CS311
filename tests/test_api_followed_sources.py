@@ -162,10 +162,12 @@ def test_malformed_github_feed_does_not_abort_other_sources(client, monkeypatch)
     assert dict(events)["result"]["sources"][0]["url"] == RSS_URL
 
 
-def _feed_route(feed):
+def _feed_route(feed, *, short_pages=()):
     def route(request):
         if request.url.path == "/robots.txt":
             return httpx.Response(404)
+        if request.url.path in short_pages:
+            return httpx.Response(200, text="<article>Still too short.</article>", headers={"Content-Type": "text/html"})
         assert request.url.path == "/feed.xml"
         return httpx.Response(
             200, content=feed, headers={"Content-Type": "application/rss+xml"}
@@ -183,7 +185,7 @@ def test_source_short_item_skip_is_trace_only_when_source_yields_articles(client
         for i in range(9)
     )
     feed = rss_feed(good + rss_item("Short", "https://news.example/short", "short"))
-    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(_feed_route(feed)))
+    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(_feed_route(feed, short_pages=("/short",))))
     events = post_sources(client, RSS)
     assert not [
         data for kind, data in events
@@ -202,7 +204,7 @@ def test_source_short_items_warn_when_source_yields_nothing(client, monkeypatch)
         rss_item("Short", "https://news.example/short", "short")
         + rss_item("Tiny", "https://news.example/tiny", "tiny")
     )
-    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(_feed_route(feed)))
+    install_fakes(monkeypatch, fetcher_factory=mock_fetcher(_feed_route(feed, short_pages=("/short", "/tiny"))))
     events = post_sources(client, RSS)
     codes = [data["code"] for kind, data in events if kind == "warning"]
     assert codes.count("content_too_short") == 2

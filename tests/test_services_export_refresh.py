@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -18,10 +19,12 @@ from veribrief.core.models import (
 )
 from veribrief.core.text import sentences
 from veribrief.ingestion.fetcher import FetchResult, SafeFetcher
+from veribrief.ingestion.sources import SourceFetch, source_url
 from veribrief.services import BriefRequest, Workbench, WorkbenchError
 from veribrief.services.dto import BriefResult, ClaimView, DigestItemView, SourceView
 from veribrief.services.export import export_json, export_markdown
 from veribrief.services.refresh import refresh_corpus
+from veribrief.services.seed_sources import DEFAULT_SOURCES, seed_default_sources
 from veribrief.storage.memory import MemoryRepository
 from veribrief.storage.sqlite import SQLiteRepository
 
@@ -362,6 +365,56 @@ def test_refresh_success_counts_crawl_and_retention_memory():
     assert [article.title for article in repo.articles()] == ["B one"]
 
 
+@pytest.mark.parametrize("already_cached", [False, True])
+def test_two_partial_refreshes_cover_all_shared_sources(monkeypatch, already_cached):
+    now = NOW
+    repo = MemoryRepository(clock=lambda: now)
+    assert seed_default_sources(repo) == 12
+    if already_cached:
+        for index, source in enumerate(DEFAULT_SOURCES):
+            repo.put_crawl(CrawlEntry(
+                url=source_url(source), status_code=200, fetched_at=NOW - timedelta(hours=index + 1),
+                expires_at=NOW + timedelta(days=3),
+            ))
+
+    elapsed = 0.0
+    processed = []
+
+    def fetch_source(_fetcher, source, *, now, deadline, **_kwargs):
+        nonlocal elapsed
+        assert deadline == 43.0
+        elapsed = min(elapsed + 7, deadline)
+        if elapsed == deadline:
+            raise TimeoutError
+        processed.append(source.id)
+        return SourceFetch([Article(
+            id=source.id, url=f"https://example.org/{source.id}", title=source.name, source=source.name,
+            published_at=now, fetched_at=now, content=BODY, source_id=source.id,
+        )], [])
+
+    reads = []
+    get_crawls = repo.get_crawls
+
+    def read_crawls(urls):
+        reads.append(urls)
+        return get_crawls(urls)
+
+    monkeypatch.setattr(repo, "get_crawls", read_crawls)
+    monkeypatch.setattr("veribrief.services.refresh.fetch_source", fetch_source)
+    monkeypatch.setattr("veribrief.services.refresh.time", SimpleNamespace(monotonic=lambda: elapsed))
+    for _ in range(2):
+        elapsed = 0.0
+        result = refresh_corpus(repo, fetcher=_ExplodingFetcher(), now=now, deadline=45.0)
+        assert result["partial"] is True
+        assert result["fetched"] == result["inserted"] == 6
+        now += timedelta(hours=1)
+
+    expected = [source.id for source in DEFAULT_SOURCES]
+    assert processed == (expected[::-1] if already_cached else expected)
+    assert reads == [[source_url(source) for source in DEFAULT_SOURCES]] * 2
+    assert {article.source_id for article in repo.articles()} == set(expected)
+
+
 def test_refresh_conditional_304_keeps_articles_and_updates_validators():
     repo = MemoryRepository(clock=lambda: NOW)
     repo.upsert_source(_source("src-a", "a.example", retention=24))
@@ -525,3 +578,69 @@ def test_refresh_sqlite_second_run_updates_not_inserts(tmp_path):
             second = refresh_corpus(repo, fetcher=fetcher, now=NOW)
     assert (first["fetched"], first["inserted"], first["updated"]) == (2, 2, 0)
     assert (second["fetched"], second["inserted"], second["updated"]) == (2, 0, 2)
+
+
+def test_refresh_sqlite_isolates_invalid_cached_validator_and_purges(tmp_path):
+    path = tmp_path / "corpus.db"
+    valid_source = _source("src-good", "b.example")
+    invalid_source = _source("src-bad", "bad.example")
+    bad_url = source_url(invalid_source)
+    handler, calls = _handler_factory()
+    with SQLiteRepository(path, clock=lambda: NOW) as repo:
+        repo.upsert_source(valid_source)
+        repo.upsert_source(invalid_source)
+        repo.put_crawl(CrawlEntry(url=bad_url, status_code=200, fetched_at=NOW, expires_at=NOW + timedelta(hours=1)))
+        repo.upsert_articles([
+            Article(
+                id="expired", title="Expired", source="Old feed", url="https://old.example/expired",
+                published_at=NOW - timedelta(hours=3), fetched_at=NOW - timedelta(hours=2), content=BODY,
+            ),
+        ], retention_hours=1)
+        with sqlite3.connect(path) as conn:
+            conn.execute("update crawl_cache set fetched_at = ? where url = ?", ("2026-10-14 00:00:00", bad_url))
+        with _fetcher(handler) as fetcher:
+            summary = refresh_corpus(repo, fetcher=fetcher, now=NOW)
+        assert (summary["fetched"], summary["inserted"], summary["updated"], summary["purged"]) == (1, 1, 0, 1)
+        assert summary["errors_count"] == 1
+        assert summary["errors"] == [{"source_id": invalid_source.id, "code": "fetch_failed"}]
+        assert [(host, url) for host, url, _ in calls] == [("b.example", "/feed.xml")]
+        assert [article.title for article in repo.articles()] == ["B one"]
+
+
+def test_refresh_skips_nul_bearing_rss_page_and_continues_to_cleanup(tmp_path):
+    feed = FEED_A.replace(
+        f"<description><![CDATA[{BODY}]]></description>".encode(), b"", 1,
+    )
+    handler, _ = _handler_factory()
+    paths = []
+
+    def route(request):
+        path = request.url.path
+        paths.append((request.headers["Host"], path))
+        if path == "/a1":
+            before, after = BODY.split(". ", 1)
+            return httpx.Response(
+                200, text=f"<article>{before}.\x00 {after}</article>", headers={"Content-Type": "text/html"},
+            )
+        if request.headers["Host"] == "a.example":
+            return httpx.Response(200, content=feed, headers={"Content-Type": "application/rss+xml"})
+        return handler(request)
+
+    with SQLiteRepository(tmp_path / "corpus.db", clock=lambda: NOW) as repo:
+        repo.upsert_source(_source("src-a", "a.example"))
+        repo.upsert_source(_source("src-b", "b.example"))
+        repo.upsert_articles([
+            Article(
+                id="expired", title="Expired", source="Old feed", url="https://old.example/expired",
+                published_at=NOW - timedelta(hours=3), fetched_at=NOW - timedelta(hours=2), content=BODY,
+            ),
+        ], retention_hours=1)
+        with _fetcher(route) as fetcher:
+            summary = refresh_corpus(repo, fetcher=fetcher, now=NOW)
+        assert {article.title for article in repo.articles()} == {"A two", "B one"}
+    assert (summary["fetched"], summary["inserted"], summary["purged"]) == (2, 2, 1)
+    assert summary["errors"] == []
+    assert paths == [
+        ("a.example", "/feed.xml"), ("news.example", "/robots.txt"),
+        ("news.example", "/a1"), ("b.example", "/feed.xml"),
+    ]
