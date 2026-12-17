@@ -1,21 +1,81 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
-import { configuredStudioLlm, pasteText, successfulSse } from "../fixtures.ts";
+import { configuredStudioLlm, makeResult, pasteText, sseForResult, successfulSse } from "../fixtures.ts";
 import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, openMobileRail, railClick, usePageChecks } from "./workbench.ts";
 
 usePageChecks(test);
 
-async function observeRuns(page: Page) {
+async function observeRuns(page: Page, responseForRun: (index: number) => string = successfulSse) {
   const runs: { options: BriefRequest["options"]; headers: Record<string, string> }[] = [];
   await page.route("**/api/briefs/stream", async (route) => {
     const request = route.request();
     const { options } = request.postDataJSON() as BriefRequest;
     runs.push({ options, headers: request.headers() });
-    await route.fulfill({ contentType: "text/event-stream", body: successfulSse() });
+    await route.fulfill({ contentType: "text/event-stream", body: responseForRun(runs.length - 1) });
   });
   return runs;
 }
+
+test("ADLC groups default Gemini runs from both actions and a Local run by submitted engine", async ({ page }) => {
+  await mockHealth(page, true, configuredStudioLlm);
+  const runs = await observeRuns(page, (index) => {
+    const backend = index === 3 ? "local" : "llm";
+    return sseForResult({
+      ...makeResult(),
+      run_id: `run_adlc_${index}`,
+      run_mode: backend === "local" ? "local" : "byok",
+      backend,
+      verification_backend: backend,
+    });
+  });
+  await gotoWorkbench(page, "light");
+  await railClick(page, "dev-studio-btn");
+  const quickRun = page.getByTestId("dev-quick-run-btn");
+  const result = page.getByTestId("stepper-status-text");
+  const complete = (engine: string) => expect(result).toContainText(new RegExp(`Đã hoàn tất.*${engine}`));
+
+  await quickRun.click();
+  await complete("Gemini");
+  await page.getByTestId("dev-tab-inputs").click();
+  await page.locator("#paste-single-text").fill(pasteText);
+  await page.getByTestId("dev-submit-inputs-btn").click();
+  await complete("Gemini");
+  await page.getByTestId("dev-tab-overrides").click();
+  await page.getByTestId("dev-toggle-verify").click();
+  await quickRun.click();
+  await complete("Gemini");
+  await page.getByTestId("dev-toggle-verify").click();
+  await page.getByTestId("dev-provider-select").selectOption("local");
+  await quickRun.click();
+  await complete("Local");
+
+  expect(runs).toHaveLength(4);
+  for (const run of runs.slice(0, 3)) expectNoLlmOverrides(run);
+  expect(runs[2].options?.verify).toBe(false);
+  expect(runs[3].options?.provider).toBe("local");
+  await page.getByTestId("dev-tab-adlc").click();
+  const dashboard = page.getByTestId("dev-adlc-panel");
+  const series = (name: string) => dashboard.getByRole("button", { name, exact: true });
+  await series("Gemini · gemini-3.5-flash-lite · llm/lsa").click();
+  await expect(dashboard.getByTestId("adlc-run-run_adlc_0")).toBeVisible();
+  await expect(dashboard.getByTestId("adlc-run-run_adlc_1")).toBeVisible();
+  await series("Gemini · gemini-3.5-flash-lite · llm/lsa-noverify").click();
+  await expect(dashboard.getByTestId("adlc-run-run_adlc_2")).toBeVisible();
+  await series("Local · local/lsa").click();
+  await expect(dashboard.getByTestId("adlc-run-run_adlc_3")).toBeVisible();
+});
+
+test("ADLC labels a run with missing provider metadata as server default", async ({ page }) => {
+  await mockHealth(page, true, {});
+  await observeRuns(page);
+  await gotoWorkbench(page, "light");
+  await railClick(page, "dev-studio-btn");
+  await page.getByTestId("dev-quick-run-btn").click();
+  await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+  await page.getByTestId("dev-tab-adlc").click();
+  await expect(page.getByTestId("dev-adlc-panel").getByRole("button", { name: "Mặc định server · local/lsa" })).toBeVisible();
+});
 
 function expectNoLlmOverrides(run: Awaited<ReturnType<typeof observeRuns>>[number]) {
   expect(run.options).not.toHaveProperty("provider");

@@ -16,7 +16,6 @@ import { SplitWorkbench } from "./components/SplitWorkbench.tsx";
 import {
   SERVER_AI_UNAVAILABLE_MESSAGE,
   USER_DEFAULT_ENGINE_LABEL,
-  formatDevPipelineLabel,
   isServerAiAvailable,
   resolveStudioRun,
 } from "./lib/llmProviders.ts";
@@ -302,41 +301,21 @@ export function App() {
       return;
     }
 
-    const pipelineLabel =
-      studioRun
-        ? formatDevPipelineLabel({
-            hasByok: Boolean(studioRun.byok),
-            byokModel: studioRun.byok?.model,
-            devOptions: studioRun.options,
-            llm: health?.llm,
-          })
-        : "server/default";
-
     void session.executeStream(built, {
       profileId: activeProfile.id,
       profileName: activeProfile.name,
       days,
       language,
-      pipelineLabel,
       engineLabel: studioRun?.engineLabel ?? USER_DEFAULT_ENGINE_LABEL,
     }, studioRun?.byok);
   };
 
   const handleRunDevInputs = (payload: SubmitBriefPayload) => {
-    const pipelineLabel = formatDevPipelineLabel({
-      hasByok: Boolean(inputRun.byok),
-      byokModel: inputRun.byok?.model,
-      devOptions: inputRun.options,
-      llm: health?.llm,
-      fallbackLocalLabel: "local/dev-input",
-    });
-
     void devSession.executeStream(payload, {
       profileId: activeProfile.id,
       profileName: "Dev Input Run",
       days: payload.request.options?.days ?? 7,
       language: payload.request.options?.language ?? "vi",
-      pipelineLabel,
       engineLabel: inputRun.engineLabel,
     }, inputRun.byok);
   };

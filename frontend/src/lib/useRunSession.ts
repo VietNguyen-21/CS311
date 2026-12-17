@@ -62,7 +62,6 @@ export function useRunSession(
       profileName: string;
       days: number;
       language: OutputLanguage;
-      pipelineLabel: string;
       engineLabel: string;
     },
     byok?: ByokConfig,
@@ -101,6 +100,10 @@ export function useRunSession(
       if (result) {
         const { supported, contradicted } = countResultClaims(result);
         const durationMs = computeTotalLatencyMs(result, latestState.totalDurationMs);
+        const { embedding = "lsa", verify = true } = payload.request.options ?? {};
+        const pipelineLabel = source === "dev"
+          ? `${meta.engineLabel} · ${result.backend}/${embedding}${verify ? "" : "-noverify"}`
+          : "server/default";
         const record: SessionRunRecord = {
           id: `${result.run_id}-${Date.now()}`,
           runId: result.run_id,
@@ -112,7 +115,7 @@ export function useRunSession(
           runMode: result.run_mode,
           engineLabel: meta.engineLabel,
           source,
-          pipelineLabel: meta.pipelineLabel,
+          pipelineLabel,
           itemCount: result.items.length,
           supportedCount: supported,
           contradictedCount: contradicted,
