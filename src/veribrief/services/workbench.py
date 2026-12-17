@@ -10,7 +10,7 @@ from contextlib import AbstractContextManager, ExitStack, closing
 from datetime import UTC, datetime
 from importlib.metadata import version
 from typing import Any, Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import httpx
@@ -66,15 +66,10 @@ def validate_byok_key(key: str) -> None:
         raise WorkbenchError("invalid_llm_endpoint")
 
 
-def _redactor(credentials: Credentials) -> Callable[[str], str]:
-    if not credentials.has_llm:
+def _redactor(*providers: Credentials) -> Callable[[str], str]:
+    secrets = {secret for provider in providers if provider.has_llm for secret in provider.llm_secrets}
+    if not secrets:
         return lambda value: value
-    endpoint = credentials.llm_base_url
-    path = urlsplit(endpoint).path
-    key = credentials.llm_api_key.get_secret_value()
-    secrets = {endpoint, key}
-    if path not in {"", "/", "/v1"}:
-        secrets.update((path, unquote(path)))
     pattern = re.compile("|".join(re.escape(secret) for secret in sorted(secrets, key=len, reverse=True)))
     return lambda value: pattern.sub("[REDACTED]", value)
 
@@ -98,19 +93,24 @@ def _redact_values(value: Any, redact: Callable[[str], str]) -> Any:
     return value
 
 
-def _server_credentials(options: BriefOptions) -> Credentials:
+def _server_credentials(options: BriefOptions) -> tuple[Credentials, tuple[Credentials, ...]]:
     default, providers = ("local", {}) if options.provider == "local" else server_llm_providers()
     provider = options.provider or default
     if provider == "local":
         if options.model is not None:
             raise WorkbenchError("invalid_request", status=400)
-        return Credentials()
+        return Credentials(), ()
     credentials = providers.get(provider)
     if credentials is None:
         raise WorkbenchError("option_unavailable", message="The server AI provider is not configured.")
     if options.model is not None:
         credentials = credentials.model_copy(update={"llm_model": options.model, "llm_large_model": options.model})
-    return credentials
+    if options.provider is not None or options.model is not None:
+        return credentials, ()
+    fallbacks = tuple(
+        providers[name] for name in ("gemini", "groq", "openai") if name != provider and name in providers
+    )
+    return credentials, fallbacks
 
 
 class Workbench:
@@ -211,8 +211,9 @@ class Workbench:
         web_inputs = tuple(item for item in request.inputs if isinstance(item, WebInput))
         if not credentials.has_llm and any(item.crawl == "llm" for item in web_inputs):
             raise WorkbenchError("byok_required")
+        fallbacks: tuple[Credentials, ...] = ()
         if not credentials.has_llm:
-            credentials = _server_credentials(request.options)
+            credentials, fallbacks = _server_credentials(request.options)
         options = request.options.to_run_options(now)
         require_models(options, deployed=self.deployed)
         try:
@@ -225,7 +226,7 @@ class Workbench:
         if not articles and not web_inputs:
             raise WorkbenchError("no_articles")
         host = httpx.URL(credentials.llm_base_url).raw_host.decode("ascii") if credentials.has_llm else None
-        redact = _redactor(credentials)
+        redact = _redactor(credentials, *fallbacks)
         run_id = "run_" + uuid4().hex[:16]
         if redact(run_id) != run_id:
             raise WorkbenchError("internal_error")
@@ -246,7 +247,10 @@ class Workbench:
         corpus = self._read_corpus(run, web_inputs)
 
         def work(bridge: SSEBridge, started: float) -> None:
-            self._work(bridge, run, credentials, web_inputs, articles, warnings, corpus, started)
+            self._work(
+                bridge, run, credentials, web_inputs, articles, warnings, corpus, started,
+                fallbacks=fallbacks, redact=redact,
+            )
 
         fallback = run.model_copy(deep=True)
 
@@ -297,15 +301,17 @@ class Workbench:
         warnings: list[str],
         corpus: BriefCorpus,
         started: float,
+        *,
+        fallbacks: tuple[Credentials, ...],
+        redact: Callable[[str], str],
     ) -> None:
         stage = "ingest"
         terminal = ()
-        redact = _redactor(credentials)
         try:
             with closing(ProviderSession(
                 credentials, transport=self.provider_transport,
                 resolver=net.resolve_public_host if self.deployed else None,
-                deadline=bridge.deadline, cancel=bridge.cancel_event,
+                deadline=bridge.deadline, cancel=bridge.cancel_event, fallbacks=fallbacks,
             )) as session:
                 articles = self._ingest(bridge, run, web_inputs, articles, warnings, corpus, session)
                 if bridge.stopped():
@@ -568,8 +574,9 @@ class Workbench:
         host = snapshot.llm_provider_host
         if host is not None and host != redact(host):
             data["llm_provider_host"] = None
+        data = _redact_values(data, redact)
         try:
-            return DigestRun.model_validate(_redact_values(data, redact))
+            return DigestRun.model_validate(data)
         except ValidationError:
             # A redaction can invalidate a typed field. Keep only safe terminal metadata.
             data.update(items=[], trace=[], warnings=[], usage=[], llm_model=None, llm_provider_host=None)

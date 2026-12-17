@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from asyncio import CancelledError
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from datetime import UTC
 from email.utils import parsedate_to_datetime
@@ -28,10 +28,12 @@ ProbeFailure = Literal["auth_failed", "not_found", "unreachable", "timeout", "ba
 ProviderErrorKind = Literal["provider_error", "rate_limit", "timeout", "schema_error", "http_error", "budget"]
 _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 _QUIET_PROBE = ContextVar("quiet_provider_probe", default=False)
-_ACTIVE_PROVIDER_KEY = ContextVar("active_provider_key", default="")
+_ACTIVE_PROVIDER_SECRETS = ContextVar("active_provider_secrets", default=())
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
 MAX_PROVIDER_ATTEMPTS = 3
 _MAX_RETRY_AFTER_S = 30.0
+_RETRY_BACKOFF_S = 0.3
+_FAILOVER_ERRORS = {"rate_limit", "timeout", "http_error"}
 _SIZE_ERROR = "API response exceeded the size limit"
 _ENCODING_ERROR = "API response had invalid content encoding"
 
@@ -59,10 +61,9 @@ class _RequestURLFilter(logging.Filter):
         # Transport debug messages can include upstream response headers.
         if _QUIET_PROBE.get():
             return False
-        if key := _ACTIVE_PROVIDER_KEY.get():
+        if secrets := _ACTIVE_PROVIDER_SECRETS.get():
             # httpcore may log raw upstream headers, including escaped authorization values.
-            message = record.getMessage()
-            if key in message or message.startswith("receive_response_headers.complete"):
+            if record.getMessage().startswith("receive_response_headers.complete"):
                 return False
         if isinstance(record.args, Mapping):
             record.args = {key: self._sanitize_arg(value) for key, value in record.args.items()}
@@ -72,7 +73,7 @@ class _RequestURLFilter(logging.Filter):
         redacted = _REQUEST_URL.sub(lambda match: self._origin(match[0]), message)
         if redacted != message:
             record.msg, record.args = redacted, ()
-        return True
+        return not any(secret in redacted for secret in secrets)
 
 
 _request_url_filter = _RequestURLFilter()
@@ -129,8 +130,18 @@ class ProviderSession:
         resolver: Resolver | None = None,
         deadline: float | None = None,
         cancel: Event | None = None,
+        fallbacks: Sequence[Credentials] = (),
     ):
         self.credentials = credentials
+        self._fallbacks = list(fallbacks)
+        self.failovers = 0
+        self.max_calls = credentials.max_calls
+        secrets = set()
+        for provider in (credentials, *self._fallbacks):
+            secrets.update(provider.llm_secrets)
+            if provider.has_jev:
+                secrets.add(provider.jev_api_key.get_secret_value())
+        self.secrets = tuple(sorted(secrets, key=len, reverse=True))
         self._resolver = resolver
         self._budget = RequestBudget(deadline, cancel)
         self.usage: list[Usage] = []
@@ -149,16 +160,10 @@ class ProviderSession:
         self.client.close()
 
     def _reject_secret_echo(self, value: Any) -> None:
-        c = self.credentials
-        path = urlsplit(c.llm_base_url).path
-        secrets = (c.llm_api_key.get_secret_value(), c.jev_api_key.get_secret_value(), c.llm_base_url)
-        if path not in {"", "/", "/v1"}:
-            secrets += (path,)
-
         pending = [value]
         while pending:
             current = pending.pop()
-            if isinstance(current, str) and any(secret and secret in current for secret in secrets):
+            if isinstance(current, str) and any(secret in current for secret in self.secrets):
                 raise ProviderError("API response contained confidential data")
             if isinstance(current, dict):
                 pending.extend(current)
@@ -174,22 +179,28 @@ class ProviderSession:
                 raise
             raise ProviderError("API request deadline exceeded", kind="timeout") from None
 
-    def _post(self, url: str, key: str, payload: dict, *, retry_http: bool = True) -> dict:
-        if self.calls >= self.credentials.max_calls:
+    def _post(
+        self, url: str, key: str, payload: dict, *, retry_http: bool = True, prefer_fallback: bool = False,
+    ) -> dict:
+        if self.calls >= self.max_calls:
             raise ProviderError(
                 "API call limit reached; reduce top-k or raise the configured budget", kind="budget",
             )
         try:
             attempts = MAX_PROVIDER_ATTEMPTS if retry_http else 1
+            if prefer_fallback:
+                attempts = 2
             for attempt in range(attempts):
                 self._budget.timeout(self.credentials.request_timeout)
-                wait = 0.3 * 2**attempt
+                wait = _RETRY_BACKOFF_S * 2**attempt
                 try:
                     status, body, headers = self._request(url, key, payload)
                 except httpx.TimeoutException:
                     error = ProviderError("API request timed out", kind="timeout")
                 except httpx.HTTPError:
                     error = ProviderError("API connection failed; check the endpoint", kind="http_error")
+                    if prefer_fallback:
+                        break
                 else:
                     if 200 <= status < 300:
                         return self._decode_response(body)
@@ -197,14 +208,18 @@ class ProviderSession:
                         f"API returned HTTP {status}; check key, endpoint and model",
                         kind="rate_limit" if status == 429 else "http_error",
                     )
-                    if not retry_http or status not in {429, 500, 502, 503, 504, 529}:
+                    retryable = {503} if prefer_fallback else {429, 500, 502, 503, 504, 529}
+                    if not retry_http or status not in retryable:
                         break
-                    retry_after = _retry_after(headers.get("Retry-After")) if status in {429, 503} else None
+                    retry_after = (
+                        _retry_after(headers.get("Retry-After")) if not prefer_fallback and status in {429, 503}
+                        else None
+                    )
                     if retry_after is not None:
                         if retry_after > self._budget.timeout(_MAX_RETRY_AFTER_S):
                             break
                         wait = retry_after
-                if attempt + 1 == attempts or self.calls >= self.credentials.max_calls:
+                if attempt + 1 == attempts or self.calls >= self.max_calls:
                     break
                 self._budget.pause(wait)
         except CancelledError:
@@ -287,7 +302,7 @@ class ProviderSession:
                 ) from None
         timeout = budget.timeout(self.credentials.request_timeout)
         self.calls += 1
-        token = _ACTIVE_PROVIDER_KEY.set(key)
+        token = _ACTIVE_PROVIDER_SECRETS.set(self.secrets)
         try:
             with self.client.stream(
                 method, url, headers=headers, extensions=extensions, timeout=timeout, json=payload,
@@ -296,7 +311,7 @@ class ProviderSession:
                 body = self._read_body(response, budget) if response.is_success else b""
                 return response.status_code, body, response.headers
         finally:
-            _ACTIVE_PROVIDER_KEY.reset(token)
+            _ACTIVE_PROVIDER_SECRETS.reset(token)
 
     def _read_body(self, response: httpx.Response, budget: RequestBudget) -> bytes:
         """Bound both the wire stream and the decoded JSON before parsing."""
@@ -331,10 +346,8 @@ class ProviderSession:
         c = self.credentials
         if not c.has_llm:
             raise ProviderError("An LLM API key is required for live generation")
-        model = c.llm_large_model if large else c.llm_model
         started = time.perf_counter()
         payload = {
-            "model": model,
             "temperature": 0,
             "messages": [
                 {
@@ -352,10 +365,24 @@ class ProviderSession:
             "response_format": {"type": "json_object"},
             "max_tokens": 3500,
         }
-        response = self._post(
-            c.llm_base_url + "/chat/completions", c.llm_api_key.get_secret_value(), payload,
-            retry_http=retry_http,
-        )
+        while True:
+            c = self.credentials
+            model = c.llm_large_model if large else c.llm_model
+            payload["model"] = model
+            # The targeted verifier retry uses one request on the current provider.
+            can_failover = retry_http and bool(self._fallbacks)
+            try:
+                response = self._post(
+                    c.llm_base_url + "/chat/completions", c.llm_api_key.get_secret_value(), payload,
+                    retry_http=retry_http, prefer_fallback=can_failover,
+                )
+                break
+            except ProviderError as error:
+                if not can_failover or error.kind not in _FAILOVER_ERRORS or self.calls >= self.max_calls:
+                    raise
+                self.check_active()
+                self.credentials = self._fallbacks.pop(0)
+                self.failovers += 1
         try:
             choice = response["choices"][0]
             if choice.get("finish_reason") == "length":
