@@ -388,34 +388,42 @@ async def byok_probe(request: Request) -> dict:
 
 
 @app.get("/api/dev/annotations")
-def get_annotations(run_id: str | None = None) -> list[Feedback]:
+def get_annotations(request: Request, response: Response, run_id: str | None = None) -> list[Feedback]:
     if not services.dev_mode():
         raise WorkbenchError("not_found")
     if run_id is None:
         raise RequestValidationError([{"loc": ("query", "run_id"), "type": "missing"}])
-    with services.annotation_store() as repository:
-        return services.list_annotations(repository, run_id)
+    response.headers["Cache-Control"] = "no-store"
+    with services.annotation_store(_optional_user(request)) as repository:
+        return services.list_annotations(repository, run_id, workspace="dev")
 
 
 @app.post("/api/dev/annotations", status_code=201)
-async def post_annotation(request: Request) -> dict[str, str]:
+async def post_annotation(request: Request, response: Response) -> dict[str, str]:
     if not services.dev_mode():
         raise WorkbenchError("not_found")
     entry = services.AnnotationInput.model_validate_json(_decode_json(await _body(request)))
+    user = _optional_user(request)
+    response.headers["Cache-Control"] = "no-store"
 
     def save() -> str:
-        with services.annotation_store() as repository:
-            return services.add_annotation(repository, entry.run_id, entry.claim_id, entry.label, entry.note)
+        with services.annotation_store(user) as repository:
+            return services.add_annotation(
+                repository, entry.run_id, entry.claim_id, entry.label, entry.note, workspace="dev",
+            )
 
     return {"id": await to_thread.run_sync(save)}
 
 
 @app.get("/api/dev/metrics/adlc")
 def get_adlc_metrics(
+    request: Request,
+    response: Response,
     group_by: str = "prompt_version",
     from_time: Annotated[str | None, Query(alias="from")] = None,
     to_time: Annotated[str | None, Query(alias="to")] = None,
 ) -> services.AdlcMetrics:
     if not services.dev_mode():
         raise WorkbenchError("not_found", message="Không tìm thấy tài nguyên được yêu cầu.")
-    return services.adlc_metrics(group_by, from_time, to_time)
+    response.headers["Cache-Control"] = "no-store"
+    return services.adlc_metrics(group_by, from_time, to_time, _optional_user(request))

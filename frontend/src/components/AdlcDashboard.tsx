@@ -296,10 +296,12 @@ function LatencyChart({
 }
 
 export function AdlcDashboard({
+  accessToken,
   sessionRuns,
   selectedAdlcIdx,
   setSelectedAdlcIdx,
 }: {
+  accessToken?: string | null;
   sessionRuns: readonly SessionRunRecord[];
   selectedAdlcIdx: number;
   setSelectedAdlcIdx: (index: number) => void;
@@ -317,7 +319,7 @@ export function AdlcDashboard({
   const loadMetrics = useCallback((signal?: AbortSignal) => {
     setServerState((prev) => ({ ...prev, status: "loading", error: null }));
     const { from, to } = buildWindowRange(windowDays);
-    return getAdlcMetrics({ groupBy, from, to }, signal)
+    return getAdlcMetrics({ groupBy, from, to }, signal, accessToken)
       .then((res) => {
         if (signal?.aborted) return;
         const series = Array.isArray(res?.series) ? res.series : [];
@@ -332,7 +334,7 @@ export function AdlcDashboard({
             : "Không thể tải chỉ số ADLC từ máy chủ (/api/dev/metrics/adlc).";
         setServerState({ status: "error", series: [], error: message });
       });
-  }, [groupBy, windowDays]);
+  }, [groupBy, windowDays, accessToken]);
 
   useEffect(() => {
     const controller = new AbortController();

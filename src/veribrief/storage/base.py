@@ -38,5 +38,6 @@ class Repository(Protocol):
         self, limit: int, cursor: tuple[datetime, str] | None = None, *, workspace: RunWorkspace | None = None
     ) -> list[DigestRun]: ...
     def adlc_metrics(
-        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
+        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime, *,
+        workspace: RunWorkspace | None = None,
     ) -> list[dict]: ...

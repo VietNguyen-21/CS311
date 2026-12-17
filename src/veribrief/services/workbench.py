@@ -6,7 +6,7 @@ import re
 import time
 from asyncio import CancelledError
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack, closing
+from contextlib import AbstractContextManager, ExitStack, closing
 from datetime import UTC, datetime
 from importlib.metadata import version
 from typing import Any, Literal
@@ -119,6 +119,7 @@ class Workbench:
         repository: Repository | None = None,
         *,
         repository_scope: Literal["reader", "user"] | None = None,
+        anonymous_dev_store: Callable[[], AbstractContextManager[Repository]] | None = None,
         dev_mode: bool = False,
         deployed: bool = False,
         fetcher_factory: Callable[[], SafeFetcher] = SafeFetcher,
@@ -131,6 +132,7 @@ class Workbench:
             raise ValueError("Run timeout and keepalive interval must be positive")
         self.repository = repository if repository is not None else MemoryRepository(clock=clock)
         self.repository_scope = repository_scope
+        self.anonymous_dev_store = anonymous_dev_store
         self.dev_mode = dev_mode
         self.deployed = deployed
         self.fetcher_factory = fetcher_factory
@@ -248,7 +250,8 @@ class Workbench:
         fallback = run.model_copy(deep=True)
 
         def save(snapshot: DigestRun | None, cancelled: bool, started: float) -> None:
-            if self.repository_scope == "reader":
+            dev_store = self.anonymous_dev_store if dev_run else None
+            if self.repository_scope == "reader" and dev_store is None:
                 return
             if cancelled:
                 if snapshot is None:
@@ -257,7 +260,11 @@ class Workbench:
                 snapshot.metrics = snapshot.metrics | {"duration_ms": elapsed_ms(started)}
             if snapshot is None:
                 raise WorkbenchError("internal_error")
-            self.repository.save_run(snapshot)
+            if dev_store is None:
+                self.repository.save_run(snapshot)
+            else:
+                with dev_store() as repository:
+                    repository.save_run(snapshot)
 
         return stream_sse(run.run_id, self.clock, self.run_timeout_s, self.keepalive_s, work, save)
 

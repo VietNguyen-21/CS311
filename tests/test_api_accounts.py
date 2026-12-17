@@ -173,6 +173,35 @@ def test_user_history_excludes_dev_runs_even_after_dev_mode_is_disabled(client, 
     assert detail["workspace"] == "user" and detail["verified"] is True
 
 
+@pytest.mark.parametrize("database_configured", [True, False])
+def test_dev_run_annotations_and_adlc_share_the_run_store(client, accounts, monkeypatch, database_configured):
+    _, alice, bob = accounts
+    monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
+    if not database_configured:
+        monkeypatch.delenv("DATABASE_URL")
+    headers = alice if database_configured else {}
+    payload = brief_payload(options={"verify": False}) | {"workspace": "dev"}
+    stream = client.post("/api/briefs/stream", headers=headers, json=payload)
+    result = dict(parse_sse(stream.text))["result"]
+    run_id = result["run_id"]
+    claim_id = result["items"][0]["claims"][0]["id"]
+
+    route = "/api/dev/annotations"
+    assert client.get(route, headers=headers, params={"run_id": run_id}).json() == []
+    saved = client.post(route, headers=headers, json={"run_id": run_id, "claim_id": claim_id, "label": "correct"})
+    assert saved.status_code == 201
+    [feedback] = client.get(route, headers=headers, params={"run_id": run_id}).json()
+    assert feedback["id"] == saved.json()["id"]
+    range_params = {"from": "2026-12-15", "to": "2026-12-16"}
+    metrics = "/api/dev/metrics/adlc"
+    [point] = client.get(metrics, headers=headers, params=range_params).json()["series"]
+    assert point["runs"] == 1 and point["feedback_ratios"]["correct"] == 1
+    if database_configured:
+        assert_error(client.get(route, headers=bob, params={"run_id": run_id}), 404, "not_found")
+        assert client.get(metrics, headers=bob, params=range_params).json()["series"] == []
+        assert client.get(metrics, params=range_params).json()["series"] == []
+
+
 def test_migration_enforces_account_owner_scope_and_feedback_run_ownership():
     migration = Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "0001_init.sql"
     sql = " ".join(migration.read_text(encoding="utf-8").lower().split())

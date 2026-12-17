@@ -622,6 +622,7 @@ function AccountWorkspace({
             <main id="main-workbench">
               {isDevOpen && devMode ? (
                 <DevStudio
+                  accessToken={auth.accessToken}
                   devOptions={devOptions}
                   onDevOptionsChange={setDevOptions}
                   healthLlm={health?.llm}

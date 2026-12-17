@@ -291,11 +291,14 @@ export async function streamBrief({
 export async function listAnnotations(
   runId: string,
   signal?: AbortSignal,
+  accessToken?: string | null,
 ): Promise<AnnotationFeedback[]> {
   const params = new URLSearchParams({ run_id: runId });
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
   const response = await fetch(`/api/dev/annotations?${params.toString()}`, {
     method: "GET",
-    headers: { Accept: "application/json" },
+    headers,
     signal,
   });
 
@@ -309,13 +312,13 @@ export async function listAnnotations(
 export async function createAnnotation(
   input: AnnotationInput,
   signal?: AbortSignal,
+  accessToken?: string | null,
 ): Promise<AnnotationCreated> {
+  const headers = new Headers({ Accept: "application/json", "Content-Type": "application/json" });
+  attachAuthHeader(headers, accessToken);
   const response = await fetch("/api/dev/annotations", {
     method: "POST",
-    headers: {
-      Accept: "application/json",
-      "Content-Type": "application/json",
-    },
+    headers,
     body: JSON.stringify(input),
     signal,
   });
@@ -330,15 +333,18 @@ export async function createAnnotation(
 export async function getAdlcMetrics(
   params?: { groupBy?: AdlcGroupBy; from?: string; to?: string },
   signal?: AbortSignal,
+  accessToken?: string | null,
 ): Promise<AdlcMetricsResponse> {
   const query = new URLSearchParams();
   if (params?.groupBy) query.set("group_by", params.groupBy);
   if (params?.from) query.set("from", params.from);
   if (params?.to) query.set("to", params.to);
   const qs = query.toString();
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
   const response = await fetch(`/api/dev/metrics/adlc${qs ? `?${qs}` : ""}`, {
     method: "GET",
-    headers: { Accept: "application/json" },
+    headers,
     signal,
   });
 

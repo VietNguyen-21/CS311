@@ -13,6 +13,7 @@ import { formatDateTime, formatErrorMessage } from "../lib/messages.ts";
 
 interface DevAnnotationsPanelProps {
   result: BriefResult | null;
+  accessToken?: string | null;
 }
 
 const LABEL_VI: Record<AnnotationLabel, string> = {
@@ -21,7 +22,7 @@ const LABEL_VI: Record<AnnotationLabel, string> = {
   unsure: "Chưa chắc (unsure)",
 };
 
-export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
+export function DevAnnotationsPanel({ result, accessToken }: DevAnnotationsPanelProps) {
   const allClaims: ClaimView[] = result
     ? result.items.flatMap((item) => [...item.claims, ...item.contradicted_claims])
     : [];
@@ -41,8 +42,9 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
     const controller = new AbortController();
     lifecycle.current = controller;
     setLoading(true);
+    setSaving(false);
 
-    listAnnotations(result.run_id, controller.signal)
+    listAnnotations(result.run_id, controller.signal, accessToken)
       .then((rows) => {
         if (!controller.signal.aborted) {
           setAnnotations(rows);
@@ -66,7 +68,7 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
       lifecycle.current = null;
       controller.abort();
     };
-  }, [result]);
+  }, [result, accessToken]);
 
   if (!result) {
     return (
@@ -107,9 +109,9 @@ export function DevAnnotationsPanel({ result }: DevAnnotationsPanelProps) {
         claim_id: selectedClaimId,
         label,
         ...(note.trim().length > 0 ? { note: note.trim() } : {}),
-      }, signal);
+      }, signal, accessToken);
       if (signal.aborted) return;
-      const updated = await listAnnotations(result.run_id, signal);
+      const updated = await listAnnotations(result.run_id, signal, accessToken);
       if (signal.aborted) return;
       setAnnotations(updated);
       setNote("");

@@ -446,8 +446,10 @@ trả về `404 not_found`.
   lần. Tỉ lệ bằng `0` khi mẫu số bằng `0`.
 - Độ trễ trung bình và p95 chỉ tính các phiên có giá trị độ trễ. P95 lấy giá trị tại hạng `ceil(0.95 * n)`
   trong dãy độ trễ tăng dần. Cả hai là `null` nếu nhóm không có độ trễ.
-- Route dùng cùng kho SQLite dành cho dev mode như phần chú thích và chỉ trả dữ liệu tổng hợp của kho này.
-  Khi không có phiên phù hợp, kết quả là `{"series": []}`.
+- Hai tuyến gán nhãn và ADLC dùng cùng kho với lượt Dev. Gửi `Authorization: Bearer <access_token>`
+  để đọc và ghi theo chủ tài khoản trong Postgres. Lượt Dev ẩn danh, nhãn và chỉ số tương ứng dùng SQLite
+  của tiến trình máy chủ, kể cả khi đọc kho bài từ Postgres. Các tuyến này chỉ xử lý phiên có nguồn gốc `dev`.
+  Khi không có phiên phù hợp, kết quả ADLC là `{"series": []}`.
 
 ### 8.2 CLI
 

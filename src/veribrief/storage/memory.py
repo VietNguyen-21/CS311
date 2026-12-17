@@ -239,7 +239,8 @@ class MemoryRepository:
         return [run.model_copy(deep=True) for run in page]
 
     def adlc_metrics(
-        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
+        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime, *,
+        workspace: RunWorkspace | None = None,
     ) -> list[dict]:
         if group_by not in ("prompt_version", "pipeline_version"):
             raise ValueError("Group by prompt_version or pipeline_version")
@@ -249,6 +250,8 @@ class MemoryRepository:
         feedback: dict[str, Counter[str]] = defaultdict(Counter)
         with self._lock:
             for row in self._runs.values():
+                if workspace is not None and row.run.workspace != workspace:
+                    continue
                 created_at = row.run.created_at
                 if start <= created_at.replace(tzinfo=created_at.tzinfo or UTC) < end:
                     version = getattr(row.run, group_by)

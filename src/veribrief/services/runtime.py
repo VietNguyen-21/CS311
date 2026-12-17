@@ -14,6 +14,7 @@ import psycopg
 from veribrief.core import config
 from veribrief.core.models import utcnow
 from veribrief.ingestion.fetcher import SafeFetcher
+from veribrief.storage.base import Repository
 from veribrief.storage.memory import MemoryRepository
 from veribrief.storage.postgres import SupabasePostgresRepository
 from veribrief.storage.sqlite import SQLiteRepository
@@ -73,6 +74,7 @@ def brief_session(
         yield Workbench(
             repository,
             repository_scope=scope,
+            anonymous_dev_store=annotation_store if scope == "reader" and dev else None,
             dev_mode=dev,
             deployed=True,
             fetcher_factory=fetcher_factory,
@@ -108,8 +110,9 @@ def refresh_shared_corpus() -> dict:
 
 
 @contextmanager
-def annotation_store() -> Iterator[SQLiteRepository]:
-    with _dev_repository() as repository:
+def annotation_store(user: AuthenticatedUser | None = None) -> Iterator[Repository]:
+    storage = account_session(user) if user is not None else _dev_repository()
+    with storage as repository:
         yield repository
 
 

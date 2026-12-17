@@ -21,12 +21,12 @@ def test_adlc_reads_dev_runs_and_feedback_without_leaking_other_owners(client, m
     monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
     database = tmp_path / "veribrief.sqlite"
     with SQLiteRepository(database) as repo:
-        repo.save_run(digest("dev-run", created_at=NOW, pipeline_version="v2", metrics={
+        repo.save_run(digest("dev-run", created_at=NOW, pipeline_version="v2", workspace="dev", metrics={
             "supported_claims": 3, "contradicted_claims": 1, "duration_ms": 17,
         }))
         repo.add_feedback("dev-run", "claim", "incorrect", "private feedback note")
     with SQLiteRepository(database, owner_id=OWNER_A) as repo:
-        repo.save_run(digest("private-run", created_at=NOW, pipeline_version="v2"))
+        repo.save_run(digest("private-run", created_at=NOW, pipeline_version="v2", workspace="dev"))
         repo.add_feedback("private-run", "claim", "correct")
 
     response = client.get(PATH, params={"group_by": "pipeline_version", "from": "2026-12-17", "to": "2026-12-18"})
@@ -45,9 +45,9 @@ def test_adlc_defaults_to_prompt_version_and_thirty_days_before_to(client, monke
     monkeypatch.setenv("VERIBRIEF_DEV_MODE", "true")
     monkeypatch.setattr(metrics, "utcnow", lambda: NOW)
     with SQLiteRepository(tmp_path / "veribrief.sqlite") as repo:
-        repo.save_run(digest("included", created_at=NOW - timedelta(days=30), prompt_version="included"))
-        repo.save_run(digest("too-old", created_at=NOW - timedelta(days=30, microseconds=1)))
-        repo.save_run(digest("at-end", created_at=NOW))
+        repo.save_run(digest("included", created_at=NOW - timedelta(days=30), prompt_version="included", workspace="dev"))
+        repo.save_run(digest("too-old", created_at=NOW - timedelta(days=30, microseconds=1), workspace="dev"))
+        repo.save_run(digest("at-end", created_at=NOW, workspace="dev"))
 
     response = client.get(PATH, params=params)
 

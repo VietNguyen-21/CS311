@@ -439,16 +439,18 @@ class _SQLRepository(ABC):
             return [DigestRun.model_validate(self._decode_json(payload)) for (payload,) in rows]
 
     def adlc_metrics(
-        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime
+        self, group_by: Literal["prompt_version", "pipeline_version"], start: datetime, end: datetime, *,
+        workspace: RunWorkspace | None = None,
     ) -> list[dict]:
         with self._transaction() as execute:
             if group_by not in ("prompt_version", "pipeline_version"):
                 raise ValueError("Group by prompt_version or pipeline_version")
+            workspace_filter = "and payload ->> 'workspace' = ?" if workspace is not None else ""
             rows = execute(
                 f"""with window_runs as (
                         select case when ? then prompt_version else pipeline_version end as version,
                                run_id, owner_id, supported_count, contradicted_count, duration_ms
-                        from main.runs where {_OWNED} and created_at >= ? and created_at < ?
+                        from main.runs where {_OWNED} and created_at >= ? and created_at < ? {workspace_filter}
                     ), run_metrics as (
                         select version, count(*) as runs, sum(supported_count) as supported,
                                sum(contradicted_count) as contradicted, avg(duration_ms) as mean_latency
@@ -475,7 +477,8 @@ class _SQLRepository(ABC):
                     left join percentiles using (version)
                     left join feedback_metrics using (version)
                     order by version""",
-                (group_by == "prompt_version", *self._owner_params, self._time(start), self._time(end)),
+                (group_by == "prompt_version", *self._owner_params, self._time(start), self._time(end),
+                 *((workspace,) if workspace is not None else ())),
             ).fetchall()
             return [
                 _adlc_summary(
