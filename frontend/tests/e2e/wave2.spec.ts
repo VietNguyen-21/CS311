@@ -294,6 +294,26 @@ const metrics: AdlcMetricPoint = {
   feedback_ratios: { correct: 0.5, incorrect: 0.25, unsure: 0.25 },
 };
 
+test("magic link resend uses the same address and focuses invalid input", async ({ page, baseURL }) => {
+  await mockAuth(page, baseURL!);
+  await gotoWorkbench(page, "light");
+  await railClick(page, "rail-auth-btn");
+  const input = page.getByTestId("auth-email-input");
+  const submit = page.getByTestId("auth-submit-btn");
+  await input.fill(email);
+  await submit.click();
+  await expect(page.getByTestId("auth-sent-notice")).toBeVisible();
+  const resend = page.waitForResponse((response) => response.url().includes("/auth/v1/otp?") &&
+    response.request().method() === "POST");
+  await submit.click();
+  expect((await resend).ok()).toBe(true);
+  await expect(input).toHaveAttribute("spellcheck", "false");
+  await input.fill("sai");
+  await submit.click();
+  await expect(page.getByTestId("auth-error")).toBeVisible();
+  await expect(input).toBeFocused();
+});
+
 for (const theme of ["light", "dark"] as const) {
   test.describe(theme, () => {
     test("magic link syncs profile, sources and history with an in-memory request token", async ({ page, baseURL }) => {

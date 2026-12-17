@@ -91,6 +91,10 @@ export function AuthModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [open, onClose]);
 
+  useEffect(() => {
+    if (open && !user && error) emailInputRef.current?.focus();
+  }, [open, user, error]);
+
   if (!open) {
     return null;
   }
@@ -102,6 +106,7 @@ export function AuthModal({
     const trimmed = email.trim();
     if (!EMAIL_RE.test(trimmed)) {
       setError("Vui lòng nhập địa chỉ email hợp lệ.");
+      emailInputRef.current?.focus();
       return;
     }
 
@@ -112,7 +117,7 @@ export function AuthModal({
 
     if (outcome.ok) {
       setSentToEmail(trimmed);
-      setEmail("");
+      setEmail(trimmed);
     } else {
       setError(outcome.message);
     }
@@ -277,15 +282,19 @@ export function AuthModal({
                 onChange={(event) => {
                   setEmail(event.target.value);
                   setError(null);
+                  setSentToEmail(null);
                 }}
                 autoComplete="email"
+                spellCheck={false}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? "auth-email-error" : undefined}
                 placeholder="ban@example.com"
                 disabled={submitting}
               />
             </div>
 
             {error && (
-              <p role="alert" data-testid="auth-error" className="probe-result err">
+              <p id="auth-email-error" role="alert" data-testid="auth-error" className="probe-result err">
                 {error}
               </p>
             )}
