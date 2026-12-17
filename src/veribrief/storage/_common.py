@@ -14,6 +14,7 @@ Owner = str | None
 OriginKey = tuple[str, str]
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", re.ASCII | re.IGNORECASE)
 _SOURCE_ID_CONFLICT = "Source IDs must be unique"
+_ARTICLE_ID_CONFLICT = "Article IDs must be unique within the corpus"
 _COVERAGE_STALE_AFTER = timedelta(days=14)
 _COUNTED_TABLES = ("articles", "sources", "runs", "crawl_cache", "feedback", "profiles")
 

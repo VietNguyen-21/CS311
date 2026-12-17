@@ -24,6 +24,7 @@ from veribrief.core.models import (
 )
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
+    _ARTICLE_ID_CONFLICT,
     _SOURCE_ID_CONFLICT,
     OriginKey,
     Owner,
@@ -160,7 +161,7 @@ class MemoryRepository:
             article.metadata.pop("owner_id", None)
             key = _article_key(article, origin)
             if article.id in ids and ids[article.id] != key:
-                raise ValueError("Article IDs must be unique within the corpus")
+                raise ValueError(_ARTICLE_ID_CONFLICT)
             previous = rows.get(key)
             if previous is not None:
                 # An update to the same origin key preserves the original identity used by citations.
@@ -248,9 +249,15 @@ class MemoryRepository:
             return key is not None and self._sources.pop(key, None) is not None
 
     def get_crawl(self, url: str) -> CrawlEntry | None:
+        return next(iter(self.get_crawls([url]).values()), None)
+
+    def get_crawls(self, urls: Sequence[str]) -> dict[str, CrawlEntry]:
         with self._lock:
-            entry = self._crawl.get((self._owner_id, canonical_url(url)))
-            return entry.model_copy() if entry is not None else None
+            keys = dict.fromkeys(map(canonical_url, urls))
+            return {
+                url: self._crawl[self._owner_id, url].model_copy()
+                for url in keys if (self._owner_id, url) in self._crawl
+            }
 
     def put_crawl(self, entry: CrawlEntry) -> None:
         url = canonical_url(entry.url)

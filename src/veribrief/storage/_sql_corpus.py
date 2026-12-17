@@ -44,24 +44,35 @@ def select_articles(position: str, *, filter_dataset: bool) -> str:
     from visible where priority = 1 order by position"""
 
 
-def upsert_article(conflict_owner: str, *, web: bool, stores_dataset: bool) -> str:
+def upsert_article(
+    conflict_owner: str, *, web: bool, stores_dataset: bool, owner_bound: bool, guarded: bool
+) -> str:
     conflict = (
         "canonical_url) where origin_type = 'web'"
         if web
         else "origin_type, content_hash) where origin_type in ('paste', 'upload')"
     )
     # SQLite binds a derived dataset. Postgres computes it from is_demo in its generated column.
-    dataset_value = "?" if stores_dataset else "default"
-    dataset_update = "excluded.dataset" if stores_dataset else "default"
+    dataset_column = ", dataset" if stores_dataset else ""
+    dataset_value = ", ?" if stores_dataset else ""
+    dataset_update = "dataset = excluded.dataset," if stores_dataset else ""
+    owned = "owner_id = ?" if owner_bound else "owner_id is null"
+    origin_guard = " and ?" if guarded else ""
+    # Each row checks its ID against earlier writes in this transaction. A conflicting
+    # ID produces no RETURNING row, even if the incoming origin already exists.
     return f"""insert into main.articles (uid, owner_id, article_id, origin_type, url, canonical_url,
               content_hash, title, source, published_at, fetched_at, content, content_kind, is_demo,
-              metadata, expires_at, is_pinned, dataset)
-        values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, {dataset_value})
+              metadata, expires_at, is_pinned{dataset_column})
+        select ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{dataset_value}
+        where not exists (
+            select 1 from main.articles where {owned} and article_id = ?
+            and (origin_type <> ? or case when origin_type = 'web' then canonical_url else content_hash end <> ?)
+        ){origin_guard}
         on conflict ({conflict_owner}, {conflict} do update set
             url = excluded.url, content_hash = excluded.content_hash, title = excluded.title,
             source = excluded.source, published_at = excluded.published_at, fetched_at = excluded.fetched_at,
             content = excluded.content, content_kind = excluded.content_kind, is_demo = excluded.is_demo,
-            metadata = excluded.metadata, expires_at = excluded.expires_at, dataset = {dataset_update},
+            metadata = excluded.metadata, expires_at = excluded.expires_at, {dataset_update}
             is_pinned = articles.is_pinned or excluded.is_pinned
         returning uid"""
 

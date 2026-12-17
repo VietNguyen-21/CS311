@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv6Address
@@ -20,7 +20,12 @@ from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 
 from veribrief.core.models import DigestRun, Source, utcnow
-from veribrief.storage._common import _COUNTED_TABLES, _SOURCE_ID_CONFLICT, public_snapshot
+from veribrief.storage._common import (
+    _ARTICLE_ID_CONFLICT,
+    _COUNTED_TABLES,
+    _SOURCE_ID_CONFLICT,
+    public_snapshot,
+)
 from veribrief.storage._sql import _INSERT_SOURCE, _OWNED, _Execute, _SQLRepository
 from veribrief.storage.base import SourceQuota
 
@@ -34,6 +39,11 @@ def _connection_options(dsn: str) -> ConnDict:
         return conninfo_to_dict(dsn)
     except (psycopg.Error, ValueError):
         return {}
+
+
+def _postgres_sql(sql: str) -> str:
+    # Translate only the fixed query text. Values remain native driver parameters.
+    return sql.replace("main.", "public.").replace("?", "%s")
 
 
 def _valid_host(host: str) -> bool:
@@ -116,17 +126,13 @@ class SupabasePostgresRepository(_SQLRepository):
         finally:
             self._deadline = previous
 
-    def _apply_timeouts(self, cursor: psycopg.Cursor) -> None:
+    def _remaining_ms(self) -> int | None:
         if self._deadline is None:
-            return
+            return None
         milliseconds = int((self._deadline - time.monotonic()) * 1000)
         if milliseconds <= 0:
             raise TimeoutError("Postgres operation deadline expired")
-        timeout = f"{milliseconds}ms"
-        cursor.execute(
-            "select set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
-            (timeout, timeout),
-        )
+        return milliseconds
 
     @contextmanager
     def _budget_errors(self) -> Iterator[None]:
@@ -173,6 +179,42 @@ class SupabasePostgresRepository(_SQLRepository):
     def save_run(self, run: DigestRun) -> None:
         with self._transaction(write=True) as execute:
             self._save_run(execute, public_snapshot(run))
+
+    def _write_articles(self, _execute: _Execute, rows: Iterable[tuple[bool, tuple]]) -> int:
+        rows = list(rows)
+        if not rows:
+            return 0
+        origins = {web for web, _ in rows}
+        if len(origins) == 1:
+            sql = self._article_upsert_sql(origins.pop())
+            batch = [params for _, params in rows]
+        else:
+            # One side of the CTE runs per article, preserving input order and both conflict targets.
+            web_sql = self._article_upsert_sql(True, guarded=True)
+            local_sql = self._article_upsert_sql(False, guarded=True)
+            sql = f"""with web as ({web_sql}), local_text as ({local_sql})
+                select uid from web union all select uid from local_text"""
+            batch = [(*params, web, *params, not web) for web, params in rows]
+
+        def checked_params() -> Iterator[tuple]:
+            for params in batch:
+                self._remaining_ms()
+                yield params
+
+        with self._conn.cursor() as cursor:
+            self._remaining_ms()
+            try:
+                cursor.executemany(_postgres_sql(sql), checked_params(), returning=True)
+                inserted = 0
+                for params in batch:
+                    inserted += self._article_inserted(cursor.fetchone(), params[0])
+                    cursor.nextset()
+                return inserted
+            except psycopg.errors.UniqueViolation as error:
+                # The database constraint also catches an ID claimed concurrently.
+                if error.diag.constraint_name == "articles_owner_article_key":
+                    raise ValueError(_ARTICLE_ID_CONFLICT) from None
+                raise
 
     def table_counts(self) -> dict[str, int]:
         with self._transaction(reader_allowed=True) as execute:
@@ -231,23 +273,31 @@ class SupabasePostgresRepository(_SQLRepository):
     ) -> Iterator[_Execute]:
         if self._scope == "reader" and (write or not reader_allowed):
             raise PermissionError("Reader scope can only read shared corpus data and table counts")
+        self._remaining_ms()
         with _driver_errors("Supabase Postgres transaction failed"), self._budget_errors(), self._conn.transaction():
             with self._conn.cursor() as cursor:
                 if read_committed:
+                    self._remaining_ms()
                     cursor.execute("set transaction isolation level read committed")
-                if self._scope == "user":
-                    cursor.execute("set local role authenticated")
-                    cursor.execute("select set_config('request.jwt.claims', %s, true)", (self._claims_json,))
-                elif self._scope == "reader":
-                    cursor.execute("set local role veribrief_reader")
+                if (milliseconds := self._remaining_ms()) is not None:
+                    timeout = f"{milliseconds}ms"
+                    cursor.execute(
+                        "select set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
+                        (timeout, timeout),
+                    )
 
-                def execute(sql: str, params: tuple):
-                    # Translate only the fixed query text. Values remain native driver parameters.
-                    self._apply_timeouts(cursor)
-                    return cursor.execute(sql.replace("main.", "public.").replace("?", "%s"), params)
+                def execute(sql: str, params: tuple | None = None):
+                    self._remaining_ms()
+                    return cursor.execute(_postgres_sql(sql), params)
+
+                if self._scope == "user":
+                    execute("set local role authenticated")
+                    execute("select set_config('request.jwt.claims', ?, true)", (self._claims_json,))
+                elif self._scope == "reader":
+                    execute("set local role veribrief_reader")
 
                 yield execute
-                self._apply_timeouts(cursor)
+                self._remaining_ms()
 
     @staticmethod
     def _time(value: datetime | None) -> datetime | None:

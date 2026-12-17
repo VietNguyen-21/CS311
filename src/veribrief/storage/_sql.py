@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import AbstractContextManager
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
@@ -21,6 +21,7 @@ from veribrief.core.models import (
 )
 from veribrief.core.text import canonical_url
 from veribrief.storage._common import (
+    _ARTICLE_ID_CONFLICT,
     _SOURCE_ID_CONFLICT,
     _adlc_summary,
     _article_key,
@@ -134,35 +135,50 @@ class _SQLRepository(ABC):
     def upsert_articles(self, articles: Sequence[Article], retention_hours: int | None = None) -> int:
         with self._transaction(write=True) as execute:
             retention = _retention_delta(self._retention, retention_hours)
-            return sum(self._upsert_article(execute, article, retention) for article in articles)
+            return self._write_articles(execute, (self._article_upsert(article, retention) for article in articles))
 
-    def _upsert_article(self, execute: _Execute, article: Article, retention: timedelta | None) -> bool:
+    def _write_articles(self, execute: _Execute, rows: Iterable[tuple[bool, tuple]]) -> int:
+        return sum(
+            self._article_inserted(execute(self._article_upsert_sql(web), params).fetchone(), params[0])
+            for web, params in rows
+        )
+
+    def _article_upsert_sql(self, web: bool, *, guarded: bool = False) -> str:
+        return upsert_article(
+            self._conflict_owner,
+            web=web,
+            stores_dataset=self._stores_dataset,
+            owner_bound=self._owner_id is not None,
+            guarded=guarded,
+        )
+
+    @staticmethod
+    def _article_inserted(row: tuple | None, uid: str) -> bool:
+        if row is None:
+            raise ValueError(_ARTICLE_ID_CONFLICT)
+        # Updating an existing origin preserves its UID and article ID for collection and citation references.
+        return str(row[0]) == uid
+
+    def _article_upsert(self, article: Article, retention: timedelta | None) -> tuple[bool, tuple]:
         owner, origin, pinned = _article_metadata(article, self._owner_id)
         article = article.model_copy(deep=True)
         article.metadata.pop("owner_id", None)
         _, key = _article_key(article, origin)
         web = origin == "web"
         url, content_hash = (key, _content_hash(article.content)) if web else (None, key)
-        previous = execute(
-            f"""select origin_type, canonical_url, content_hash from main.articles
-                where {_OWNED} and article_id = ?""",
-            (owner, owner is None, article.id),
-        ).fetchone()
-        if previous and (previous[0], previous[1] if previous[0] == "web" else previous[2]) != (origin, key):
-            raise ValueError("Article IDs must be unique within the corpus")
-
         uid = str(uuid4())
         dataset = "demo" if article.is_demo else "live"
         dataset_params = (dataset,) if self._stores_dataset else ()
         stored_metadata = article.model_dump(mode="json", include={"metadata"})["metadata"]
-        for key in ("owner_id", "origin_type", "pinned", "source_id", "language"):
-            stored_metadata.pop(key, None)
+        for field in ("owner_id", "origin_type", "pinned", "source_id", "language"):
+            stored_metadata.pop(field, None)
         if article.source_id is not None:
             stored_metadata["source_id"] = article.source_id
         if article.language is not None:
             stored_metadata["language"] = article.language
-        row = execute(
-            upsert_article(self._conflict_owner, web=web, stores_dataset=self._stores_dataset),
+        owner_params = (owner,) if owner is not None else ()
+        return (
+            web,
             (
                 uid,
                 owner,
@@ -182,10 +198,12 @@ class _SQLRepository(ABC):
                 self._time(_expires_at(article, retention)),
                 pinned,
                 *dataset_params,
+                *owner_params,
+                article.id,
+                origin,
+                key,
             ),
-        ).fetchone()
-        # Updating an existing origin preserves its UID and article ID for collection and citation references.
-        return row is not None and str(row[0]) == uid
+        )
 
     def purge_expired(self, now: datetime) -> int:
         with self._transaction(write=True) as execute:
@@ -337,12 +355,19 @@ class _SQLRepository(ABC):
             )
 
     def get_crawl(self, url: str) -> CrawlEntry | None:
+        return next(iter(self.get_crawls([url]).values()), None)
+
+    def get_crawls(self, urls: Sequence[str]) -> dict[str, CrawlEntry]:
         with self._transaction() as execute:
-            row = execute(
+            if not urls:
+                return {}
+            keys = tuple(dict.fromkeys(map(canonical_url, urls)))
+            placeholders = ", ".join("?" for _ in keys)
+            rows = execute(
                 f"""select url, status_code, etag, last_modified, content_hash, fetched_at, expires_at
-                    from main.crawl_cache where {_OWNED} and url = ?""",
-                (*self._owner_params, canonical_url(url)),
-            ).fetchone()
+                    from main.crawl_cache where {_OWNED} and url in ({placeholders})""",
+                (*self._owner_params, *keys),
+            ).fetchall()
             fields = (
                 "url",
                 "status_code",
@@ -352,7 +377,7 @@ class _SQLRepository(ABC):
                 "fetched_at",
                 "expires_at",
             )
-            return CrawlEntry(**dict(zip(fields, row, strict=True))) if row is not None else None
+            return {row[0]: CrawlEntry(**dict(zip(fields, row, strict=True))) for row in rows}
 
     def put_crawl(self, entry: CrawlEntry) -> None:
         with self._transaction(write=True) as execute:
