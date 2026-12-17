@@ -40,3 +40,25 @@ I used the three-story fixture from `tests/test_live_pipeline_budget.py`, omitte
 ## Local verification
 
 `uv run ruff check .`, `uv run pytest -v` (1,009 passed), frontend `npx tsc --noEmit`, `npm run test` (147 passed across 13 files), `npm run build` and `git diff --check dev...HEAD` passed. Additional probes used HTTPX MockTransport and synthetic credentials. No live provider was contacted.
+
+## Re-review
+
+**Approve · High confidence.** Reviewed `e2cf3bd..f64ac57`. Both blockers and all three P2 findings are resolved. I found no new blocker.
+
+**B1 resolved.** The scoped retry passes `retry_http=False` through `decisions.py:310-313,349` to `providers.py:181-211,355-358`. With a 429, `Retry-After: 0` and a valid response ready for a second submission, the transport saw exactly one targeted request. The run published five checked claims and emitted one blocked warning.
+
+**B2 resolved.** I replayed the original sequences through `Pipeline.stream()`. All three returned a completed live result with five supported claims, exact in-scope evidence and one blocked warning each.
+
+| Sequence | HTTP requests observed |
+|---|---|
+| Persistent 429 from the first targeted request, 60-second delay | Writer, verifier, targeted request. Both English and Vietnamese runs stopped provider work there. |
+| Final-pass omission followed by persistent 429 in Vietnamese | Writer, verifier, editor, verifier, targeted request. Translation was skipped and reported omitted. |
+| Five-call limit, targeted 400, editor configured for 503 then success | Writer, verifier, targeted request. The editor never ran because four calls could not be reserved. |
+
+At a two-call limit, the budget error prevented the targeted HTTP request, editor and translation. At seven calls, two editor 503s followed by a successful edit left call seven for re-verification. An unsupported sentence inserted by the editor stayed out of the result. Cancellation and deadline expiry during both a 429 response and a transport timeout ended the stream with no result. Cancellation remained cancellation and the expired deadline produced `timeout`. No live run switched to demo.
+
+**P2a–c resolved.** Explicit demo generation with the LLM verifier made one ranking request and three per-item checks with zero retries. A four-call limit with a targeted 400 counted one rejection across six initial claims and five published claims. Suspicious evidence stayed blocked and triggered the warning. Valid `unclear` and `not_mentioned` abstentions stayed unpublished without that warning. A clean recovery published all six claims without a blocked warning.
+
+**Provider and evidence checks.** Ordinary structured and Jev calls retained three attempts for retryable statuses and transport errors, one for HTTP 400, and the expected backoff. The targeted path made one attempt in each case. Ordinary 429 and 503 requests honored delays of 0 and 30 seconds and stopped at 31. Swapping pointers across two affected articles blocked both claims. The third article stayed outside the retry, and the system prompt matched the first pass. Captured logs, stream events and diagnostics contained no synthetic key, private endpoint path or error body marker.
+
+**Local verification.** `uv run ruff check .`, `uv run pytest -v` (1,021 passed), frontend `npx tsc --noEmit`, `npm run test` (147 passed across 13 files), `npm run build` and `git diff --check dev...HEAD` passed. The probes used HTTPX MockTransport, synthetic credentials and a simulated deadline. Live provider behavior was outside this review.
