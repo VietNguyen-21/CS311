@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
@@ -67,6 +67,19 @@ class Credentials(BaseModel):
     @property
     def has_jev(self) -> bool:
         return bool(self.jev_api_key.get_secret_value())
+
+    @property
+    def llm_provider_host(self) -> str | None:
+        host = urlsplit(self.llm_base_url).hostname
+        return host if host and ":" not in host else None
+
+    @property
+    def llm_secrets(self) -> set[str]:
+        secrets = {self.llm_api_key.get_secret_value(), self.llm_base_url}
+        path = urlsplit(self.llm_base_url).path
+        if path not in {"", "/", "/v1"}:
+            secrets.update((path, unquote(path)))
+        return secrets - {""}
 
     @classmethod
     def from_env(cls) -> "Credentials":

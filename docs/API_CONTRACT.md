@@ -276,8 +276,8 @@ source not expired: `source_by_id[e.article_id].source_sentences[e.sentence_id].
   are `rate_limit` (HTTP 429), `timeout` (provider request timeout or exhausted request deadline),
   `schema_error` (invalid provider JSON or structured output), `http_error` (other HTTP or connection failure),
   `budget` (call limit), and `provider_error` (other provider failure). Error messages are safe to display.
-- For HTTP 429 and 503, the provider honors `Retry-After` delays of up to 30 s within the remaining run deadline.
-  Longer delays return the classified provider error immediately.
+- When no Server AI fallback remains or applies, standard calls honor HTTP 429 and 503 `Retry-After` delays
+  of up to 30 s within the remaining run deadline. Longer delays return the classified provider error immediately.
 
 ## 4. Server AI, Local Mode, and BYOK
 
@@ -309,6 +309,24 @@ Gemini and Groq use the same model for standard and large-model requests and rep
 OpenAI also accepts `LLM_LARGE_MODEL` and the existing `LLM_*_USD_PER_MILLION` price settings.
 `local` uses deterministic BM25 + LSA and local verification by default. The persisted `DigestRun.mode` is
 `"demo"` for this path and the API reports `run_mode: "local"`.
+
+Automatic Server AI failover applies when `X-LLM-Api-Key` is absent, both `options.provider` and `options.model`
+are null or omitted, and the default is a configured remote provider. The run starts with that default, then
+tries the other configured remote providers in order `gemini`, `groq`, `openai`, skipping the primary and any
+unconfigured provider. A switch reissues the same stage with the new provider's endpoint, key, and configured
+standard or large model. Subsequent stages stay on that provider until another eligible failure. The run never
+switches back to an earlier provider or switches to `local` or `demo`.
+
+Rate limits, timeouts, and HTTP failures can trigger a switch. While another provider is available, HTTP 503
+and timeout failures get at most one retry after 0.3 s. Other HTTP failures, including 429, 401, 403, and 404,
+switch immediately. With no fallback remaining, the existing three-attempt limit and `Retry-After` rules apply.
+Every attempt shares the run's API call budget, deadline, and cancellation. Schema errors, call budget errors,
+confidential data echoed by a provider, and cancellation do not trigger a switch. The targeted verifier retry
+still makes at most one HTTP request and keeps its rate-limit and budget finalization rules.
+
+When a switch occurs, `metrics.llm_failovers` records the number of switches and the saved run reflects the
+final provider's host and configured model. A successful switch adds no warning. If all eligible providers
+fail, the stream ends with `provider_error` at the failing stage and the final failure's `error_kind`.
 
 | Header | Rule |
 | :--- | :--- |

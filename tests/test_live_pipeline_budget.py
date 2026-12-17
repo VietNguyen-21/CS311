@@ -22,6 +22,10 @@ from veribrief.services.dto import BriefOptions
 
 NOW = datetime(2026, 12, 16, tzinfo=UTC)
 CREDS = Credentials(llm_api_key="synthetic-budget-test-key")
+FALLBACK_CREDS = Credentials(
+    llm_api_key="synthetic-fallback-budget-key", llm_base_url="https://fallback.example/v1",
+    llm_model="fixture-small", llm_large_model="fixture-large",
+)
 STORIES = {
     "atlas": ("The Atlas retrieval service tests search quality.", "The team published the test results."),
     "ember": ("The Ember storage engine supports snapshots.", "Restoring a snapshot takes two minutes."),
@@ -48,7 +52,7 @@ def test_brief_defaults_keep_research_defaults_and_dev_overrides():
 def live_pipeline():
     profile = Profile(id="tech", name="Technology", interests=["technology"])
 
-    def run(handler, *, credentials=CREDS, language="vi", options=None, stories=STORIES):
+    def run(handler, *, credentials=CREDS, language="vi", options=None, stories=STORIES, fallbacks=()):
         articles = [
             Article(
                 id=article_id,
@@ -61,7 +65,7 @@ def live_pipeline():
             for article_id, parts in stories.items()
         ]
         options = options or BriefOptions(language=language).to_run_options(NOW)
-        with closing(ProviderSession(credentials, transport=httpx.MockTransport(handler))) as session:
+        with closing(ProviderSession(credentials, httpx.MockTransport(handler), fallbacks=fallbacks)) as session:
             pipeline = Pipeline(articles, profile, options, credentials, session)
             result = pipeline.execute(include_diagnostics=True)
             assert result.status == "completed", result.error
@@ -366,10 +370,21 @@ def test_targeted_429_sends_one_request_and_finalizes_checked_claims(live_pipeli
     assert_five_verified_claims(result)
 
 
-@pytest.mark.parametrize("max_calls", [4, 5, 7])
-def test_verifier_retry_preserves_budget_for_rechecking_an_edit(live_pipeline, max_calls):
+@pytest.mark.parametrize(("max_calls", "has_fallback", "failed_edits", "can_edit"), [
+    (4, False, 1, False),
+    (5, False, 1, False),
+    (7, False, 1, True),
+    (6, True, 4, False),
+    (7, True, 3, False),
+    (8, True, 4, False),
+    (9, True, 4, True),
+])
+def test_verifier_retry_preserves_budget_for_rechecking_an_edit(
+    live_pipeline, monkeypatch, max_calls, has_fallback, failed_edits, can_edit,
+):
     target = STORIES["atlas"][1]
     calls = []
+    monkeypatch.setattr(RequestBudget, "pause", lambda *_: None)
 
     def handler(request):
         schema, data = request_data(request)
@@ -385,16 +400,17 @@ def test_verifier_retry_preserves_budget_for_rechecking_an_edit(live_pipeline, m
                 supported_decision(claim, sources) for claim in data["claims"] if claim["text"] != target
             ]})
         if schema == "BatchEditOutput":
-            if calls.count(schema) == 1:
+            if calls.count(schema) <= failed_edits:
                 return httpx.Response(503, headers={"Retry-After": "0"})
             return completion({"items": {}})
         pytest.fail(f"Unexpected stage schema: {schema}")
 
     credentials = CREDS.model_copy(update={"max_calls": max_calls})
-    result = live_pipeline(handler, credentials=credentials, language="en")
+    fallbacks = (FALLBACK_CREDS,) if has_fallback else ()
+    result = live_pipeline(handler, credentials=credentials, language="en", fallbacks=fallbacks)
     expected = ["BatchOutput", "VerificationOutput", "VerificationOutput"]
-    if max_calls == 7:
-        expected.extend(["BatchEditOutput", "BatchEditOutput", "VerificationOutput"])
+    if can_edit:
+        expected.extend(["BatchEditOutput"] * (failed_edits + 1) + ["VerificationOutput"])
     assert calls == expected
     assert result.metrics["api_calls"] == len(expected)
     assert result.metrics["initial_claim_count"] == 6
@@ -495,6 +511,89 @@ def test_targeted_verifier_retry_preserves_interruption(monkeypatch, interrupt):
 
 class Output(BaseModel):
     ok: bool
+
+
+def test_provider_timeout_retries_once_then_uses_fallback_large_model(monkeypatch):
+    seen, waits = [], []
+
+    def handler(request):
+        seen.append((request.url.host, json.loads(request.content)["model"]))
+        if request.url.host == "api.openai.com":
+            raise httpx.ReadTimeout("Private transport details")
+        return completion({"ok": True})
+
+    monkeypatch.setattr(RequestBudget, "pause", lambda _, delay: waits.append(delay))
+    with closing(ProviderSession(CREDS, httpx.MockTransport(handler), fallbacks=(FALLBACK_CREDS,))) as session:
+        assert session.max_structured_attempts == 5
+        assert session.structured("test", "Return ok", {}, Output, large=True).ok
+        assert session.max_structured_attempts == 3
+        assert session.structured("next", "Return ok", {}, Output).ok
+        assert session.failovers == 1 and session.credentials == FALLBACK_CREDS
+    assert seen == [("api.openai.com", CREDS.llm_large_model)] * 2 + [
+        ("fallback.example", FALLBACK_CREDS.llm_large_model), ("fallback.example", FALLBACK_CREDS.llm_model),
+    ]
+    assert waits == [0.3]
+
+
+def test_failover_shares_original_call_budget(monkeypatch):
+    primary = CREDS.model_copy(update={"max_calls": 2})
+    third = FALLBACK_CREDS.model_copy(update={"llm_base_url": "https://third.example/v1"})
+    monkeypatch.setattr(RequestBudget, "pause", lambda *_: pytest.fail("Unexpected retry wait"))
+    hosts = []
+
+    def handler(request):
+        hosts.append(request.url.host)
+        return httpx.Response(429) if len(hosts) == 1 else completion({"ok": True})
+
+    with closing(ProviderSession(primary, httpx.MockTransport(handler), fallbacks=(FALLBACK_CREDS, third))) as session:
+        assert session.structured("test", "Return ok", {}, Output).ok
+        with pytest.raises(ProviderError) as error:
+            session.structured("next", "Return ok", {}, Output)
+        assert error.value.kind == "budget"
+        assert session.calls == 2 and session.failovers == 1
+    assert hosts == ["api.openai.com", "fallback.example"]
+
+
+@pytest.mark.parametrize("interrupt", ["exception", "cancel_event", "deadline"])
+def test_interruption_before_switch_keeps_primary(monkeypatch, interrupt):
+    now = 0.0
+    monkeypatch.setattr(net, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(RequestBudget, "pause", lambda *_: pytest.fail("Unexpected retry wait"))
+    cancel = Event()
+
+    def handler(_):
+        nonlocal now
+        if interrupt == "exception":
+            raise CancelledError
+        if interrupt == "cancel_event":
+            cancel.set()
+        else:
+            now = 10.0
+        return httpx.Response(503)
+
+    with closing(ProviderSession(
+        CREDS, httpx.MockTransport(handler), deadline=10, cancel=cancel, fallbacks=(FALLBACK_CREDS,),
+    )) as session:
+        expected = ProviderError if interrupt == "deadline" else CancelledError
+        with pytest.raises(expected) as error:
+            session.structured("test", "Return ok", {}, Output)
+        if interrupt == "deadline":
+            assert error.value.kind == "timeout"
+        assert session.calls == 1 and session.failovers == 0 and session.credentials == CREDS
+
+
+def test_targeted_single_attempt_does_not_use_fallback(monkeypatch):
+    waits = []
+    monkeypatch.setattr(RequestBudget, "pause", lambda _, delay: waits.append(delay))
+    with closing(ProviderSession(
+        CREDS, httpx.MockTransport(lambda _: httpx.Response(429, headers={"Retry-After": "60"})),
+        fallbacks=(FALLBACK_CREDS,),
+    )) as session:
+        with pytest.raises(ProviderError) as error:
+            session.structured("verifier", "Return ok", {}, Output, retry_http=False)
+        assert error.value.kind == "rate_limit"
+        assert session.calls == 1 and session.failovers == 0 and session.credentials == CREDS
+    assert waits == []
 
 
 @pytest.mark.parametrize(("status", "header", "expected"), [

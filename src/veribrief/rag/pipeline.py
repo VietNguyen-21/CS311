@@ -32,7 +32,7 @@ from veribrief.core.models import (
 )
 from veribrief.core.text import is_safe_article_url, sentences, suspicious, tokens
 from veribrief.rag.decisions import DecisionEngine, validate_evidence
-from veribrief.rag.providers import MAX_PROVIDER_ATTEMPTS, ProviderError, ProviderSession
+from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.rag.retrieval import (
     CorpusIndex,
     allowed_for_profile,
@@ -218,15 +218,9 @@ class Pipeline:
         return None
 
     def _redact(self, text: str) -> str:
-        redacted = text
-        for secret in [
-            self.credentials.llm_api_key.get_secret_value(),
-            self.credentials.jev_api_key.get_secret_value(),
-            self.credentials.llm_base_url,
-        ]:
-            if secret:
-                redacted = redacted.replace(secret, "[REDACTED]")
-        return redacted
+        for secret in self.session.secrets:
+            text = text.replace(secret, "[REDACTED]")
+        return text
 
     def _safe_error(self, exc: BaseException) -> tuple[str, str, str | None]:
         if isinstance(exc, (CancelledError, _NodeCancelled)):
@@ -400,6 +394,11 @@ class Pipeline:
             except (Exception, CancelledError) as exc:
                 self._finish_interrupted(exc)
             finally:
+                if self.session.failovers:
+                    credentials = self.session.credentials
+                    self.run.llm_provider_host = credentials.llm_provider_host
+                    self.run.llm_model = credentials.llm_model
+                    self.run.metrics["llm_failovers"] = self.session.failovers
                 if self.run.status != "running":
                     self.store.save_run(self.run)
         except (Exception, CancelledError) as exc:
@@ -726,7 +725,7 @@ class Pipeline:
         return any(
             record.get("verifier_retry_claims") and (
                 record.get("verifier_retry_error_kind") in {"rate_limit", "budget"}
-                or self.session.calls + calls_needed > self.session.credentials.max_calls
+                or self.session.calls + calls_needed > self.session.max_calls
             )
             for record in self.engine.records
         )
@@ -771,7 +770,10 @@ class Pipeline:
         ):
             self.run.warnings.append(warning)
         # Keep a verification call available even if the editor uses all its HTTP attempts.
-        can_revise = not self._skip_provider_after_verifier_retry(MAX_PROVIDER_ATTEMPTS + 1)
+        can_revise = self.run.mode != "live" or (
+            self.session.calls + self.session.max_structured_attempts + 1 <= self.session.max_calls
+            and not self._skip_provider_after_verifier_retry(calls_needed=0)
+        )
         return {
             "needs_revision": needs and self.rounds < self.options.max_rounds and can_revise,
             "message": f"Source comparison pass {self.rounds + 1}; revision required={needs}",
