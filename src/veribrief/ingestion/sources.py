@@ -16,12 +16,14 @@ from urllib.parse import urlsplit
 from veribrief.core.models import Article, ContentKind, Source, stable_id
 from veribrief.core.text import canonical_url, is_safe_article_url, normalize
 
-from .extract import extract_html, extract_xhtml, normalize_lines
+from .extract import extract_document, extract_html, extract_xhtml, normalize_lines
 from .fetcher import FetchError, FetchResult, SafeFetcher
 from .inputs import IngestionError, IngestionWarning, article_from_fetch
 
 _INVALID_LOCATOR = "Invalid source locator."
 _MAX_ARTICLES = 50
+# Bound page requests so one sparse feed leaves refresh time for other sources.
+_MAX_RSS_PAGE_ATTEMPTS = 10
 _GITHUB_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _ARXIV_RE = re.compile(r"[a-z-]+(\.[A-Za-z-]+)?")
 _ARXIV_ABS_PATH = re.compile(r"/abs/(?:[0-9]{4}\.[0-9]{4,5}|[A-Za-z][A-Za-z0-9.-]*/[0-9]{7})(?:v[0-9]+)?")
@@ -97,15 +99,23 @@ def fetch_source(
     For inline briefs, ``newest_limit`` selects the latest items regardless of feed order.
     """
     url = source_url(source)
-    fetch = partial(fetcher.fetch, respect_robots=respect_robots if source.kind == "web" else False)
+    fetch = fetcher.fetch
     if deadline is not None or cancel is not None:
         fetch = partial(fetch, deadline=deadline, cancel=cancel)
     try:
         if source.kind == "web":
-            return _fetch_web(fetch, source, url, now=now, etag=etag, last_modified=last_modified)
-        fetch_items = _fetch_github if source.kind == "github" else _fetch_feed
-        return fetch_items(
-            fetch, source, url, now=now, etag=etag, last_modified=last_modified, newest_limit=newest_limit,
+            return _fetch_web(
+                partial(fetch, respect_robots=respect_robots),
+                source, url, now=now, etag=etag, last_modified=last_modified,
+            )
+        fetch_data = partial(fetch, respect_robots=False)
+        if source.kind == "github":
+            return _fetch_github(
+                fetch_data, source, url, now=now, etag=etag, last_modified=last_modified, newest_limit=newest_limit,
+            )
+        return _fetch_feed(
+            fetch_data, source, url, now=now, etag=etag, last_modified=last_modified, newest_limit=newest_limit,
+            fetch_page=partial(fetch, respect_robots=True) if source.kind == "rss" else None,
         )
     except FetchError as error:
         return SourceFetch([], [{"code": error.code, "index": 0}], etag, last_modified, False)
@@ -132,6 +142,7 @@ def _fetch_feed(
     etag: str | None,
     last_modified: str | None,
     newest_limit: int | None,
+    fetch_page: Callable[[str], FetchResult] | None,
 ) -> SourceFetch:
     result = fetch(url, etag=etag, last_modified=last_modified, accept=_FEED_ACCEPT)
     new_etag, new_lm = _result_validators(result, etag, last_modified)
@@ -152,6 +163,7 @@ def _fetch_feed(
         content_kind="abstract" if source.kind == "arxiv" else "feed_summary",
         language="en" if source.kind == "arxiv" else language,
         newest_limit=newest_limit,
+        fetch_page=fetch_page,
     )
     return SourceFetch(articles, warnings, new_etag, new_lm, False)
 
@@ -256,11 +268,14 @@ def _collect(
     content_kind: ContentKind,
     language: str | None,
     newest_limit: int | None = None,
+    fetch_page: Callable[[str], FetchResult] | None = None,
 ) -> tuple[list[Article], list[IngestionWarning]]:
     articles: list[Article] = []
     warnings: list[IngestionWarning] = []
     seen: set[str] = set()
     limit = _MAX_ARTICLES if newest_limit is None else newest_limit
+    page_limit = min(limit, _MAX_RSS_PAGE_ATTEMPTS)
+    page_attempts = 0
     if newest_limit is not None:
         earliest = datetime.min.replace(tzinfo=UTC)
         items = sorted(items, key=lambda item: item.published_at or earliest, reverse=True)
@@ -276,29 +291,47 @@ def _collect(
                 continue
         except ValueError:
             continue
-        if len(normalize(item.text)) < 30:
+        article_id = stable_id(url, "a_")
+        content = item.text
+        kind = content_kind
+        if (
+            len(normalize(content)) < 30 and fetch_page is not None
+            and page_attempts < page_limit and item.published_at <= now and article_id not in seen
+        ):
+            page_attempts += 1
+            try:
+                page = fetch_page(url)
+                content = extract_document(page.content, page.content_type).text
+            except (FetchError, ValueError):
+                # The item still has only its short feed text. Use the same skip
+                # and source warning as for any other item with insufficient text.
+                pass
+            else:
+                kind = "full_text"
+        if len(normalize(content)) < 30:
             warnings.append({"code": "content_too_short", "index": item.index})
             continue
         if item.published_at > now:
             warnings.append({"code": "future_dated", "index": item.index})
             continue
+        if article_id in seen:
+            continue
         hostname = parts.hostname or ""
         article = Article(
-            id=stable_id(url, "a_"),
+            id=article_id,
             url=url,
             title=item.title or hostname,
             source=_source_name(source, hostname),
             published_at=item.published_at,
             fetched_at=now,
-            content=item.text,
-            content_kind=content_kind,
+            content=content,
+            content_kind=kind,
             origin_type="web",
             source_id=source.id,
             language=language,
         )
-        if article.id not in seen:
-            seen.add(article.id)
-            articles.append(article)
+        seen.add(article.id)
+        articles.append(article)
     return articles, warnings
 
 
