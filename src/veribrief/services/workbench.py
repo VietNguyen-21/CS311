@@ -408,23 +408,15 @@ class Workbench:
         self, run: DigestRun, supplied: dict[str, Article], stored_articles: Sequence[Article],
     ) -> list[Article]:
         profile = run.profile
-        source_ids = profile.filters.source_ids
-        stored = {
-            article.id: article
-            for article in stored_articles
-            if not (article.id in supplied or (source_ids and article.source_id not in source_ids))
-            and allowed_for_profile(article, profile)
-        }
         if run.options.dataset == "live":
-            stored.update(
-                {
-                    aid: article
-                    for aid, article in supplied.items()
-                    if allowed_for_profile(article, profile, supplied=True)
-                }
+            candidates = (article for article in supplied.values() if allowed_for_profile(article, profile, supplied=True))
+        else:
+            candidates = (
+                article for article in stored_articles
+                if article.id not in supplied and allowed_for_profile(article, profile)
             )
         now = min(run.created_at, run.options.as_of or run.created_at)
-        return [article for article in stored.values() if article.published_at <= now]
+        return [article for article in candidates if article.published_at <= now]
 
     @staticmethod
     def _warning(bridge: SSEBridge, code: str, *, stage: str) -> None:

@@ -4,8 +4,8 @@ from datetime import timedelta
 import httpx
 import psycopg
 import pytest
-from test_api import NOW, assert_error, brief_payload, install_fakes
-from test_api_followed_sources import mock_fetcher, post_sources
+from test_api import NOW, assert_error, brief_payload, install_fakes, parse_sse
+from test_api_followed_sources import followed, mock_fetcher, post_sources
 from test_ingestion_sources import rss_feed, rss_item
 from test_storage_contract import OWNER_A
 
@@ -91,6 +91,27 @@ def test_reader_database_query_failure_is_503_before_stream(client, monkeypatch,
     response = client.post("/api/briefs/stream", json=brief_payload())
     assert_error(response, 503, "storage_unavailable")
     assert "private storage diagnostic" not in response.text
+
+
+@pytest.mark.parametrize("paste_only", [False, True])
+def test_live_brief_candidates_and_export_only_include_selected_inputs(client, monkeypatch, corpus, paste_only):
+    other = DEFAULT_SOURCES[1]
+    corpus.upsert_source(other)
+    disallowed = stored_article("https://arxiv.org/abs/2601.00001").model_copy(
+        update={"source_id": other.id, "source": other.name}
+    )
+    selected = stored_article(STORED_URL).model_copy(update={"title": "Python release"})
+    corpus.upsert_articles([selected, disallowed], retention_hours=720)
+    install_fakes(monkeypatch, fetcher_factory=lambda: pytest.fail("Unexpected network fetch"))
+    inputs = [{"origin_type": "paste", "text": CONTENT + " A second sentence."}] if paste_only else [
+        followed(FOLLOWED)
+    ]
+    response = client.post("/api/briefs/stream", json=brief_payload(inputs, options={"top_k": 1}))
+    result = dict(parse_sse(response.text))["result"]
+    assert result["metrics"]["input_articles"] == 1
+    assert disallowed.url not in result["export_markdown"]
+    assert all(item["url"].startswith("veribrief://paste/") if paste_only else item["url"] == STORED_URL
+               for item in result["items"])
 
 
 def test_user_scope_persists_to_its_owner_repository():

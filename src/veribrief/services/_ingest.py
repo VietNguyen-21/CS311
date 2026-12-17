@@ -63,28 +63,27 @@ def read_brief_corpus(
 ) -> BriefCorpus:
     now = min(run.created_at, run.options.as_of or run.created_at)
     articles = [article for article in repository.articles(run.options.dataset) if article.published_at <= now]
-    if not shared_presets or run.options.dataset != "live":
+    if run.options.dataset != "live":
         return BriefCorpus(articles, {})
+    if not shared_presets:
+        return BriefCorpus([], {})
     requested = {
         (entry.kind, entry.locator) for item in web_inputs for entry in item.sources or ()
     } & _SEEDED_SOURCE_KEYS
     if not requested:
-        return BriefCorpus(articles, {})
+        return BriefCorpus([], {})
 
     # Postgres assigns UUIDs at seed time, so resolve catalog keys against the shared rows.
     by_id = {source.id: (source.kind, source.locator) for source in repository.list_sources()
              if source.shared and source.enabled and (source.kind, source.locator) in requested}
     batches: dict[tuple[str, str], list[Article]] = defaultdict(list)
-    remaining = []
     for article in articles:
         key = by_id.get(article.source_id) if article.source_id is not None else None
         if key is not None and article.origin_type == "web" and not article.is_demo:
             batches[key].append(article)
-        else:
-            remaining.append(article)
     presets = {key: sorted(batches[key], key=lambda article: article.published_at, reverse=True)[:10]
                for key in requested}
-    return BriefCorpus(remaining, presets)
+    return BriefCorpus([], presets)
 
 
 def prepare_local_inputs(

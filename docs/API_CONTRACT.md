@@ -90,6 +90,8 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
   về thời gian, luồng SSE phát cảnh báo `corpus_miss` ở bước `ingest` và lấy nguồn trực tiếp qua `SafeFetcher`.
   URL và nguồn tự thêm vẫn được lấy trực tiếp. Phiên ẩn danh đọc kho qua vai trò `veribrief_reader` và không lưu
   bản tin vào `public.runs`. Khi không cấu hình Supabase, ứng dụng dùng Memory hoặc SQLite như trước.
+- Với dữ liệu `live`, chỉ bài từ các đầu vào đã chọn được đưa vào bản tin. Yêu cầu chỉ dán văn bản
+  hoặc chỉ nhập URL lấy ứng viên từ chính văn bản hoặc URL đã gửi.
 - `crawl: "fetch"` — every URL goes through `ingestion.SafeFetcher`: `canonical_url()` first, DNS-resolved IP checks
   (loopback/private/link-local/metadata/multicast blocked) on the first request **and every redirect hop**, `robots.txt`
   honoured, timeout and max-byte cap. A per-URL failure emits a `warning` (`fetch_blocked`, `robots_disallowed`,
