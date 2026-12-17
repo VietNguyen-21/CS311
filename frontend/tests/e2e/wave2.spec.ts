@@ -344,6 +344,7 @@ test("source changes wait for the server ID and only confirm a successful deleti
   await expect(page.getByTestId("toast-host")).toContainText("Đã xóa nguồn");
   await page.reload();
   await railClick(page, "rail-nav-sources");
+  await expect(page.getByTestId("sources-sync-badge")).toContainText("Đồng bộ tài khoản");
   await expect(row).toHaveCount(0);
 });
 
@@ -391,6 +392,14 @@ for (const theme of ["light", "dark"] as const) {
     await page.getByTestId("dev-tab-adlc").click();
     const charts = page.getByTestId("dev-adlc-server-metrics").getByRole("img");
     await expect(charts).toHaveCount(2);
+    const groupsFit = await charts.first().evaluate((svg) => {
+      const bars = [...svg.querySelectorAll<SVGRectElement>('rect[fill="#34D399"], rect[fill="#FB7185"]')];
+      return bars.length === 20 && bars.slice(1).every((bar, index) => {
+        const previous = bars[index].getBBox();
+        return previous.x + previous.width < bar.getBBox().x;
+      });
+    });
+    expect(groupsFit).toBe(true);
     for (const chart of await charts.all()) {
       for (const version of versions) await expect(chart.getByText(version, { exact: true })).toHaveCount(1);
       if (page.viewportSize()?.width === 390) {
