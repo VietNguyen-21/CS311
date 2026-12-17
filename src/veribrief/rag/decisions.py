@@ -11,7 +11,7 @@ from pydantic import Field, SkipValidation, ValidationError
 from veribrief.core.config import Credentials
 from veribrief.core.models import Article, Claim, Evidence, Profile, Record, Verdict
 from veribrief.core.text import normalize, numeric_tokens, overlap, sentences, suspicious
-from veribrief.rag.providers import ProviderError, ProviderSession
+from veribrief.rag.providers import ProviderError, ProviderErrorKind, ProviderSession
 
 
 class RankedScore(Record):
@@ -298,26 +298,26 @@ class DecisionEngine:
 
     def _verify_llm(
         self, claims: list[Claim], articles: list[Article], scope: dict[str, set[str]] | None,
-    ) -> tuple[list[Claim], int, int]:
+    ) -> tuple[list[Claim], int, int, ProviderErrorKind | None]:
         result, blocked = self._verify_llm_batch(claims, articles, scope)
-        if not blocked:
-            return result, 0, 0
+        if scope is None or not blocked:
+            return result, len(blocked), 0, None
 
         retry_claims = [claims[i] for i in blocked]
-        retry_articles = articles
-        if scope is not None:
-            allowed = {aid for claim in retry_claims for aid in scope.get(claim.id, ())}
-            retry_articles = [article for article in articles if article.id in allowed]
+        allowed = {aid for claim in retry_claims for aid in scope.get(claim.id, ())}
+        retry_articles = [article for article in articles if article.id in allowed]
         try:
-            retried, still_blocked = self._verify_llm_batch(retry_claims, retry_articles, scope)
-        except ProviderError:
-            return result, len(blocked), len(retry_claims)
+            retried, still_blocked = self._verify_llm_batch(retry_claims, retry_articles, scope, retry_http=False)
+        except ProviderError as exc:
+            self.session.check_active()
+            return result, len(blocked), len(retry_claims), exc.kind
         for i, claim in zip(blocked, retried, strict=True):
             result[i] = claim
-        return result, len(still_blocked), len(retry_claims)
+        return result, len(still_blocked), len(retry_claims), None
 
     def _verify_llm_batch(
         self, claims: list[Claim], articles: list[Article], scope: dict[str, set[str]] | None,
+        *, retry_http: bool = True,
     ) -> tuple[list[Claim], list[int]]:
         source_sentences = {a.id: sentences(a.content)[:100] for a in articles}
         scope_instructions = (
@@ -346,6 +346,7 @@ class DecisionEngine:
                 ],
             },
             VerificationOutput,
+            retry_http=retry_http,
         )
         decisions: dict[str, list] = {c.id: [] for c in claims}
         for row in response.decisions:
@@ -385,7 +386,10 @@ class DecisionEngine:
                 "evidence": [source_evidence(amap[aid], sid) for aid, sid in pointers],
                 "verifier": "llm",
             })
-            if new.verdict in {"supported", "contradicted"} and not validate_evidence(new, amap):
+            if new.verdict in {"supported", "contradicted"} and (
+                not validate_evidence(new, amap) or suspicious(new.text)
+            ):
+                blocked.append(i)
                 new = new.model_copy(update={
                     "verdict": "unclear",
                     "reason": "Invalid or suspicious evidence; publication blocked",
@@ -401,9 +405,11 @@ class DecisionEngine:
         if backend == "local":
             result = [local_verify(c, articles) for c in claims]
         elif backend == "llm":
-            result, blocked, retried = self._verify_llm(claims, articles, scope)
+            result, blocked, retried, retry_error = self._verify_llm(claims, articles, scope)
             diagnostics["blocked_claim_count"] = blocked
             diagnostics["verifier_retry_claims"] = retried
+            if retry_error is not None:
+                diagnostics["verifier_retry_error_kind"] = retry_error
         elif backend == "jev":
             result = []
             for claim in claims:

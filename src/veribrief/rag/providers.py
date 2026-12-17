@@ -30,6 +30,7 @@ _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 _QUIET_PROBE = ContextVar("quiet_provider_probe", default=False)
 _ACTIVE_PROVIDER_KEY = ContextVar("active_provider_key", default="")
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
+MAX_PROVIDER_ATTEMPTS = 3
 _MAX_RETRY_AFTER_S = 30.0
 _SIZE_ERROR = "API response exceeded the size limit"
 _ENCODING_ERROR = "API response had invalid content encoding"
@@ -165,13 +166,22 @@ class ProviderSession:
             elif isinstance(current, list):
                 pending.extend(current)
 
-    def _post(self, url: str, key: str, payload: dict) -> dict:
+    def check_active(self) -> None:
+        try:
+            self._budget.timeout(self.credentials.request_timeout)
+        except CancelledError:
+            if self._budget.cancel is not None and self._budget.cancel.is_set():
+                raise
+            raise ProviderError("API request deadline exceeded", kind="timeout") from None
+
+    def _post(self, url: str, key: str, payload: dict, *, retry_http: bool = True) -> dict:
         if self.calls >= self.credentials.max_calls:
             raise ProviderError(
                 "API call limit reached; reduce top-k or raise the configured budget", kind="budget",
             )
         try:
-            for attempt in range(3):
+            attempts = MAX_PROVIDER_ATTEMPTS if retry_http else 1
+            for attempt in range(attempts):
                 self._budget.timeout(self.credentials.request_timeout)
                 wait = 0.3 * 2**attempt
                 try:
@@ -187,20 +197,19 @@ class ProviderSession:
                         f"API returned HTTP {status}; check key, endpoint and model",
                         kind="rate_limit" if status == 429 else "http_error",
                     )
-                    if status not in {429, 500, 502, 503, 504, 529}:
+                    if not retry_http or status not in {429, 500, 502, 503, 504, 529}:
                         break
                     retry_after = _retry_after(headers.get("Retry-After")) if status in {429, 503} else None
                     if retry_after is not None:
                         if retry_after > self._budget.timeout(_MAX_RETRY_AFTER_S):
                             break
                         wait = retry_after
-                if attempt == 2 or self.calls >= self.credentials.max_calls:
+                if attempt + 1 == attempts or self.calls >= self.credentials.max_calls:
                     break
                 self._budget.pause(wait)
         except CancelledError:
-            if self._budget.cancel is not None and self._budget.cancel.is_set():
-                raise
-            raise ProviderError("API request deadline exceeded", kind="timeout") from None
+            self.check_active()
+            raise
         raise error from None
 
     def _decode_response(self, body: bytes) -> dict:
@@ -316,7 +325,8 @@ class ProviderSession:
             }[exc.reason], kind="schema_error") from None
 
     def structured(
-        self, stage: str, instructions: str, data: Any, schema: type[StructuredOutput], large: bool = False
+        self, stage: str, instructions: str, data: Any, schema: type[StructuredOutput], large: bool = False,
+        *, retry_http: bool = True,
     ) -> StructuredOutput:
         c = self.credentials
         if not c.has_llm:
@@ -342,7 +352,10 @@ class ProviderSession:
             "response_format": {"type": "json_object"},
             "max_tokens": 3500,
         }
-        response = self._post(c.llm_base_url + "/chat/completions", c.llm_api_key.get_secret_value(), payload)
+        response = self._post(
+            c.llm_base_url + "/chat/completions", c.llm_api_key.get_secret_value(), payload,
+            retry_http=retry_http,
+        )
         try:
             choice = response["choices"][0]
             if choice.get("finish_reason") == "length":

@@ -32,7 +32,7 @@ from veribrief.core.models import (
 )
 from veribrief.core.text import is_safe_article_url, sentences, suspicious, tokens
 from veribrief.rag.decisions import DecisionEngine, validate_evidence
-from veribrief.rag.providers import ProviderError, ProviderSession
+from veribrief.rag.providers import MAX_PROVIDER_ATTEMPTS, ProviderError, ProviderSession
 from veribrief.rag.retrieval import (
     CorpusIndex,
     allowed_for_profile,
@@ -722,10 +722,13 @@ class Pipeline:
     def _passes_verification(self, claim: Claim) -> bool:
         return claim.verdict == "supported" and validate_evidence(claim, self.by_id)
 
-    def _insufficient_budget_after_verifier_retry(self, calls_needed: int) -> bool:
-        return (
-            any(record.get("verifier_retry_claims") for record in self.engine.records)
-            and self.session.calls + calls_needed > self.session.credentials.max_calls
+    def _skip_provider_after_verifier_retry(self, calls_needed: int) -> bool:
+        return any(
+            record.get("verifier_retry_claims") and (
+                record.get("verifier_retry_error_kind") in {"rate_limit", "budget"}
+                or self.session.calls + calls_needed > self.session.credentials.max_calls
+            )
+            for record in self.engine.records
         )
 
     def _verify_live_claims(self) -> None:
@@ -767,8 +770,8 @@ class Pipeline:
             record.get("blocked_claim_count") for record in self.engine.records[record_start:]
         ):
             self.run.warnings.append(warning)
-        # A live edit needs enough budget for both the edit and its evidence check.
-        can_revise = not self._insufficient_budget_after_verifier_retry(2)
+        # Keep a verification call available even if the editor uses all its HTTP attempts.
+        can_revise = not self._skip_provider_after_verifier_retry(MAX_PROVIDER_ATTEMPTS + 1)
         return {
             "needs_revision": needs and self.rounds < self.options.max_rounds and can_revise,
             "message": f"Source comparison pass {self.rounds + 1}; revision required={needs}",
@@ -817,7 +820,7 @@ class Pipeline:
         if not items:
             return
         translations = {}
-        if not self._insufficient_budget_after_verifier_retry(1):
+        if not self._skip_provider_after_verifier_retry(1):
             response = self.session.structured(
                 "translation",
                 "Translate the verified English sentences for each item to Vietnamese. "
@@ -841,11 +844,15 @@ class Pipeline:
             )
 
     def finalize(self, state):
-        dropped = 0
+        dropped = set()
         for item in self.run.items:
             if self.options.verify:
-                keep = [c for c in item.claims if c.verdict == "supported" and self._has_safe_evidence(c)]
-                dropped += len(item.claims) - len(keep)
+                keep = []
+                for claim in item.claims:
+                    if claim.verdict == "supported" and self._has_safe_evidence(claim):
+                        keep.append(claim)
+                    else:
+                        dropped.add(claim.id)
                 item.claims = keep
                 item.status = "source_checked" if keep else "withheld"
             else:
@@ -862,7 +869,7 @@ class Pipeline:
         initial = [c for i in self.run.items for c in i.initial_claims]
         final = [c for i in self.run.items for c in i.claims]
         published_count = len(final) if self.options.verify else 0
-        initial_bad = sum(c.verdict != "supported" for c in initial)
+        initial_bad = {c.id for c in initial if c.verdict != "supported"}
         self.run.usage = list(self.session.usage)
         known = all(u.cost_usd is not None for u in self.run.usage)
         cost = sum(u.cost_usd or 0 for u in self.run.usage) if known else None
@@ -874,9 +881,9 @@ class Pipeline:
                 "supported_claim_count": sum(c.verdict == "supported" for c in final),
                 "supported_claims": published_count,
                 "contradicted_claims": self._contradicted_count(),
-                "rejected_claim_count": initial_bad + dropped,
+                "rejected_claim_count": len(initial_bad | dropped),
                 "correction_rounds": self.rounds,
-                "unsupported_rate_before": initial_bad / len(initial)
+                "unsupported_rate_before": len(initial_bad) / len(initial)
                 if initial and self.options.verify
                 else None,
                 "unsupported_rate_after": sum(c.verdict != "supported" for c in final) / len(final)
