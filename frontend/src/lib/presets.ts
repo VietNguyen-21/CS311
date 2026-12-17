@@ -1,4 +1,4 @@
-import type { BriefResult, SourceKind } from "../api/types.ts";
+import type { BriefResult, ProfileFilters, SourceKind } from "../api/types.ts";
 import type { PipelineRunState } from "./pipelineState.ts";
 
 export interface InterestPreset {
@@ -13,6 +13,7 @@ export interface UserProfile {
   id: string;
   name: string;
   desc: string;
+  filters?: ProfileFilters;
   defaultInterests: string[];
   defaultExcludes: string[];
   interests: string[];

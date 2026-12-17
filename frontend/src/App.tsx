@@ -418,6 +418,7 @@ function AccountWorkspace({
       interests: activeProfile.interests,
       excluded: activeProfile.excludes,
       description: activeProfile.desc,
+      profileFilters: activeProfile.filters,
       contentKinds: [],
       languagesText: "",
       topK: 10,

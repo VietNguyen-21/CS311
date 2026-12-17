@@ -70,7 +70,7 @@ export type KnownWarningCode =
 
 export interface ProfileFilters {
   source_ids: string[];
-  content_kinds: ContentKind[];
+  content_kinds: FilterContentKind[];
   languages: string[];
 }
 

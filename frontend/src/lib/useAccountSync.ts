@@ -110,8 +110,9 @@ export function mergeServerProfiles(serverProfiles: readonly Profile[]): UserPro
     return {
       ...preset,
       name: remote.name,
-      desc: remote.description || preset.desc,
-      interests: remote.interests.length > 0 ? [...remote.interests] : [...preset.interests],
+      desc: remote.description,
+      filters: remote.filters,
+      interests: [...remote.interests],
       excludes: [...remote.excluded_topics],
     };
   });
@@ -120,7 +121,8 @@ export function mergeServerProfiles(serverProfiles: readonly Profile[]): UserPro
     merged.push({
       id: remote.id,
       name: remote.name,
-      desc: remote.description || "Hồ sơ cá nhân đã lưu trên tài khoản của bạn.",
+      desc: remote.description,
+      filters: remote.filters,
       defaultInterests: [...remote.interests],
       defaultExcludes: [...remote.excluded_topics],
       interests: [...remote.interests],
@@ -389,6 +391,7 @@ export function useAccountSync({
           interests: profile.interests,
           excluded_topics: profile.excludes,
           description: profile.desc,
+          filters: profile.filters,
         }, signal);
         if (!signal.aborted) setSyncError(null);
       } catch (error: unknown) {

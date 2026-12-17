@@ -188,7 +188,7 @@ export function ProfileHistoryView({
                   )}
                 </div>
 
-                <p className="feed-desc">{prof.desc}</p>
+                <p className="feed-desc">{prof.desc || "Hồ sơ này chưa có mô tả."}</p>
 
                 <div className="field-label">Từ khóa quan tâm ({prof.interests.length}/30)</div>
                 <div className="source-tag-group">

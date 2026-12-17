@@ -14,7 +14,9 @@ const personalProfile = {
   ...result.profile,
   name: "Hồ sơ tài khoản",
   interests: ["học máy"],
-};
+  description: "",
+  filters: { source_ids: ["82f800cb-bdfa-4a74-a4fa-c0de07653b43"], languages: ["vi"], content_kinds: ["abstract"] },
+} satisfies typeof result.profile;
 const personalSource: PersonalSource = {
   id: "82f800cb-bdfa-4a74-a4fa-c0de07653b43",
   kind: "rss",
@@ -181,6 +183,7 @@ async function mockAccount(page: Page) {
       case "PUT /api/me/profile":
         expect(request.postDataJSON()).toMatchObject({
           id: profile.id, interests: ["học máy", "RAG"],
+          description: personalProfile.description, filters: personalProfile.filters,
         });
         profile = { ...profile, interests: ["học máy", "RAG"] };
         return route.fulfill({ json: profile });
@@ -246,6 +249,9 @@ for (const theme of ["light", "dark"] as const) {
       await page.route("**/api/briefs/stream", (route) => {
         expect(route.request().headers().authorization).toBe(authorization);
         expect(route.request().postData()).not.toContain(accessToken);
+        expect(route.request().postDataJSON().profile).toMatchObject({
+          description: personalProfile.description, filters: personalProfile.filters,
+        });
         return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
       });
 
@@ -270,6 +276,12 @@ for (const theme of ["light", "dark"] as const) {
       const profile = page.getByTestId(`profile-card-${personalProfile.id}`);
       await expect(profile).toContainText(personalProfile.name);
       const interest = profile.getByRole("textbox", { name: /Thêm chủ đề quan tâm/ });
+      await profile.getByRole("button", { name: "Chọn hồ sơ này" }).click();
+      await railClick(page, "rail-nav-brief");
+      const beforeEdit = page.waitForResponse("**/api/briefs/stream");
+      await page.getByTestId("synthesize-btn").click();
+      expect((await beforeEdit).ok()).toBe(true);
+      await railClick(page, "rail-nav-profile");
       await interest.fill("RAG");
       const saved = page.waitForResponse((response) =>
         response.url().endsWith("/api/me/profile") && response.request().method() === "PUT");
