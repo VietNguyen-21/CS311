@@ -226,8 +226,10 @@ test("switching profiles clears the previous profile's filter draft", async ({ p
   await open.click();
   await other.check();
   await draft.fill("Chủ đề của hồ sơ trước");
+  await open.click();
+  await expect(page.getByTestId("interest-popover")).toBeHidden();
   await page.getByTestId("brief-profile-select").selectOption({ index: 1 });
-  if (await page.getByTestId("interest-popover").isHidden()) await open.click();
+  await open.click();
   await other.check();
   await expect(draft).toHaveValue("");
 });
