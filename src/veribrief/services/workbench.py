@@ -419,9 +419,11 @@ class Workbench:
         if run.options.dataset == "live":
             candidates = (article for article in supplied.values() if allowed_for_profile(article, profile, supplied=True))
         else:
+            source_ids = profile.filters.source_ids
             candidates = (
                 article for article in stored_articles
-                if article.id not in supplied and allowed_for_profile(article, profile)
+                if article.id not in supplied and (not source_ids or article.source_id in source_ids)
+                and allowed_for_profile(article, profile)
             )
         now = min(run.created_at, run.options.as_of or run.created_at)
         return [article for article in candidates if article.published_at <= now]
