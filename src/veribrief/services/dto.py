@@ -16,6 +16,7 @@ from pydantic import (
     model_validator,
 )
 
+from veribrief.core.config import LLM_MODEL_PATTERN, LLMProvider
 from veribrief.core.models import (
     Claim,
     ContentKind,
@@ -127,6 +128,8 @@ BriefInput = Annotated[PasteInput | UploadInput | WebInput, Field(discriminator=
 
 DEV_OPTIONS = frozenset(
     {
+        "provider",
+        "model",
         "backend",
         "embedding",
         "deduplicate",
@@ -146,6 +149,8 @@ class BriefOptions(Record):
     top_k: int = Field(default=10, ge=1, le=20)
     days: int = Field(default=7, ge=1, le=90)
     language: Literal["en", "vi"] = "en"
+    provider: LLMProvider | None = None
+    model: str | None = None
     backend: Literal["auto", "local", "llm", "cross_encoder", "jev"] = "auto"
     embedding: Literal["lsa", "sentence_transformer"] = "lsa"
     deduplicate: bool = True
@@ -158,8 +163,15 @@ class BriefOptions(Record):
     as_of: AwareDatetime | None = None
     dataset: Literal["demo", "live"] = "live"
 
+    @field_validator("model")
+    @classmethod
+    def valid_model(cls, value: str | None) -> str | None:
+        if value is not None and not LLM_MODEL_PATTERN.fullmatch(value):
+            raise ValueError("Expected a valid LLM model ID")
+        return value
+
     def to_run_options(self, now: datetime) -> RunOptions:
-        values = self.model_dump(exclude={"language", "as_of"})
+        values = self.model_dump(exclude={"language", "as_of", "provider", "model"})
         return RunOptions(**values, as_of=self.as_of or now, translate=self.language == "vi")
 
 

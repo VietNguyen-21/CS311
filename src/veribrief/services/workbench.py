@@ -17,7 +17,7 @@ import httpx
 from pydantic import ValidationError
 
 from veribrief.core import net
-from veribrief.core.config import Credentials
+from veribrief.core.config import LLM_ENDPOINT_PATTERN, LLM_MODEL_PATTERN, Credentials, server_llm_providers
 from veribrief.core.models import Article, DigestRun, Trace, public_run, utcnow
 from veribrief.core.text import is_safe_article_url, normalize
 from veribrief.ingestion.fetcher import SafeFetcher
@@ -30,13 +30,11 @@ from veribrief.storage.memory import MemoryRepository
 from ._ingest import WARNING_MESSAGES, UploadPart, ingest_source, ingest_url, prepare_local_inputs
 from ._result import brief_result, publish, result_from_published
 from ._sse import SSEBridge, SSEEvent, SSEStream, elapsed_ms, error_events, stream_sse
-from .dto import DEV_OPTIONS, BriefRequest, BriefResult, RunMode, SourceView, WebInput
+from .dto import DEV_OPTIONS, BriefOptions, BriefRequest, BriefResult, RunMode, SourceView, WebInput
 from .errors import WorkbenchError
 from .evaluate import require_models
 
 _KEY = re.compile(r"[ -~]{16,512}")
-_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,100}")
-_ENDPOINT = re.compile(r"https?://[^\x00-\x20\x7f\\?#]+", re.IGNORECASE)
 _TRANSLATION_WARNING = "translation_requires_byok"
 _STRUCTURAL_FIELDS = {
     "backend",
@@ -92,6 +90,21 @@ def _redact_values(value: Any, redact: Callable[[str], str]) -> Any:
     return value
 
 
+def _server_credentials(options: BriefOptions) -> Credentials:
+    default, providers = ("local", {}) if options.provider == "local" else server_llm_providers()
+    provider = options.provider or default
+    if provider == "local":
+        if options.model is not None:
+            raise WorkbenchError("invalid_request", status=400)
+        return Credentials()
+    credentials = providers.get(provider)
+    if credentials is None:
+        raise WorkbenchError("option_unavailable", message="The server AI provider is not configured.")
+    if options.model is not None:
+        credentials = credentials.model_copy(update={"llm_model": options.model, "llm_large_model": options.model})
+    return credentials
+
+
 class Workbench:
     def __init__(
         self,
@@ -128,14 +141,14 @@ class Workbench:
                 raise WorkbenchError("invalid_llm_endpoint")
             return Credentials()
         validate_byok_key(key)
-        if model is not None and not _MODEL.fullmatch(model):
+        if model is not None and not LLM_MODEL_PATTERN.fullmatch(model):
             raise WorkbenchError("invalid_request")
         fields = {}
         try:
             if endpoint is not None:
                 parts = urlsplit(endpoint)
                 if (
-                    not _ENDPOINT.fullmatch(endpoint)
+                    not LLM_ENDPOINT_PATTERN.fullmatch(endpoint)
                     or parts.username is not None
                     or (parts.port is not None and parts.port == 0)
                 ):
@@ -174,13 +187,18 @@ class Workbench:
         self, request: BriefRequest, headers: Mapping[str, str], uploads: Sequence[UploadPart] = ()
     ) -> SSEStream:
         """Validate eagerly so callers can select the HTTP status before streaming."""
+        supplied = request.options.model_fields_set
+        if {"provider", "model"} & supplied and any(name.lower() == "x-llm-api-key" for name in headers):
+            raise WorkbenchError("invalid_request", status=400)
         credentials = self.credentials_from_headers(headers)
+        if not self.dev_mode and supplied & DEV_OPTIONS:
+            raise WorkbenchError("option_not_allowed")
         now = self.clock().astimezone(UTC)
         web_inputs = tuple(item for item in request.inputs if isinstance(item, WebInput))
         if not credentials.has_llm and any(item.crawl == "llm" for item in web_inputs):
             raise WorkbenchError("byok_required")
-        if not self.dev_mode and request.options.model_fields_set & DEV_OPTIONS:
-            raise WorkbenchError("option_not_allowed")
+        if not credentials.has_llm:
+            credentials = _server_credentials(request.options)
         options = request.options.to_run_options(now)
         require_models(options, deployed=self.deployed)
         try:

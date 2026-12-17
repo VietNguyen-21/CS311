@@ -777,9 +777,10 @@ def test_byok_success_redacts_secrets(client, monkeypatch, caplog, tmp_path):
     assert started["backend"] == "llm"
 
 
-def test_local_mode_ignores_server_env_key(client, monkeypatch):
+def test_explicit_local_default_ignores_server_env_key(client, monkeypatch):
     server_key = "sk-server-environment-secret-123456"
     monkeypatch.setenv("LLM_API_KEY", server_key)
+    monkeypatch.setenv("DEFAULT_LLM_PROVIDER", "local")
 
     def from_env(cls):
         pytest.fail("Local mode read environment credentials")
@@ -804,7 +805,7 @@ def test_local_mode_ignores_server_env_key(client, monkeypatch):
 def assert_health(response, *, dev_mode, backend, storage_status, db_configured):
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"status", "version", "dev_mode", "modes", "storage", "db_configured"}
+    assert set(body) == {"status", "version", "dev_mode", "modes", "storage", "db_configured", "llm"}
     assert body["version"] == version("veribrief") and body["dev_mode"] is dev_mode
     assert body["modes"] == {"local": True, "byok": True, "llm_crawl": "byok_only"}
     assert set(body["storage"]) == {"backend", "status"}

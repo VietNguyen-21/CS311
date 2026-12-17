@@ -25,6 +25,7 @@ StructuredOutput = TypeVar("StructuredOutput", bound=BaseModel)
 ProbeFailure = Literal["auth_failed", "not_found", "unreachable", "timeout", "bad_response"]
 _REQUEST_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 _QUIET_PROBE = ContextVar("quiet_provider_probe", default=False)
+_ACTIVE_PROVIDER_KEY = ContextVar("active_provider_key", default="")
 MAX_PROVIDER_RESPONSE_BYTES = 2_000_000
 _SIZE_ERROR = "API response exceeded the size limit"
 _ENCODING_ERROR = "API response had invalid content encoding"
@@ -53,6 +54,11 @@ class _RequestURLFilter(logging.Filter):
         # Transport debug messages can include upstream response headers.
         if _QUIET_PROBE.get():
             return False
+        if key := _ACTIVE_PROVIDER_KEY.get():
+            # httpcore may log raw upstream headers, including escaped authorization values.
+            message = record.getMessage()
+            if key in message or message.startswith("receive_response_headers.complete"):
+                return False
         if isinstance(record.args, Mapping):
             record.args = {key: self._sanitize_arg(value) for key, value in record.args.items()}
         elif record.args:
@@ -228,11 +234,15 @@ class ProviderSession:
                 raise _ProviderEndpointError("API endpoint does not resolve to an allowed address") from None
         timeout = budget.timeout(self.credentials.request_timeout)
         self.calls += 1
-        with self.client.stream(
-            method, url, headers=headers, extensions=extensions, timeout=timeout, json=payload,
-        ) as response:
-            budget.timeout(self.credentials.request_timeout)
-            return response.status_code, self._read_body(response, budget) if response.is_success else b""
+        token = _ACTIVE_PROVIDER_KEY.set(key)
+        try:
+            with self.client.stream(
+                method, url, headers=headers, extensions=extensions, timeout=timeout, json=payload,
+            ) as response:
+                budget.timeout(self.credentials.request_timeout)
+                return response.status_code, self._read_body(response, budget) if response.is_success else b""
+        finally:
+            _ACTIVE_PROVIDER_KEY.reset(token)
 
     def _read_body(self, response: httpx.Response, budget: RequestBudget) -> bytes:
         """Bound both the wire stream and the decoded JSON before parsing."""

@@ -12,6 +12,7 @@ def test_health(client):
         "modes": {"local": True, "byok": True, "llm_crawl": "byok_only"},
         "storage": {"backend": "memory", "status": "not_configured"},
         "db_configured": False,
+        "llm": {"server_ai": True},
     }
 
 
