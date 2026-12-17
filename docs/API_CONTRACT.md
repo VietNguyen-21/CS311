@@ -405,8 +405,9 @@ cấu hình kết nối hoặc gặp lỗi cơ sở dữ liệu, máy chủ tr�
 
 Tuyến này dùng kết nối cơ sở dữ liệu với quyền `cron` để đọc các nguồn dùng chung đang bật (`owner_id IS NULL`),
 lấy bài qua `SafeFetcher`, lưu với `retention_hours` của từng nguồn và dọn bài hết hạn trên mọi chủ sở hữu theo
-`docs/STORAGE_DESIGN.md` §1.2. Khi hết ngân sách lấy bài, cron dừng lấy thêm nguồn, vẫn dọn TTL và trả `200` kèm
-`partial: true` cùng số liệu đã xử lý. Vercel giới hạn thời gian chạy hàm ở 60 giây.
+`docs/STORAGE_DESIGN.md` §1.2. Ngân sách 45 giây bao gồm đọc, tải, ghi và dọn TTL. Cron dành hai giây
+cuối để dọn TTL và cập nhật thời gian chờ khóa, câu lệnh theo ngân sách còn lại. Khi hết ngân sách,
+cron trả `200` kèm `partial: true` và số liệu đã xử lý. Vercel giới hạn thời gian chạy hàm ở 60 giây.
 
 ```json
 {"fetched": 42, "inserted": 17, "updated": 25, "purged": 9,

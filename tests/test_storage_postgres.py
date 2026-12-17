@@ -101,6 +101,16 @@ def test_connect_and_role_applied_in_every_transaction(connection, scope):
         assert dataset in statements[-1][1]
 
 
+def test_cron_applies_a_shrinking_statement_and_lock_budget(connection, monkeypatch):
+    clock_values = iter([10.0, 10.5, 11.0])
+    monkeypatch.setattr("veribrief.storage.postgres.time", SimpleNamespace(monotonic=lambda: next(clock_values)))
+    with SupabasePostgresRepository.connect(DSN, scope="cron") as repo, repo.time_budget(12):
+        assert repo.purge_expired(NOW) == 1
+    settings = [params for sql, params in connection.transactions[0]
+                if "statement_timeout" in sql and "lock_timeout" in sql]
+    assert settings == [("2000ms", "2000ms"), ("1500ms", "1500ms"), ("1000ms", "1000ms")]
+
+
 @pytest.mark.parametrize(
     "dsn", [DSN.replace(":6543", ":5432"), DSN.replace(":6543", ""), f"invalid dsn {DSN}"]
 )

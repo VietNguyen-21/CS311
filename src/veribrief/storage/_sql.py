@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from typing import Any, Literal, Protocol
 from uuid import UUID, uuid4
@@ -56,6 +56,9 @@ _Execute = Callable[[str, tuple], _Cursor]
 
 
 class _SQLRepository(ABC):
+    def time_budget(self, deadline: float) -> AbstractContextManager[None]:
+        return nullcontext()
+
     _conflict_owner = "owner_id"
     _article_position = "article_id"
     _stores_dataset = False

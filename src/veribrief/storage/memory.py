@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import ceil
@@ -60,6 +61,9 @@ class _RunRow:
 
 class MemoryRepository:
     """Owner-bound, isolated storage. Trusted seeds can carry metadata['owner_id']."""
+
+    def time_budget(self, deadline: float):
+        return nullcontext()
 
     def __init__(
         self,

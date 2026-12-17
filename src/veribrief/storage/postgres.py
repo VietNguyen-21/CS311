@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -75,6 +76,37 @@ class SupabasePostgresRepository(_SQLRepository):
         self._conn = conn
         self._scope = scope
         self._claims_json = claims_json
+        self._deadline: float | None = None
+
+    @contextmanager
+    def time_budget(self, deadline: float) -> Iterator[None]:
+        previous = self._deadline
+        self._deadline = deadline if previous is None else min(previous, deadline)
+        try:
+            yield
+        finally:
+            self._deadline = previous
+
+    def _apply_timeouts(self, cursor: psycopg.Cursor) -> None:
+        if self._deadline is None:
+            return
+        milliseconds = int((self._deadline - time.monotonic()) * 1000)
+        if milliseconds <= 0:
+            raise TimeoutError("Postgres operation deadline expired")
+        timeout = f"{milliseconds}ms"
+        cursor.execute(
+            "select set_config('statement_timeout', %s, true), set_config('lock_timeout', %s, true)",
+            (timeout, timeout),
+        )
+
+    @contextmanager
+    def _budget_errors(self) -> Iterator[None]:
+        try:
+            yield
+        except (psycopg.errors.QueryCanceled, psycopg.errors.LockNotAvailable):
+            if self._deadline is None:
+                raise
+            raise TimeoutError("Postgres operation deadline expired") from None
 
     @classmethod
     @contextmanager
@@ -152,7 +184,7 @@ class SupabasePostgresRepository(_SQLRepository):
     def _transaction(self, *, write: bool = False, corpus: bool = False) -> Iterator[_Execute]:
         if self._scope == "reader" and (write or not corpus):
             raise PermissionError("Reader scope can only read the shared corpus")
-        with _driver_errors("Supabase Postgres transaction failed"), self._conn.transaction():
+        with _driver_errors("Supabase Postgres transaction failed"), self._budget_errors(), self._conn.transaction():
             with self._conn.cursor() as cursor:
                 if self._scope == "user":
                     cursor.execute("set local role authenticated")
@@ -162,9 +194,11 @@ class SupabasePostgresRepository(_SQLRepository):
 
                 def execute(sql: str, params: tuple):
                     # Translate only the fixed query text. Values remain native driver parameters.
+                    self._apply_timeouts(cursor)
                     return cursor.execute(sql.replace("main.", "public.").replace("?", "%s"), params)
 
                 yield execute
+                self._apply_timeouts(cursor)
 
     @staticmethod
     def _time(value: datetime | None) -> datetime | None:
