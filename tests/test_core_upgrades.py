@@ -16,7 +16,7 @@ from veribrief.core.models import (
     Profile,
     RunOptions,
 )
-from veribrief.core.net import resolve_public_host
+from veribrief.core.net import pin_request, resolve_public_host
 from veribrief.core.text import sentences, tokens
 from veribrief.storage import SQLiteRepository
 from veribrief.storage._common import public_snapshot
@@ -142,6 +142,31 @@ def test_resolve_public_host_failure_is_constant_without_host_echo(monkeypatch):
         resolve_public_host("secret-host.example")
     assert str(error.value) == "Host does not resolve to public addresses"
     assert "secret-host" not in str(error.value)
+
+
+def test_pin_request_prefers_ipv4_when_both_families_resolve():
+    resolver = lambda _host: [  # noqa: E731
+        ipaddress.ip_address("2606:4700:4700::1111"), ipaddress.ip_address("8.8.8.8")
+    ]
+    pinned, authority, host = pin_request(
+        "https://example.org/story", resolver, ascii_host="example.org"
+    )
+    assert pinned == "https://8.8.8.8/story"
+    assert (authority, host) == ("example.org", "example.org")
+
+
+def test_pin_request_ipv6_only_still_works():
+    resolver = lambda _host: [ipaddress.ip_address("2606:4700:4700::1111")]  # noqa: E731
+    pinned, authority, _ = pin_request("https://example.org/story", resolver, ascii_host="example.org")
+    assert pinned == "https://[2606:4700:4700::1111]/story"
+    assert authority == "example.org"
+
+
+@pytest.mark.parametrize("address", ["10.0.0.5", "127.0.0.1", "169.254.169.254", "::1"])
+def test_pin_request_rejects_non_public_address(address):
+    resolver = lambda _host: [address]  # noqa: E731
+    with pytest.raises(ValueError, match="^Host does not resolve to public addresses$"):
+        pin_request("https://example.org/story", resolver, ascii_host="example.org")
 
 
 def test_resolve_public_host_rejects_empty_resolution(monkeypatch):

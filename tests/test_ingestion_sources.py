@@ -75,11 +75,8 @@ def test_source_url_maps_each_kind():
         source_url(make_source("github", "octo/hello-world_2.0"))
         == "https://api.github.com/repos/octo/hello-world_2.0/releases?per_page=10"
     )
-    assert source_url(make_source("arxiv", "cs.CL")) == (
-        "https://export.arxiv.org/api/query?search_query=cat:cs.CL"
-        "&sortBy=submittedDate&sortOrder=descending&max_results=20"
-    )
-    assert "cat:cs&" in source_url(make_source("arxiv", "cs"))
+    assert source_url(make_source("arxiv", "cs.CL")) == "https://rss.arxiv.org/rss/cs.CL"
+    assert source_url(make_source("arxiv", "cs")) == "https://rss.arxiv.org/rss/cs"
 
 
 @pytest.mark.parametrize(
@@ -236,9 +233,8 @@ def test_arxiv_abstract_mapping():
     def route(request):
         if request.url.path == "/robots.txt":
             return httpx.Response(404)
-        assert request.url.path == "/api/query"
-        assert request.url.params["search_query"] == "cat:cs.CL"
-        assert request.headers["Host"] == "export.arxiv.org"
+        assert request.url.path == "/rss/cs.CL"
+        assert request.headers["Host"] == "rss.arxiv.org"
         return httpx.Response(200, content=feed, headers={"Content-Type": "application/atom+xml"})
 
     result = fetch_with(route, make_source("arxiv", "cs.CL", "arXiv CS"))
@@ -249,6 +245,32 @@ def test_arxiv_abstract_mapping():
     assert article.published_at == datetime(2026, 12, 10, 2, tzinfo=UTC)
     assert (article.content_kind, article.language, article.origin_type) == ("abstract", "en", "web")
     assert (article.source_id, article.source) == ("src-1", "arXiv CS")
+
+
+def test_arxiv_rss_feed_strips_announce_boilerplate():
+    abstract = "We study retrieval evaluation for technical briefs and show measured gains over baselines."
+    description = (
+        "<p>arXiv:2601.00001v1 Announce Type: new</p>"
+        f"<p>Abstract: {abstract}</p>"
+    )
+    feed = rss_feed(rss_item("Paper title", "https://arxiv.org/abs/2601.00001", description))
+
+    def route(request):
+        assert request.url.path == "/rss/cs.CL"
+        assert request.headers["Host"] == "rss.arxiv.org"
+        return httpx.Response(200, content=feed, headers={"Content-Type": "application/rss+xml"})
+
+    fetcher = SafeFetcher(
+        transport=httpx.MockTransport(route), resolver=public_resolver, respect_robots=False
+    )
+    with fetcher:
+        result = fetch_source(fetcher, make_source("arxiv", "cs.CL", "arXiv CS"), now=NOW)
+    assert result.warnings == []
+    article = result.articles[0]
+    assert article.content == abstract
+    assert article.url == "https://arxiv.org/abs/2601.00001"
+    assert article.published_at == RSS_PUBLISHED
+    assert (article.content_kind, article.language) == ("abstract", "en")
 
 
 def github_release(**overrides):
@@ -462,7 +484,7 @@ def test_arxiv_uses_valid_abstract_link_then_abstract_id_and_skips_pdf_only_entr
         + "</feed>"
     ).encode()
     result = fetch_with(
-        feed_handler(feed, "application/atom+xml", path="/api/query"), make_source("arxiv", "cs.CL")
+        feed_handler(feed, "application/atom+xml", path="/rss/cs.CL"), make_source("arxiv", "cs.CL")
     )
     expected = [id_url, "https://arxiv.org/abs/2601.00003"]
     assert [article.title for article in result.articles] == ["ID fallback", "Link priority"]

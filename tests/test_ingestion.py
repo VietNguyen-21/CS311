@@ -128,7 +128,8 @@ def test_every_request_pins_the_first_ip_and_preserves_http_and_tls_identity(ip)
 
     def resolver(host):
         assert host == "origin.example"
-        return [ipaddress.ip_address(ip), ipaddress.ip_address("1.1.1.1")]
+        other = "1.1.1.1" if ipaddress.ip_address(ip).version == 4 else "2606:4700:4700::1001"
+        return [ipaddress.ip_address(ip), ipaddress.ip_address(other)]
 
     with fetcher_for(route, resolver=resolver, timeout=3.0) as fetcher:
         result = fetcher.fetch("https://origin.example:8443/initial")
@@ -137,8 +138,10 @@ def test_every_request_pins_the_first_ip_and_preserves_http_and_tls_identity(ip)
     assert [request.url.path for request in requests] == ["/robots.txt", "/initial", "/story"]
 
 
-@pytest.mark.parametrize("status,allowed", [(200, False), (404, True), (500, False)])
-def test_robots_policy_and_cache(status, allowed):
+@pytest.mark.parametrize(
+    "status,code", [(200, "robots_disallowed"), (404, None), (500, "fetch_failed")]
+)
+def test_robots_policy_and_cache(status, code):
     paths = []
 
     def route(request):
@@ -149,13 +152,41 @@ def test_robots_policy_and_cache(status, allowed):
 
     with fetcher_for(route) as fetcher:
         for _ in range(2):
-            if allowed:
+            if code is None:
                 assert fetcher.fetch(URL).status_code == 200
             else:
                 with pytest.raises(FetchError) as error:
                     fetcher.fetch(URL)
-                assert error.value.code == "robots_disallowed"
-    assert paths == (["/robots.txt", "/story", "/story"] if allowed else ["/robots.txt"])
+                assert error.value.code == code
+    expected = {
+        (200, "robots_disallowed"): ["/robots.txt"],
+        (404, None): ["/robots.txt", "/story", "/story"],
+        (500, "fetch_failed"): ["/robots.txt", "/robots.txt"],
+    }[(status, code)]
+    assert paths == expected
+
+
+def test_respect_robots_false_never_requests_robots_but_keeps_ssrf_guard():
+    paths = []
+
+    def resolver(host):
+        if host == "blocked.example":
+            raise ValueError("Untrusted DNS error detail")
+        return [PUBLIC_IP]
+
+    def route(request):
+        paths.append(request.url.path)
+        assert request.url.path != "/robots.txt"
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"Location": "https://blocked.example/story"})
+        return text_response()
+
+    with fetcher_for(route, resolver=resolver, respect_robots=False) as fetcher:
+        assert fetcher.fetch(URL).status_code == 200
+        with pytest.raises(FetchError) as error:
+            fetcher.fetch("https://origin.example/redirect")
+        assert error.value.code == "fetch_blocked"
+    assert "/robots.txt" not in paths
 
 
 def test_robots_is_checked_at_redirect_destination():
@@ -171,8 +202,10 @@ def test_robots_is_checked_at_redirect_destination():
     assert error.value.code == "robots_disallowed"
 
 
-@pytest.mark.parametrize("network_error", [True, False])
-def test_robots_network_or_guard_failure_disallows_article(network_error):
+@pytest.mark.parametrize(
+    "network_error,code", [(True, "fetch_failed"), (False, "fetch_blocked")]
+)
+def test_robots_network_failure_is_fetch_failed_and_guard_failure_stays_blocked(network_error, code):
     def resolver(host):
         if host == "blocked.example":
             raise ValueError("Untrusted DNS error detail")
@@ -188,7 +221,7 @@ def test_robots_network_or_guard_failure_disallows_article(network_error):
     with fetcher_for(route, resolver=resolver) as fetcher:
         with pytest.raises(FetchError) as error:
             fetcher.fetch(URL)
-    assert error.value.code == "robots_disallowed"
+    assert error.value.code == code
 
 
 class RecordingStream(httpx.SyncByteStream):
@@ -504,7 +537,7 @@ def test_gzip_overflow_stays_near_byte_budget_and_closes_early(robots):
         finally:
             tracemalloc.stop()
 
-    assert error.value.code == ("robots_disallowed" if robots else "fetch_failed")
+    assert error.value.code == "fetch_failed"
     assert stream.closed and stream.seen == 1
     assert peak < cap + 256_000
 

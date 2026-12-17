@@ -48,6 +48,24 @@ def test_migration_matches_catalog_and_grants_only_shared_source_reads():
     assert postgres_seed_sql().endswith("on conflict do nothing;")
 
 
+def test_migration_0003_updates_locator_guards_duplicates_and_purges_stale_cache():
+    sql = (_ROOT / "supabase/migrations/0003_fix_default_sources.sql").read_text(encoding="utf-8")
+    normalized = " ".join(sql.split())
+    old_locator = "https://blog.python.org/feeds/posts/default?alt=rss"
+    new_locator = "https://blog.python.org/rss.xml"
+    assert f"locator = '{old_locator}'" in normalized
+    assert f"set locator = '{new_locator}'" in normalized
+    # Shared rows update unconditionally; owned rows only without a same-owner replacement row.
+    assert normalized.count("delete from public.sources") == 2
+    assert "owner_id is null" in normalized
+    assert "not exists" in normalized
+    assert " ".join(postgres_seed_sql().split()) in normalized
+    assert "delete from public.crawl_cache where url like 'https://export.arxiv.org/%'" in normalized
+    assert "or url like 'https://blog.python.org/feeds/%'" in normalized
+    assert "or url = 'https://huggingface.co/blog/feed.xml'" in normalized
+    assert sql.rstrip().endswith("-- P7-02 appends corpus stats function below")
+
+
 def test_seed_cli_is_idempotent_and_preserves_existing_sources(tmp_path, capsys):
     path = tmp_path / "test.sqlite"
     preset = DEFAULT_SOURCES[0]
