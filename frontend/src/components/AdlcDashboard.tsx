@@ -445,7 +445,7 @@ export function AdlcDashboard({
       )}
 
       {/* Empty State when both server and session are empty */}
-      {!hasServerSeries && !hasSessionSeries && serverState.status !== "loading" && (
+      {serverState.status === "ready" && !hasServerSeries && !hasSessionSeries && (
         <div className="glass-surface dev-panel" data-testid="dev-adlc-empty">
           <h3 className="dev-section-title">Chưa có dữ liệu đánh giá ADLC</h3>
           <p className="feed-desc" style={{ margin: 0 }}>
