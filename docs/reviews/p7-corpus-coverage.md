@@ -49,3 +49,21 @@ FastAPI TestClient reproduced this on both a successful mocked read and a simula
 | `frontend/` | `npm run build` | Passed |
 
 The SQL replay used disposable in-memory PGlite 0.6.3 with pgcrypto, local stand-ins for Supabase roles and auth, migrations 0001 and 0002 from `dev`, then the branch's 0003 twice. HTTP and credential checks used synthetic data and mocked transports. No live Supabase deployment or production bundle size was tested.
+
+## Re-review
+
+**Approve · High confidence.** Reviewed only `27d3d09..96bba9d`. All three blockers are resolved. No new merge blocker surfaced.
+
+| Check | Evidence |
+|---|---|
+| B1 · Diagnostics | Both `#` and `?` in synthetic passwords now yield `db.example` and port `6543` on mocked success and failure. Neither response nor captured logs contained the credentials. Invalid ports, multiple hosts, sockets and conflicting host addresses yielded two nulls. |
+| B2 · Personal subscriptions | Both conflicting rows retained their IDs, locators and names. The old subscription stayed disabled with 48-hour retention and the new one stayed enabled with 72-hour retention. The second owner's single subscription changed only its locator. |
+| B3 · Shared articles | The old-only fixture kept the source ID. With both URLs present, 0003 updated the shared article's `source_id` before deleting the old source in the same transaction. All other metadata, the unrelated article and the owned article referencing the old ID stayed intact. |
+| P2 · Sources | Only web cards show the robots.txt badge. The copy explains the RSS, arXiv and GitHub exceptions, and the header no longer promises universal checks. |
+| Client helper | Mocked fetches for all four routes preserved the URL, method, JSON Accept header and abort signal. Success, structured 503 errors and non-JSON 502 errors retained their expected behavior. |
+
+**Migration verification.** Applied `dev` (`977befa`) migrations 0001 and 0002 in two fresh PGlite 0.6.3 databases with pgcrypto and local auth and role stand-ins. Ran 0003 twice per fixture and compared source and article rows after each pass. Across all four checks, `veribrief_reader` saw 12 sources and no owned rows. The repository coverage query counted one live Python Insider article and `read_brief_corpus` selected that same article. This was a local replay. The committed pytest migration test still checks SQL text only.
+
+**DSN boundary.** A literal `/` ends the authority in both parsers. If included unescaped in an intended password after digits, the preceding text can still appear as host and port. Psycopg sees no credentials in that input. This behavior predates the fix. Encoding the slash as `%2F` preserved the intended endpoint.
+
+**Local gates.** Ruff and TypeScript passed. Pytest passed 979 tests, Vitest passed 143 tests across 13 files, and the production build succeeded.
