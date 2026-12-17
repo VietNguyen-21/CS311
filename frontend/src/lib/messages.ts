@@ -97,8 +97,7 @@ const ERROR_MESSAGES: Record<string, string> = {
 };
 
 const WARNING_MESSAGES: Record<string, string> = {
-  translation_requires_byok:
-    "Chế độ Local giữ nguyên ngôn ngữ gốc của kết quả đã kiểm chứng.",
+  translation_requires_byok: "Chế độ Local giữ nguyên ngôn ngữ gốc.",
   content_too_short:
     "Một hoặc nhiều mục có nội dung ngắn hơn 30 ký tự sau chuẩn hóa nên đã được bỏ qua.",
   future_dated:
