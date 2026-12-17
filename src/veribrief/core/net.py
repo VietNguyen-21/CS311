@@ -21,7 +21,11 @@ def pin_request(url: str, resolver: Resolver, *, ascii_host: str) -> tuple[str, 
     parts = urlsplit(url)
     if not ascii_host or not ascii_host.isascii():
         raise ValueError(_ERROR)
-    ip = ipaddress.ip_address(next(iter(resolver(ascii_host))))
+    addresses = [ipaddress.ip_address(address) for address in resolver(ascii_host)]
+    if not addresses or any(not _is_public(address) for address in addresses):
+        raise ValueError(_ERROR)
+    # Prefer IPv4: some hosts resolve a first IPv6 address whose path resets connections.
+    ip = next((address for address in addresses if address.version == 4), addresses[0])
     authority = f"[{ascii_host}]" if ":" in ascii_host else ascii_host
     address = f"[{ip}]" if ip.version == 6 else str(ip)
     if parts.port is not None:

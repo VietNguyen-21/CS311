@@ -76,14 +76,20 @@ def refresh_corpus(
                     crawl = repo.get_crawl(url)
                 if crawl is not None and crawl.expires_at <= now:
                     crawl = None
-                result = fetch_source(
-                    fetcher,
-                    source,
-                    now=now,
-                    etag=crawl.etag if crawl is not None else None,
-                    last_modified=crawl.last_modified if crawl is not None else None,
-                    deadline=work_deadline,
+                variant = (
+                    fetcher.with_respect_robots(source.kind == "web")
+                    if isinstance(fetcher, SafeFetcher)
+                    else fetcher
                 )
+                with closing(variant) if variant is not fetcher else nullcontext():
+                    result = fetch_source(
+                        variant,
+                        source,
+                        now=now,
+                        etag=crawl.etag if crawl is not None else None,
+                        last_modified=crawl.last_modified if crawl is not None else None,
+                        deadline=work_deadline,
+                    )
                 with _storage_budget(limit_storage, work_deadline):
                     if not result.not_modified and result.warnings and not result.articles:
                         errors.append(

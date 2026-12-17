@@ -112,6 +112,7 @@ class WebInput(Record):
     )
     sources: list[WebSourceInput] | None = Field(default=None, min_length=1, max_length=MAX_WEB_SOURCES)
     crawl: Literal["fetch", "llm"] = "fetch"
+    respect_robots: bool = True
 
     @model_validator(mode="after")
     def valid_crawl_input(self) -> Self:

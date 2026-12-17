@@ -6,7 +6,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from functools import partial
@@ -25,6 +25,7 @@ _MAX_ARTICLES = 50
 _GITHUB_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _ARXIV_RE = re.compile(r"[a-z-]+(\.[A-Za-z-]+)?")
 _ARXIV_ABS_PATH = re.compile(r"/abs/(?:[0-9]{4}\.[0-9]{4,5}|[A-Za-z][A-Za-z0-9.-]*/[0-9]{7})(?:v[0-9]+)?")
+_ARXIV_FEED_PREFIX = re.compile(r"\AarXiv:\S+\s+Announce Type:\s*\S+\s*Abstract:\s*")
 _FEED_ACCEPT = "application/rss+xml, application/atom+xml, application/xml, text/xml"
 _XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 _UNSAFE_XML = re.compile(r"<\s*!\s*(?:doctype|entity)\b", re.IGNORECASE)
@@ -50,10 +51,7 @@ def source_url(source: Source) -> str:
     if source.kind == "arxiv":
         if _ARXIV_RE.fullmatch(locator) is None:
             raise ValueError(_INVALID_LOCATOR)
-        return (
-            "https://export.arxiv.org/api/query"
-            f"?search_query=cat:{locator}&sortBy=submittedDate&sortOrder=descending&max_results=20"
-        )
+        return f"https://rss.arxiv.org/rss/{locator}"
     raise ValueError(_INVALID_LOCATOR)
 
 
@@ -142,6 +140,10 @@ def _fetch_feed(
         items, language = _parse_feed(result.content, arxiv=source.kind == "arxiv")
     except _FeedRejected:
         return _rejected(new_etag, new_lm)
+    if source.kind == "arxiv":
+        items = [
+            replace(item, text=_ARXIV_FEED_PREFIX.sub("", item.text, count=1)) for item in items
+        ]
     articles, warnings = _collect(
         source,
         items,
