@@ -106,7 +106,11 @@ strict UTF-8 (BOM stripped); failure → `422 invalid_encoding`. Raw bytes are n
 **Robots policy:** the SSRF IP guard (DNS-resolved public-IP check and pinning) is unconditional on every hop, with
 or without a robots check. `robots.txt` is honoured only for page crawls — `web.urls` page fetches, LLM Crawl, and
 `kind: "web"` sources — and only when `respect_robots: true` (the default). `rss`, `arxiv` and `github`
-feeds/APIs are fetched without a robots check. `robots_disallowed` is emitted only when a fetched `robots.txt`
+feeds/APIs are fetched without a robots check.
+For `rss` sources, VeriBrief may fetch the linked page for items with fewer than 30 characters of normalized
+feed text, with up to 10 page attempts per source within its article limit and deadline, always checking robots
+for those pages and keeping the feed title, URL, and publication time.
+`robots_disallowed` is emitted only when a fetched `robots.txt`
 disallows the URL; a robots.txt network or 5xx failure is `fetch_failed` (4xx → allow-all), never
 `robots_disallowed`.
 
