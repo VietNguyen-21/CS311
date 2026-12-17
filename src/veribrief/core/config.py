@@ -25,6 +25,12 @@ def is_server_model_id(model: str) -> bool:
     return bool(LLM_MODEL_PATTERN.fullmatch(model)) and "://" not in model and not model.startswith("//")
 
 
+def _dotenv_path() -> str:
+    if os.environ.get("PYTHON_DOTENV_DISABLED", "").casefold() in {"1", "true", "t", "yes", "y"}:
+        return ""
+    return find_dotenv(usecwd=True)
+
+
 class Credentials(BaseModel):
     model_config = ConfigDict(extra="forbid")
     llm_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
@@ -64,7 +70,8 @@ class Credentials(BaseModel):
 
     @classmethod
     def from_env(cls) -> "Credentials":
-        load_dotenv(find_dotenv(usecwd=True), override=False)
+        if path := _dotenv_path():
+            load_dotenv(path, override=False)
         fields = {
             "llm_api_key": "LLM_API_KEY",
             "llm_base_url": "LLM_BASE_URL",
@@ -84,7 +91,7 @@ class Credentials(BaseModel):
 
 def server_llm_providers() -> tuple[str, dict[str, Credentials]]:
     """Read server provider settings without exporting other dotenv settings into the process."""
-    path = find_dotenv(usecwd=True)
+    path = _dotenv_path()
     file_values = dotenv_values(path) if path else {}
 
     def value(name: str) -> str:
