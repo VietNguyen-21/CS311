@@ -175,7 +175,7 @@ def test_saved_profile_and_owned_source_expansion_in_all_three_paths(client, acc
     assert ids(feed.json()) == ["orders"] and feed.json()["items"][0]["match_tier"] == "in_profile"
     assert ids(client.get(DISCOVER, headers=user, params={"source_id": no_shared_match["id"]}).json()) == []
     assert set(ids(client.get(DISCOVER, headers=user, params={"exclude": "unrelated"}).json())) == {
-        "hidden-by-exclusion", "orders",
+        "hidden-by-exclusion", "orders", "research",
     }
     searched = client.post(RETRIEVE, headers=user, json={"query": "relational database"})
     assert searched.headers["cache-control"] == "no-store"
@@ -494,8 +494,12 @@ def test_retrieve_step_one_latency():
     assert cold_median < 1.0
 
 
-@pytest.mark.parametrize("repeats", [20, 100])
-def test_discover_cold_latency(client, corpus, repeats):
+@pytest.mark.parametrize(("repeats", "topic", "tier"), [
+    (20, "for_you", "in_profile"),
+    (100, "for_you", "in_profile"),
+    (100, "security", "filter_fill"),
+])
+def test_discover_cold_latency(client, corpus, repeats, topic, tier):
     corpus.upsert_articles([
         article(f"cold-{i}", f"RAG domain{i} release{i} evaluation",
                 content=f"Benchmark domain{i} evaluation on a multilingual corpus dataset{i}. " * repeats)
@@ -504,11 +508,16 @@ def test_discover_cold_latency(client, corpus, repeats):
     timings = []
     for _ in range(5):
         start = perf_counter()
-        response = client.get(DISCOVER)
+        response = client.get(DISCOVER, params={"topic": topic})
         timings.append(perf_counter() - start)
-        assert response.status_code == 200 and response.json()["total"] == 500
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total"] == 500
+        assert len(data["items"]) == 30 and {item["match_tier"] for item in data["items"]} == {tier}
+        if tier == "filter_fill":
+            assert all(not item["matched_keywords"] for item in data["items"])
     cold_median = median(timings)
-    print(f"Cold Discover median ({repeats} body sentences): {cold_median * 1000:.1f} ms")
+    print(f"Cold Discover median ({topic}, {repeats} body sentences): {cold_median * 1000:.1f} ms")
     assert cold_median < 1.0
 
 

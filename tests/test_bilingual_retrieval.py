@@ -23,6 +23,17 @@ def test_keywords_group_canonical_and_matched_spellings():
     }), profile) == []
 
 
+def test_keywords_combine_modifiers_across_fields_without_joining_synonym_phrases():
+    profile = Profile(id="profile", name="Độc giả", interests=["học máy robotics", "AI agent"])
+    article = Article(
+        id="article", source="Nguồn", url="https://example.com",
+        published_at=utcnow(), title="Học máy và AI",
+        content="Agent robotics experiments were published by the university this week.",
+    )
+
+    assert matched_keywords(article, profile) == ["ml", "học máy"]
+
+
 @pytest.mark.parametrize(("interest", "positive", "negative"), [
     ("AI agent", "AI agent plans software tasks", "New AI processors"),
     ("LLM Evaluation", "LLM evaluation on reasoning benchmarks", "LLM price cuts"),

@@ -142,26 +142,15 @@ def _card(
 def discover(
     repository: Repository, params: DiscoverParams, *, now: datetime, signed_in: bool = False,
 ) -> DiscoverResponse:
-    if params.interest:
+    if params.model_fields_set & {"interest", "exclude", "source_id", "language", "content_kind"}:
         profile = ProfileInput(
-            interests=params.interest, excluded_topics=params.exclude,
+            interests=params.interest or list(DISCOVER_DEFAULT_INTERESTS), excluded_topics=params.exclude,
             filters=ProfileFilters(
                 source_ids=params.source_id, languages=params.language, content_kinds=params.content_kind,
             ),
         ).to_profile()
     else:
         profile = _resolve_profile(repository, signed_in=signed_in)
-        filters = profile.filters.model_copy(update={
-            field: getattr(params, param)
-            for param, field in (
-                ("source_id", "source_ids"), ("language", "languages"), ("content_kind", "content_kinds"),
-            )
-            if param in params.model_fields_set
-        })
-        profile = profile.model_copy(update={
-            "filters": filters,
-            "excluded_topics": params.exclude if "exclude" in params.model_fields_set else profile.excluded_topics,
-        })
     profile = _topic_profile(profile, params.topic)
     articles, sources, total = _pool(repository, profile, now, params.days, params.topic)
     if params.topic == "all":

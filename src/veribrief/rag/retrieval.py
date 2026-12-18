@@ -16,7 +16,12 @@ import numpy as np
 
 from veribrief.core.models import Article, Profile
 from veribrief.core.text import normalize, sentences, suspicious, tokens
-from veribrief.rag.synonyms import cluster_matches, folded_tokens, topic_components
+from veribrief.rag.synonyms import (
+    cluster_matches,
+    document_terms_and_spellings,
+    folded_tokens,
+    topic_components,
+)
 
 
 @dataclass(frozen=True)
@@ -245,24 +250,24 @@ def expanded_query(profile: Profile) -> str:
 
 def matched_keywords(article: Article, profile: Profile) -> list[str]:
     """Return canonical labels and matching spellings as plain text."""
-    title, content = tokens(article.title), tokens(article.content)
-    article_terms = set(folded_tokens(article.title + " " + article.content))
-    spellings: dict[str, dict[str, None]] = {}
-    for field in (title, content):
-        for cluster, spelling in cluster_matches(field, precise=True):
-            spellings.setdefault(cluster.canonical, {}).setdefault(spelling, None)
-
-    keywords: dict[str, None] = {}
+    interests = []
+    wanted = set()
     for interest in profile.interests:
         words = tokens(interest)
         clusters, modifiers = topic_components(words)
+        wanted.update(clusters)
+        interests.append((" ".join(words), clusters, modifiers))
+    article_terms, spellings = document_terms_and_spellings((article.title, article.content), wanted)
+
+    keywords: dict[str, None] = {}
+    for label, clusters, modifiers in interests:
         if not modifiers <= article_terms or any(cluster not in spellings for cluster in clusters):
             continue
         for cluster in clusters:
             keywords.setdefault(cluster, None)
             keywords.update(spellings[cluster])
         if not clusters and modifiers:
-            keywords.setdefault(" ".join(words), None)
+            keywords.setdefault(label, None)
     return list(keywords)
 
 
