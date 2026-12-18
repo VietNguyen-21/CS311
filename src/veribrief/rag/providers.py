@@ -400,15 +400,17 @@ class ProviderSession:
             choice = response["choices"][0]
             if choice.get("finish_reason") == "length":
                 raise ValueError
-            value = json.loads(choice["message"]["content"])
+            content = choice["message"]["content"]
+            value = json.loads(content)
             fields = schema.model_fields
             if isinstance(value, list) and len(fields) == 1:
                 (name, field), = fields.items()
                 if field.annotation is list or get_origin(field.annotation) is list:
                     value = {name: value}
+                    content = json.dumps(value)
             # Inspect all decoded fields before the schema can discard or coerce any of them.
             self._reject_secret_echo(value)
-            parsed = schema.model_validate(value)
+            parsed = schema.model_validate_json(content)
         except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
             raise ProviderError(
                 "Model output failed schema validation; nothing was published", kind="schema_error",

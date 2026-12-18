@@ -16,7 +16,7 @@ from veribrief.core.config import Credentials
 from veribrief.core.models import Article, Claim, Profile, RunOptions
 from veribrief.core.net import RequestBudget
 from veribrief.rag.decisions import DecisionEngine
-from veribrief.rag.pipeline import BatchOutput, Pipeline
+from veribrief.rag.pipeline import BatchOutput, ClaimOutput, Pipeline
 from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.services.dto import BriefOptions
 
@@ -674,7 +674,9 @@ class MultiFieldOutput(BaseModel):
     (BatchOutput, "summary"),
     (BatchOutput, {"items": [{"article_id": "atlas", "summary": "A summary."}], "extra": True}),
     (BatchOutput, [{"article_id": "atlas", "summary": "A summary.", "extra": True}]),
-], ids=["multi-field", "scalar", "extra-top-level-key", "extra-item-key"])
+    (ClaimOutput, {"claims": ["\ud800"]}),
+    (ClaimOutput, ["\ud800"]),
+], ids=["multi-field", "scalar", "extra-top-level-key", "extra-item-key", "surrogate-object", "surrogate-array"])
 def test_invalid_structured_replies_raise_schema_error_without_failover(schema, reply):
     with closing(ProviderSession(
         CREDS, httpx.MockTransport(lambda _: completion(reply)), fallbacks=[FALLBACK_CREDS],
@@ -684,6 +686,13 @@ def test_invalid_structured_replies_raise_schema_error_without_failover(schema, 
         assert session.calls == 1
         assert session.failovers == 0
     assert error.value.kind == "schema_error"
+
+
+def test_provider_accepts_escaped_surrogate_pair_in_bare_array_reply():
+    reply = ["A claim \U0001f680"]
+    with closing(ProviderSession(CREDS, httpx.MockTransport(lambda _: completion(reply)))) as session:
+        output = session.structured("test", "Return the requested output", {}, ClaimOutput)
+    assert output.claims == reply
 
 
 def test_provider_rejects_escaped_secret_in_bare_array_reply():
