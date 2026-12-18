@@ -803,14 +803,16 @@ Retrieve and `article_ids` alike): each ID that is a caller-owned source whose `
 enabled source also adds that shared `Source.id`. Unknown IDs are ignored, with no error. A custom source with no shared
 match has no stored articles until it is ingested, so filtering by it alone returns an empty feed.
 
-**Profile resolution** (done once in `services`). The UI's initial Discover call sends no `interest` params
-(`GET /api/discover?topic=for_you&days=7`), so a Bearer caller gets their saved profile (step 2) and a guest gets
-`DISCOVER_DEFAULT_INTERESTS` (step 3).
-1. One or more `interest` params → an ad-hoc `ProfileInput` from `interest`, `exclude`, `source_id`, `language`, `content_kind`.
-2. Otherwise, with a valid Bearer token and a saved profile → the first entry of `GET /api/me/profile`
-   (`list_profiles()[0]`). Any `exclude`, `source_id`, `language` or `content_kind` params replace that saved field for this request.
-3. Otherwise → the server default `DISCOVER_DEFAULT_INTERESTS = ["llm", "rag", "ai agent", "open source",
-   "cybersecurity"]` plus the given `exclude`, `source_id`, `language`, `content_kind` params.
+**Profile resolution** (done once in `services`). The UI sends the active profile's interests, exclusions and filters
+explicitly. Guests start with a default profile using `DISCOVER_DEFAULT_INTERESTS` and no exclusions or filters.
+Signed-in readers start with their first saved profile when one exists. A caller without explicit profile parameters
+can use the implicit saved or default profile below.
+1. Any `interest`, `exclude`, `source_id`, `language` or `content_kind` param → an ad-hoc `ProfileInput`.
+   Omitted interests use `DISCOVER_DEFAULT_INTERESTS = ["llm", "rag", "ai agent", "open source", "cybersecurity"]`.
+   Omitted exclusions and filters are empty.
+2. Without any profile params, a valid Bearer token and a saved profile → the first entry of `GET /api/me/profile`
+   (`list_profiles()[0]`).
+3. Otherwise → `DISCOVER_DEFAULT_INTERESTS` with empty exclusions and filters.
 
 ### 13.2 Topics
 
