@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { AdlcMetricPoint, PersonalSource, RunSummary } from "../../src/api/types.ts";
 import { health, makeResult, sseForResult } from "../fixtures.ts";
-import { expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, railClick, usePageChecks } from "./workbench.ts";
+import { defaultCorpusStats, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, railClick, usePageChecks } from "./workbench.ts";
 
 const email = "account@example.invalid";
 const accessToken = "wave2-access-token-fixture";
@@ -69,6 +69,8 @@ async function mockAuth(page: Page, appURL: string, account = {
   });
   await page.route("**/api/health", (route) =>
     route.fulfill({ json: { ...health(dev), auth: { enabled: true } } }));
+  await page.route("**/api/corpus/stats", (route) =>
+    route.fulfill({ json: defaultCorpusStats }));
 }
 
 function magicLink(token = accessToken) {

@@ -405,6 +405,9 @@ for (const theme of ["light", "dark"] as const) {
       await railClick(page, "dev-studio-btn");
       const studio = page.getByTestId("dev-studio-workspace");
       await expectMobileTargets(studio);
+      await page.getByTestId("dev-tab-storage").click();
+      await expect(page.getByTestId("storage-reload-btn")).toBeVisible();
+      await expectMobileTargets(page.getByTestId("dev-storage-panel"));
       await page.getByTestId("dev-tab-annotations").click();
       await page.getByTestId("dev-quick-run-btn").click();
       await expect(page.getByTestId("dev-ann-claim-select")).toBeVisible();
@@ -460,7 +463,7 @@ for (const theme of ["light", "dark"] as const) {
         };
       });
 
-      expect(geometry.items).toHaveLength(5);
+      expect(geometry.items).toHaveLength(6);
       expect(geometry.barScrollWidth).toBeGreaterThan(geometry.barClientWidth);
       for (const item of geometry.items) {
         expect(item.flexShrink).toBe("0");
@@ -480,6 +483,8 @@ for (const theme of ["light", "dark"] as const) {
         return btnRect.left >= barRect.left - 1 && btnRect.right <= barRect.right + 1;
       }, testId);
 
+      await page.getByTestId("dev-tab-storage").click();
+      await expect.poll(() => tabInBarViewport("dev-tab-storage")).toBe(true);
       await page.getByTestId("dev-tab-adlc").click();
       await expect.poll(() => tabInBarViewport("dev-tab-adlc")).toBe(true);
       await page.getByTestId("dev-tab-overrides").focus();
