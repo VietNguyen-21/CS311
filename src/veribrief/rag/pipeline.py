@@ -144,6 +144,8 @@ class Pipeline:
         options: RunOptions,
         credentials: Credentials,
         session: ProviderSession | None = None,
+        *,
+        preserve_input_ids: bool = False,
     ):
         self.store: Repository
         self._input_articles: list[Article] | None = None
@@ -151,6 +153,7 @@ class Pipeline:
             self.store, self._input_articles, options = _sequence_store(store, options)
         else:
             self.store = store
+        self._preserve_input_ids = preserve_input_ids
         self.options, self.credentials = options, credentials
         mode, backend, verifier = resolve_backend(options, credentials)
         self.session = session or ProviderSession(credentials)
@@ -433,11 +436,15 @@ class Pipeline:
     def load(self, state):
         now = self.options.as_of or utcnow()
         cutoff = now - timedelta(days=self.options.days)
-        if self._input_articles is not None:
-            safe_inputs = self._safe_articles(self._input_articles)
-            _require_unique_article_ids(safe_inputs)
-            self.store.upsert_articles(safe_inputs)
-        raw = self._safe_articles(self.store.articles(self.options.dataset))
+        if self._preserve_input_ids and self._input_articles is not None:
+            # Distinct stored IDs may share a URL across owner scopes.
+            raw = self._safe_articles(self._input_articles)
+        else:
+            if self._input_articles is not None:
+                safe_inputs = self._safe_articles(self._input_articles)
+                _require_unique_article_ids(safe_inputs)
+                self.store.upsert_articles(safe_inputs)
+            raw = self._safe_articles(self.store.articles(self.options.dataset))
         _require_unique_article_ids(raw)
         corpus = [a for a in raw if a.published_at <= now]
         self.by_id = {a.id: a for a in corpus}

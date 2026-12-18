@@ -19,8 +19,9 @@ from pydantic import ValidationError
 from veribrief.core import net
 from veribrief.core.config import LLM_ENDPOINT_PATTERN, LLM_MODEL_PATTERN, Credentials, server_llm_providers
 from veribrief.core.models import Article, DigestRun, Trace, public_run, utcnow
-from veribrief.core.text import is_safe_article_url, normalize
+from veribrief.core.text import is_safe_article_url, normalize, suspicious
 from veribrief.ingestion.fetcher import SafeFetcher
+from veribrief.rag.decisions import DecisionEngine
 from veribrief.rag.pipeline import NODE_NAMES, PROMPT_VERSION, Pipeline, resolve_backend
 from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.rag.retrieval import allowed_for_profile
@@ -38,7 +39,21 @@ from ._ingest import (
 )
 from ._result import brief_result, publish, result_from_published
 from ._sse import SSEBridge, SSEEvent, SSEStream, elapsed_ms, error_events, stream_sse
-from .dto import DEV_OPTIONS, BriefOptions, BriefRequest, BriefResult, RunMode, SourceView, WebInput
+from .discover import discover, load_selected_articles, retrieve_candidates
+from .dto import (
+    DEV_OPTIONS,
+    BriefOptions,
+    BriefRequest,
+    BriefResult,
+    DiscoverParams,
+    DiscoverResponse,
+    RetrieveHit,
+    RetrieveRequest,
+    RetrieveResponse,
+    RunMode,
+    SourceView,
+    WebInput,
+)
 from .errors import WorkbenchError
 from .evaluate import require_models
 
@@ -93,8 +108,10 @@ def _redact_values(value: Any, redact: Callable[[str], str]) -> Any:
     return value
 
 
-def _server_credentials(options: BriefOptions) -> tuple[Credentials, tuple[Credentials, ...]]:
-    default, providers = ("local", {}) if options.provider == "local" else server_llm_providers()
+def _server_credentials(
+    options: BriefOptions, settings: tuple[str, dict[str, Credentials]] | None = None,
+) -> tuple[Credentials, tuple[Credentials, ...]]:
+    default, providers = ("local", {}) if options.provider == "local" else settings or server_llm_providers()
     provider = options.provider or default
     if provider == "local":
         if options.model is not None:
@@ -193,6 +210,66 @@ class Workbench:
             return {"ok": False, "reason": reason, "latency_ms": latency}
         return {"ok": True, "provider_host": host, "model": model, "model_listed": listed, "latency_ms": latency}
 
+    def discover(self, params: DiscoverParams) -> DiscoverResponse:
+        return discover(self.repository, params, now=self.clock(), signed_in=self.repository_scope == "user")
+
+    def retrieve(self, request: RetrieveRequest, headers: Mapping[str, str]) -> RetrieveResponse:
+        credentials = self.credentials_from_headers(headers)
+        settings = server_llm_providers()
+        fallbacks = ()
+        if not credentials.has_llm:
+            credentials, fallbacks = _server_credentials(BriefOptions(), settings)
+        redact = _redactor(credentials, *settings[1].values())
+        profile, candidates, cards = retrieve_candidates(
+            self.repository, request, now=self.clock(), signed_in=self.repository_scope == "user",
+        )
+        reranked = credentials.has_llm and bool(candidates)
+        local_scores = {card.article_id: card.score for card in cards}
+        ranks = {}
+        if reranked:
+            primary, *backups = [
+                provider.model_copy(update={"request_timeout": min(provider.request_timeout, 8)})
+                for provider in (credentials, *fallbacks)
+            ]
+            rank_profile = profile if request.topic != "all" else {
+                "interests": [], "excluded_topics": profile.excluded_topics, "description": profile.description,
+            }
+            try:
+                with closing(ProviderSession(
+                    primary, transport=self.provider_transport, fallbacks=backups, deadline=time.monotonic() + 20,
+                    resolver=net.resolve_public_host if self.deployed else None,
+                )) as session:
+                    session.max_calls = session.max_structured_attempts
+                    ranks = {row["article_id"]: row for row in DecisionEngine("llm", session, primary).rank(
+                        rank_profile, candidates, local_scores, query=request.query, excerpt_chars=500,
+                    )}
+            except ProviderError as error:
+                raise WorkbenchError("provider_error", status=502, error_kind=error.kind, stage="rerank") from None
+            # A stable sort preserves the local score, date and ID tie-breaks from step 1.
+            cards.sort(key=lambda card: -ranks[card.article_id]["score"])
+        hits = []
+        for card in cards[:request.options.limit]:
+            rank = ranks.get(card.article_id)
+            if rank is None:
+                reason = "Local match: " + (
+                    ", ".join(card.matched_keywords[:5]) or "BM25 + LSA similarity to the query"
+                )
+            else:
+                reason = normalize(rank["reason"])[:300]
+                if suspicious(reason) or reason != redact(reason):
+                    reason = "Relevant to the query."
+            data = card.model_dump()
+            if rank is not None:
+                data["score"] = rank["score"]
+            hits.append(RetrieveHit(
+                **data, reason=reason, local_score=card.score, rerank_score=rank["score"] if rank else None,
+            ))
+        response = RetrieveResponse(
+            query=request.query, run_mode="byok" if credentials.has_llm else "local", reranked=reranked,
+            candidates_considered=len(candidates), items=hits,
+        )
+        return RetrieveResponse.model_validate(_redact_values(response.model_dump(), redact))
+
     def stream_brief(
         self, request: BriefRequest, headers: Mapping[str, str], uploads: Sequence[UploadPart] = ()
     ) -> SSEStream:
@@ -213,6 +290,17 @@ class Workbench:
         if not credentials.has_llm:
             credentials, fallbacks = _server_credentials(request.options)
         options = request.options.to_run_options(now)
+        profile = request.profile.to_profile()
+        selected = []
+        if request.article_ids:
+            as_of = min(now, options.as_of or now)
+            selected, days = load_selected_articles(
+                self.repository, profile, request.article_ids, now=now, as_of=as_of, days=options.days,
+            )
+            top_k = options.top_k
+            if "top_k" not in supplied:
+                top_k = max(5, len(selected)) if request.inputs else len(selected)
+            options = options.model_copy(update={"as_of": as_of, "days": days, "top_k": top_k})
         require_models(options, deployed=self.deployed)
         try:
             mode, backend, verifier = resolve_backend(options, credentials)
@@ -221,7 +309,7 @@ class Workbench:
         articles, warnings = prepare_local_inputs(request, uploads, now)
         # Local inputs are already normalized; an empty result is a pre-stream error.
         # Web fetches happen during ingest, so their failures still stream warnings first.
-        if not articles and not web_inputs:
+        if not articles and not web_inputs and not selected:
             raise WorkbenchError("no_articles")
         host = httpx.URL(credentials.llm_base_url).raw_host.decode("ascii") if credentials.has_llm else None
         redact = _redactor(credentials, *fallbacks)
@@ -231,7 +319,7 @@ class Workbench:
         run = DigestRun(
             run_id=run_id,
             created_at=now,
-            profile=request.profile.to_profile(),
+            profile=profile,
             options=options,
             workspace="dev" if dev_run else "user",
             mode=mode,
@@ -242,13 +330,16 @@ class Workbench:
             llm_provider_host=host if host and ":" not in host else None,
             llm_model=credentials.llm_model if credentials.has_llm else None,
         )
-        corpus = self._read_corpus(run, web_inputs)
+        if selected and not web_inputs:
+            corpus = BriefCorpus([], {})
+        else:
+            corpus = self._read_corpus(run, web_inputs, on_demand=bool(selected))
         fallback = run.model_copy(deep=True)
 
         def work(bridge: SSEBridge, started: float) -> None:
             self._work(
                 bridge, run, credentials, web_inputs, articles, warnings, corpus, started,
-                fallbacks=fallbacks, redact=redact, cancellation_snapshot=fallback,
+                selected=selected, fallbacks=fallbacks, redact=redact, cancellation_snapshot=fallback,
             )
 
         def save(snapshot: DigestRun | None, cancelled: bool, started: float) -> None:
@@ -270,11 +361,13 @@ class Workbench:
 
         return stream_sse(run.run_id, self.clock, self.run_timeout_s, self.keepalive_s, work, save)
 
-    def _read_corpus(self, run: DigestRun, web_inputs: Sequence[WebInput]) -> BriefCorpus:
+    def _read_corpus(
+        self, run: DigestRun, web_inputs: Sequence[WebInput], *, on_demand: bool = False,
+    ) -> BriefCorpus:
         try:
             return read_brief_corpus(self.repository, run, web_inputs, shared_presets=self.repository_scope is not None)
         except Exception:
-            if self.repository_scope is not None:
+            if on_demand or self.repository_scope is not None:
                 raise WorkbenchError("storage_unavailable") from None
             raise
 
@@ -299,6 +392,7 @@ class Workbench:
         corpus: BriefCorpus,
         started: float,
         *,
+        selected: list[Article],
         fallbacks: tuple[Credentials, ...],
         redact: Callable[[str], str],
         cancellation_snapshot: DigestRun,
@@ -321,11 +415,13 @@ class Workbench:
                 deadline=bridge.deadline, cancel=bridge.cancel_event, fallbacks=fallbacks,
                 on_failover=record_failover,
             )) as session:
-                articles = self._ingest(bridge, run, web_inputs, articles, warnings, corpus, session)
+                articles = self._ingest(bridge, run, web_inputs, articles, warnings, corpus, session, selected=selected)
                 if bridge.stopped():
                     return
                 stage = None
-                pipeline = Pipeline(articles, run.profile, run.options, credentials, session=session)
+                pipeline = Pipeline(
+                    articles, run.profile, run.options, credentials, session=session, preserve_input_ids=bool(selected),
+                )
                 pipeline.run.run_id = run.run_id
                 pipeline.run.workspace = run.workspace
                 pipeline.run.created_at = run.created_at
@@ -367,6 +463,8 @@ class Workbench:
         warnings: list[str],
         corpus: BriefCorpus,
         session: ProviderSession,
+        *,
+        selected: Sequence[Article],
     ) -> list[Article]:
         started = time.monotonic()
         bridge.emit("node_started", node="ingest", round=None)
@@ -427,14 +525,16 @@ class Workbench:
                                 if corpus_missed:
                                     warnings.append("corpus_miss")
                                 warnings.extend(notes)
-        by_id: dict[str, Article] = {}
-        seen_content: set[str] = set()
+        by_id = {article.id: article for article in selected}
+        seen_content = {normalize(article.content) for article in selected}
         for article in articles:
             content = normalize(article.content)
             if content not in seen_content:
                 by_id.setdefault(article.id, article)
                 seen_content.add(content)
         message = f"Ingested {len(by_id)} articles"
+        if selected:
+            message += f"; {len(selected)} selected from the corpus"
         if skipped_short:
             message += f"; {skipped_short} short item{'s' if skipped_short != 1 else ''} skipped"
         if skipped_future:

@@ -76,6 +76,7 @@ class DenseEncoder:
     def __init__(
         self, documents: list[str], backend: str = "lsa", model: str = "",
         *, tokenize: Callable[[str], list[str]] = tokens,
+        tokenized_documents: list[list[str]] | None = None,
     ):
         self.backend = backend
         self.model = model
@@ -90,7 +91,7 @@ class DenseEncoder:
                 else np.zeros((0, 1))
             )
         elif backend == "lsa":
-            docs = [tokenize(t) for t in documents]
+            docs = tokenized_documents if tokenized_documents is not None else [tokenize(t) for t in documents]
             df = Counter(w for doc in docs for w in set(doc))
             words = sorted(df, key=lambda w: (-df[w], w))[:4000]
             self.vocab = {w: i for i, w in enumerate(words)}
@@ -133,18 +134,23 @@ class DenseEncoder:
 class CorpusIndex:
     def __init__(
         self, articles: list[Article], embedding: str = "lsa", model: str = "",
-        *, tokenize: Callable[[str], list[str]] = folded_tokens,
+        *, tokenize: Callable[[str], list[str]] = folded_tokens, lead_only: bool = False,
     ):
         self.articles = {a.id: a for a in articles}
         if len(self.articles) != len(articles):
             raise ValueError("Article IDs must be unique within the corpus")
-        self.chunks = [c for a in articles for c in chunk_article(a)]
+        if lead_only:
+            self.chunks = [Chunk(f"{a.id}:c0", a.id, (), a.title + ". " + a.content[:1200]) for a in articles]
+        else:
+            self.chunks = [c for a in articles for c in chunk_article(a)]
         self.tokenize = tokenize
         self.docs = [tokenize(c.text) for c in self.chunks]
         self.freqs = [Counter(d) for d in self.docs]
         self.df = Counter(w for d in self.docs for w in set(d))
         self.avg_length = sum(map(len, self.docs)) / max(1, len(self.docs))
-        self.dense = DenseEncoder([c.text for c in self.chunks], embedding, model, tokenize=tokenize)
+        self.dense = DenseEncoder(
+            [c.text for c in self.chunks], embedding, model, tokenize=tokenize, tokenized_documents=self.docs,
+        )
 
     def bm25(self, query: str) -> list[float]:
         n = len(self.docs)

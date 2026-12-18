@@ -61,10 +61,14 @@ app = FastAPI(
 )
 
 
+def _private_request(request: Request) -> bool:
+    return "authorization" in request.headers or "x-llm-api-key" in request.headers
+
+
 @app.exception_handler(WorkbenchError)
 async def _workbench_error(request: Request, error: WorkbenchError) -> JSONResponse:
     headers = {}
-    if request.url.path.startswith("/api/me/"):
+    if _private_request(request) or request.url.path.startswith("/api/me/"):
         headers["Cache-Control"] = "no-store"
     if error.status == 401:
         headers["WWW-Authenticate"] = "Bearer"
@@ -203,8 +207,10 @@ async def _multipart(request: Request, body: bytearray) -> tuple[services.BriefR
 
 
 class _BriefResponse(StreamingResponse):
-    def __init__(self, session):
+    def __init__(self, session, *, private: bool = False):
         super().__init__(self._frames(), media_type="text/event-stream", headers=_SSE_HEADERS)
+        if private:
+            self.headers["Cache-Control"] = "no-store"
         self._session = session
         self._iterator = None
 
@@ -260,6 +266,40 @@ def _optional_user(request: Request) -> AuthenticatedUser | None:
     return authenticate(request.headers.getlist("authorization"))
 
 
+def _llm_headers(request: Request) -> dict[str, str]:
+    return {name: value for name, value in request.headers.items() if name.startswith("x-llm-")}
+
+
+@app.get("/api/discover")
+def discover(
+    request: Request, response: Response, params: Annotated[services.DiscoverParams, Query()],
+    user: Annotated[AuthenticatedUser | None, Depends(_optional_user)],
+) -> services.DiscoverResponse:
+    if _private_request(request):
+        response.headers["Cache-Control"] = "no-store"
+    with services.brief_session(user=user) as workbench:
+        return workbench.discover(params)
+
+
+@app.post("/api/retrieve")
+async def retrieve(
+    request: Request, response: Response, user: Annotated[AuthenticatedUser | None, Depends(_optional_user)],
+) -> services.RetrieveResponse:
+    media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    if media_type != "application/json":
+        raise WorkbenchError("unsupported_media_type", message="Use application/json for the search request.")
+    query = services.RetrieveRequest.model_validate_json(_decode_json(await _body(request)))
+    headers = _llm_headers(request)
+
+    def search() -> services.RetrieveResponse:
+        with services.brief_session(user=user) as workbench:
+            return workbench.retrieve(query, headers)
+
+    if _private_request(request):
+        response.headers["Cache-Control"] = "no-store"
+    return await to_thread.run_sync(search)
+
+
 @app.post("/api/briefs/stream")
 async def brief_stream(
     request: Request, user: Annotated[AuthenticatedUser | None, Depends(_optional_user)]
@@ -275,13 +315,12 @@ async def brief_stream(
 
     @contextmanager
     def session():
-        headers = {name: value for name, value in request.headers.items() if name.startswith("x-llm-")}
         with services.brief_session(user=user) as workbench, closing(
-            workbench.stream_brief(brief, headers, uploads)
+            workbench.stream_brief(brief, _llm_headers(request), uploads)
         ) as iterator:
             yield iterator
 
-    return _BriefResponse(session())
+    return _BriefResponse(session(), private=bool(brief.article_ids) and _private_request(request))
 
 
 @app.get("/api/health")

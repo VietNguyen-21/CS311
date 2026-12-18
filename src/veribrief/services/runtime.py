@@ -66,25 +66,32 @@ def brief_session(
     dev = dev_mode()
     url = os.environ.get("DATABASE_URL")
     scope: Literal["user", "reader"] | None = None
-    if url:
-        scope = "user" if user is not None else "reader"
-        storage = _postgres_session(url, scope=scope, clock=clock, user=user)
-    elif user is not None:
-        raise WorkbenchError("storage_unavailable")
-    else:
-        storage = _dev_repository(clock) if dev else nullcontext(MemoryRepository(clock=clock))
-    with storage as repository:
-        yield Workbench(
-            repository,
-            repository_scope=scope,
-            anonymous_dev_store=annotation_store if scope == "reader" and dev else None,
-            dev_mode=dev,
-            deployed=True,
-            fetcher_factory=fetcher_factory,
-            provider_transport=provider_transport,
-            clock=clock,
-            run_timeout_s=float(os.environ.get("VERIBRIEF_RUN_TIMEOUT_S", "55")),
-        )
+    try:
+        with ExitStack() as stack:
+            try:
+                if url:
+                    scope = "user" if user is not None else "reader"
+                    storage = _postgres_session(url, scope=scope, clock=clock, user=user)
+                elif user is not None:
+                    raise WorkbenchError("storage_unavailable")
+                else:
+                    storage = _dev_repository(clock) if dev else nullcontext(MemoryRepository(clock=clock))
+                repository = stack.enter_context(storage)
+            except ValueError:
+                raise WorkbenchError("storage_unavailable") from None
+            yield Workbench(
+                repository,
+                repository_scope=scope,
+                anonymous_dev_store=annotation_store if scope == "reader" and dev else None,
+                dev_mode=dev,
+                deployed=True,
+                fetcher_factory=fetcher_factory,
+                provider_transport=provider_transport,
+                clock=clock,
+                run_timeout_s=float(os.environ.get("VERIBRIEF_RUN_TIMEOUT_S", "55")),
+            )
+    except (OSError, psycopg.Error, sqlite3.Error):
+        raise WorkbenchError("storage_unavailable") from None
 
 
 @contextmanager

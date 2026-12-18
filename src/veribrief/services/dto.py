@@ -28,14 +28,19 @@ from veribrief.core.models import (
     Trace,
     stable_id,
 )
-from veribrief.core.text import is_safe_article_url
+from veribrief.core.text import is_safe_article_url, normalize
 from veribrief.ingestion.sources import source_url
 from veribrief.rag.synonyms import matched_cluster_names
 from veribrief.storage.base import SourceCoverage
 
+from .errors import WorkbenchError
+
 _Topic = Annotated[str, Field(min_length=1, max_length=100)]
+ArticleId = Annotated[str, Field(min_length=1, max_length=100)]
 OriginType = Literal["paste", "upload", "web"]
 RunMode = Literal["local", "byok"]
+DiscoverTopic = Literal["for_you", "all", "ai_llm", "systems", "security", "open_source", "arxiv"]
+MatchTier = Literal["in_profile", "filter_fill"]
 StorageBackend = Literal["memory", "sqlite", "supabase"]
 KeyStatus = Literal["configured", "missing"]
 
@@ -242,9 +247,99 @@ class BriefOptions(Record):
 
 class BriefRequest(Record):
     profile: ProfileInput
-    inputs: list[BriefInput] = Field(min_length=1, max_length=20)
+    inputs: list[BriefInput] = Field(default_factory=list, max_length=20)
+    article_ids: list[ArticleId] = Field(default_factory=list, min_length=1, max_length=10)
     options: BriefOptions = Field(default_factory=BriefOptions)
     workspace: Literal["user", "dev"] = "user"
+
+    @field_validator("article_ids")
+    @classmethod
+    def unique_article_ids(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("Article IDs must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def valid_selection(self) -> Self:
+        if not self.inputs and not self.article_ids:
+            raise WorkbenchError("invalid_request", message="Provide inputs or article IDs. Fields: inputs, article_ids.")
+        if self.article_ids and self.options.dataset == "demo":
+            raise WorkbenchError("invalid_request", message="Article IDs require live data. Fields: article_ids.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler: SerializerFunctionWrapHandler) -> dict:
+        values = handler(self)
+        if not self.article_ids:
+            values.pop("article_ids", None)
+        return values
+
+
+class DiscoverParams(Record):
+    topic: DiscoverTopic = "for_you"
+    days: int = Field(default=7, ge=1, le=90)
+    limit: int = Field(default=30, ge=1, le=60)
+    interest: list[_Topic] = Field(default_factory=list, max_length=30)
+    exclude: list[_Topic] = Field(default_factory=list, max_length=30)
+    source_id: list[str] = Field(default_factory=list, max_length=50)
+    language: list[str] = Field(default_factory=list, max_length=10)
+
+
+class DiscoverCard(Record):
+    article_id: str
+    title: str
+    url: str
+    source: str
+    source_kind: Literal["rss", "github", "arxiv", "web"] | None
+    origin_type: OriginType
+    published_at: AwareDatetime
+    excerpt: str
+    language: str | None
+    content_kind: ContentKind
+    score: float | None
+    match_tier: MatchTier | None
+    matched_keywords: list[str]
+    matched_clusters: list[str]
+
+
+class DiscoverResponse(Record):
+    generated_at: AwareDatetime
+    topic: DiscoverTopic
+    items: list[DiscoverCard]
+    total: int
+
+
+class RetrieveOptions(Record):
+    days: int = Field(default=7, ge=1, le=90)
+    limit: int = Field(default=10, ge=1, le=30)
+
+
+class RetrieveRequest(Record):
+    query: str = Field(min_length=1, max_length=500)
+    profile: ProfileInput | None = None
+    topic: DiscoverTopic = "for_you"
+    options: RetrieveOptions = Field(default_factory=RetrieveOptions)
+
+    @field_validator("query")
+    @classmethod
+    def normalize_query(cls, value: str) -> str:
+        if not (query := normalize(value)):
+            raise ValueError("Query must not be blank")
+        return query
+
+
+class RetrieveHit(DiscoverCard):
+    reason: str
+    local_score: float
+    rerank_score: float | None
+
+
+class RetrieveResponse(Record):
+    query: str
+    run_mode: RunMode
+    reranked: bool
+    candidates_considered: int
+    items: list[RetrieveHit]
 
 
 class AnnotationInput(Record):
