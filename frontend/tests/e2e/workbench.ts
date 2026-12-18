@@ -116,11 +116,41 @@ export async function gotoWorkbench(page: Page, theme: Theme) {
   }
 }
 
+export const defaultCorpusStats = {
+  storage_backend: "memory",
+  generated_at: "2026-12-17T10:00:00Z",
+  sources: [],
+};
+
+const defaultStorageStatus = {
+  coverage: defaultCorpusStats,
+  tables: { articles: 0, sources: 0, runs: 0, crawl_cache: 0, feedback: 0, profiles: 0 },
+  deployment: {
+    storage_backend: "memory",
+    db_configured: false,
+    supabase_host: null,
+    pooler_port: null,
+    transaction_pooler: false,
+    auth_enabled: false,
+    public_supabase_url: null,
+    server_keys_status: {
+      gemini: "missing",
+      groq: "missing",
+      openai: "missing",
+      cron_secret: "missing",
+      service_role: "missing",
+    },
+  },
+};
+
 export async function mockHealth(page: Page, devMode = false, llm?: HealthLlm) {
   await page.route("**/api/health", (route) =>
     route.fulfill({ json: { ...health(devMode, llm), auth: { enabled: false } } }));
+  await page.route("**/api/corpus/stats", (route) =>
+    route.fulfill({ json: defaultCorpusStats }));
   if (devMode) {
     await page.route("**/api/dev/metrics/adlc?*", (route) => route.fulfill({ json: { series: [] } }));
+    await page.route("**/api/dev/storage/status", (route) => route.fulfill({ json: defaultStorageStatus }));
   }
 }
 
