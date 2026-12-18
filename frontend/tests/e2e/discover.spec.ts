@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { BriefRequest, DiscoverTopic, RetrieveRequest } from "../../src/api/types.ts";
+import { DISCOVER_DEFAULT_INTERESTS } from "../../src/lib/discover.ts";
 import {
   makeDiscoverResponse,
   makeRetrieveResponse,
@@ -81,35 +82,43 @@ test("filter changes clear the basket and abort a stale search without clearing 
   await expect(page.getByTestId("search-meta")).toHaveCount(0);
 });
 
-test("mobile Search traps focus in both directions and Escape restores its opener", async ({ page }) => {
-  await mockHealth(page);
-  await page.goto("/");
-  const opener = await openSearch(page);
-  const panel = page.getByTestId("search-panel");
-  const query = page.getByTestId("search-query-input");
-  await expect(query).toBeFocused();
-  await query.fill("RAG");
-  await page.getByTestId("search-submit-btn").click();
-  await page.getByTestId("search-select-a_disc_1").check();
-  const first = page.getByTestId("search-panel-close");
-  const last = page.getByTestId("search-verify-selected-btn");
-  if (await page.getByTestId("mobile-menu-btn").isVisible()) {
-    await expect(panel).toHaveAttribute("aria-modal", "true");
-    await expect(page.locator(".main-column")).toHaveAttribute("inert", "");
-    await last.focus();
-    await page.keyboard.press("Tab");
-    await expect(first).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
-    await expect(last).toBeFocused();
-  } else {
-    await expect(page.locator(".main-column")).not.toHaveAttribute("inert", "");
-    await page.getByTestId("topic-pill-for_you").focus();
-    await expect(page.getByTestId("topic-pill-for_you")).toBeFocused();
-  }
-  await page.keyboard.press("Escape");
-  await expect(panel).toHaveCount(0);
-  await expect(opener).toBeFocused();
-});
+for (const width of [390, 960, 1280]) {
+  test(`Search uses the overlay focus guard at ${width}px and Escape restores its opener`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockHealth(page);
+    await page.goto("/");
+    const opener = await openSearch(page);
+    const panel = page.getByTestId("search-panel");
+    const query = page.getByTestId("search-query-input");
+    await expect(query).toBeFocused();
+    await query.fill("RAG");
+    await page.getByTestId("search-submit-btn").click();
+    await page.getByTestId("search-select-a_disc_1").check();
+    const first = page.getByTestId("search-panel-close");
+    const last = page.getByTestId("search-verify-selected-btn");
+    if (width < 1024) {
+      await expect(panel).toHaveAttribute("aria-modal", "true");
+      await expect(page.locator(".main-column")).toHaveAttribute("inert", "");
+      await expect(page.getByTestId("left-rail")).toHaveAttribute("inert", "");
+      await last.focus();
+      await page.keyboard.press("Tab");
+      await expect(first).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await expect(last).toBeFocused();
+    } else {
+      await expect(page.locator(".main-column")).not.toHaveAttribute("inert", "");
+      await expect(page.getByTestId("left-rail")).not.toHaveAttribute("inert", "");
+      await page.getByTestId("topic-pill-all").click();
+      await expect(page.getByTestId("topic-pill-all")).toHaveAttribute("aria-selected", "true");
+      await page.setViewportSize({ width: 960, height: 844 });
+      await expect(panel).toHaveAttribute("aria-modal", "true");
+      await expect(query).toBeFocused();
+    }
+    await page.keyboard.press("Escape");
+    await expect(panel).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  });
+}
 
 test.describe("Phase 8 Theme System & Pre-Paint Script", () => {
   test("pre-paint script resolves theme before React mounts with zero flash", async ({ page }) => {
@@ -189,7 +198,7 @@ for (const theme of ["light", "dark"] as const) {
       const initial = new URL(discoverUrls[0]);
       expect(initial.searchParams.get("topic")).toBe("for_you");
       expect(initial.searchParams.get("days")).toBe("7");
-      expect(initial.searchParams.getAll("interest")).toEqual([]);
+      expect(initial.searchParams.getAll("interest")).toEqual([...DISCOVER_DEFAULT_INTERESTS]);
 
       // WCAG 4.5:1 contrast checks across Discover editorial elements
       await expectContrast(page.getByTestId("topbar-title"));

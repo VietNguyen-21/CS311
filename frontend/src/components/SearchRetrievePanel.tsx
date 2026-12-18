@@ -66,6 +66,7 @@ export function SearchRetrievePanel({
   onClose,
 }: SearchRetrievePanelProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
@@ -82,6 +83,10 @@ export function SearchRetrievePanel({
       target?.focus();
     }
   }, [open, returnFocusRef, fallbackFocusRef]);
+
+  useEffect(() => {
+    if (open && modal && !panelRef.current?.contains(document.activeElement)) inputRef.current?.focus();
+  }, [open, modal]);
 
   if (!open) return null;
 
@@ -112,6 +117,7 @@ export function SearchRetrievePanel({
 
   return (
     <aside
+      ref={panelRef}
       className="search-panel"
       data-testid="search-panel"
       role={modal ? "dialog" : undefined}

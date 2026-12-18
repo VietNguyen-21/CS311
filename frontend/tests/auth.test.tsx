@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useSupabaseAuth } from "../src/lib/supabaseAuth.ts";
+import { useAccountSync } from "../src/lib/useAccountSync.ts";
 
 const { createClient } = vi.hoisted(() => ({ createClient: vi.fn() }));
 vi.mock("@supabase/supabase-js", () => ({ createClient }));
@@ -8,7 +9,28 @@ vi.mock("@supabase/supabase-js", () => ({ createClient }));
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   createClient.mockReset();
+});
+
+it("reports a missing account token as a retryable profile load error", async () => {
+  const getAccessToken = vi.fn().mockResolvedValueOnce(null).mockResolvedValue("fixture-token");
+  const fetchMock = vi.fn(async (url: string) =>
+    Response.json(url.startsWith("/api/me/runs") ? { items: [], next_cursor: null } : []));
+  vi.stubGlobal("fetch", fetchMock);
+  const { result } = renderHook(() => useAccountSync({
+    signedIn: true,
+    userId: "fixture-user",
+    getAccessToken,
+    onProfilesHydrated: () => {},
+    onSourcesHydrated: () => {},
+    onSourceServerIdLinked: () => {},
+    onNotify: () => {},
+  }));
+  await waitFor(() => expect(result.current.profileLoad).toMatchObject({ kind: "error" }));
+  expect(fetchMock).not.toHaveBeenCalled();
+  act(() => result.current.refreshAll());
+  await waitFor(() => expect(result.current.profileLoad).toEqual({ kind: "ready" }));
 });
 
 it("keeps Supabase Auth unloaded when public config or server support is missing", () => {

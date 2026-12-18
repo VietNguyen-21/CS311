@@ -31,6 +31,7 @@ export interface AccountSyncOptions {
 }
 
 export interface AccountSyncState {
+  profileLoad: { kind: "loading" | "ready" } | { kind: "error"; message: string };
   syncing: boolean;
   syncError: string | null;
   serverRuns: RunSummary[];
@@ -177,6 +178,7 @@ export function useAccountSync({
   onSourceServerIdLinked,
   onNotify,
 }: AccountSyncOptions): AccountSyncState {
+  const [profileLoad, setProfileLoad] = useState<AccountSyncState["profileLoad"]>({ kind: "loading" });
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [serverRuns, setServerRuns] = useState<RunSummary[]>([]);
@@ -227,8 +229,9 @@ export function useAccountSync({
         const token = await callbacksRef.current.getAccessToken();
         if (controller.signal.aborted || scope.signal.aborted) return;
         if (!token) {
-          setSyncing(false);
-          setLoadingRuns(false);
+          const message = "Không thể lấy phiên đăng nhập để đồng bộ hồ sơ. Vui lòng thử lại.";
+          setProfileLoad({ kind: "error", message });
+          setSyncError(message);
           return;
         }
 
@@ -243,11 +246,13 @@ export function useAccountSync({
         let firstSyncError: string | null = null;
         if (profilesRes.status === "fulfilled") {
           callbacksRef.current.onProfilesHydrated(mergeServerProfiles(profilesRes.value), profilesRes.value[0]?.id ?? null);
+          setProfileLoad({ kind: "ready" });
         } else if (!isAbortError(profilesRes.reason)) {
           firstSyncError = formatAccountError(
             profilesRes.reason,
             "Không thể đồng bộ hồ sơ quan tâm từ máy chủ.",
           );
+          setProfileLoad({ kind: "error", message: firstSyncError });
         }
 
         if (sourcesRes.status === "fulfilled") {
@@ -270,6 +275,12 @@ export function useAccountSync({
         }
 
         setSyncError(firstSyncError);
+      } catch (error: unknown) {
+        if (!controller.signal.aborted && !scope.signal.aborted && !isAbortError(error)) {
+          const message = formatAccountError(error, "Không thể đồng bộ hồ sơ quan tâm từ máy chủ.");
+          setProfileLoad({ kind: "error", message });
+          setSyncError(message);
+        }
       } finally {
         if (!controller.signal.aborted && !scope.signal.aborted) {
           setSyncing(false);
@@ -462,6 +473,7 @@ export function useAccountSync({
   );
 
   return {
+    profileLoad,
     syncing,
     syncError,
     serverRuns,

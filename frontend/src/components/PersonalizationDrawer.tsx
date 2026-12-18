@@ -27,8 +27,8 @@ interface PersonalizationDrawerProps {
   outputLanguage: OutputLanguage;
   days: number;
   returnFocusRef: RefObject<HTMLElement | null>;
-  onApply: (payload: PersonalizationApplyPayload) => void;
-  onResetDefaults: () => void;
+  onApply: (payload: PersonalizationApplyPayload) => boolean;
+  onResetDefaults: () => boolean;
   onOpenSourcesView: () => void;
   onClose: () => void;
   onNotify: (message: string) => void;
@@ -208,7 +208,7 @@ export function PersonalizationDrawer({
       return;
     }
     setValidationError(null);
-    onApply({
+    const accepted = onApply({
       interests: draftInterests,
       excludes: draftExcludes,
       sourceIds: draftSourceIds,
@@ -216,7 +216,7 @@ export function PersonalizationDrawer({
       outputLanguage: draftOutputLang,
       days: draftDays,
     });
-    onClose();
+    if (accepted) onClose();
   };
 
   return (
@@ -539,10 +539,7 @@ export function PersonalizationDrawer({
             type="button"
             className="btn btn-sm btn-ghost"
             data-testid="personalize-reset-btn"
-            onClick={() => {
-              onResetDefaults();
-              onClose();
-            }}
+            onClick={() => { if (onResetDefaults()) onClose(); }}
           >
             <RotateCcw size={14} aria-hidden="true" />
             <span>Khôi phục mặc định</span>

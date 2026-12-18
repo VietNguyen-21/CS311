@@ -189,22 +189,24 @@ for (const missing of ["interests", "sources"] as const) {
     });
     await page.goto("/");
     if (missing === "interests") {
-      await railClick(page, "rail-nav-profile");
-      const chips = page.getByRole("button", { name: /^Gỡ chủ đề / });
-      while (await chips.count() > 0) await chips.first().click();
+      await openDevInputs(page);
+      await page.locator("#paste-single-text").fill(pasteText);
+      await page.locator("#dev-interests-input").fill("");
+      await page.getByTestId("dev-submit-inputs-btn").click();
     } else {
       await railClick(page, "rail-nav-sources");
       const sources = page.getByRole("switch", { checked: true });
       while (await sources.count() > 0) await sources.first().click();
+      await railClick(page, "dev-studio-btn");
+      await page.getByTestId("dev-quick-run-btn").click();
     }
-
-    await railClick(page, "dev-studio-btn");
-    await page.getByTestId("dev-quick-run-btn").click();
     const banner = page.getByTestId("dev-error-banner");
     await expect(banner).toContainText("invalid_request");
-    await expect(banner).toContainText(missing === "interests"
-      ? "Vui lòng nhập ít nhất 1 chủ đề quan tâm"
-      : "Vui lòng bật ít nhất 1 nguồn tin công nghệ");
+    if (missing === "interests") {
+      await expect(page.getByTestId("dev-inputs-composer")).toContainText("Vui lòng nhập ít nhất 1 chủ đề quan tâm");
+    } else {
+      await expect(banner).toContainText("Vui lòng bật ít nhất 1 nguồn tin công nghệ");
+    }
     expect(posts).toBe(0);
   });
 }

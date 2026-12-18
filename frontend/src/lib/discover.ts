@@ -19,6 +19,16 @@ export const DISCOVER_DEFAULT_INTERESTS: readonly string[] = [
   "cybersecurity",
 ];
 
+export const DEFAULT_DISCOVER_PROFILE: UserProfile = {
+  id: "discover-default",
+  name: "Mặc định",
+  desc: "",
+  interests: [...DISCOVER_DEFAULT_INTERESTS],
+  excludes: [],
+  defaultInterests: [...DISCOVER_DEFAULT_INTERESTS],
+  defaultExcludes: [],
+};
+
 export interface TopicPillMeta {
   id: DiscoverTopic;
   label: string;
@@ -91,10 +101,6 @@ export function resolveFollowableServerSources(
 }
 
 export function buildActiveProfileInput(profile: UserProfile): ProfileInput {
-  const trimmedInterests = profile.interests.map((item) => item.trim()).filter(Boolean).slice(0, 30);
-  const interests = trimmedInterests.length > 0 ? trimmedInterests : [...DISCOVER_DEFAULT_INTERESTS];
-
-  const excludedTopics = profile.excludes.map((item) => item.trim()).filter(Boolean).slice(0, 30);
   const filters: ProfileFiltersInput = {};
   for (const key of ["source_ids", "languages", "content_kinds"] as const) {
     const values = profile.filters?.[key];
@@ -106,10 +112,10 @@ export function buildActiveProfileInput(profile: UserProfile): ProfileInput {
   const description = profile.desc.trim();
 
   return {
-    id: profile.id,
+    ...(profile.id === DEFAULT_DISCOVER_PROFILE.id ? {} : { id: profile.id }),
     ...(name ? { name } : {}),
-    interests,
-    ...(excludedTopics.length > 0 ? { excluded_topics: excludedTopics } : {}),
+    interests: profile.interests,
+    excluded_topics: profile.excludes,
     ...(profile.filters || description ? { description } : {}),
     ...(hasFilters ? { filters } : {}),
   };

@@ -32,7 +32,7 @@ import { SearchRetrievePanel } from "./components/SearchRetrievePanel.tsx";
 import type { SearchState } from "./components/SearchRetrievePanel.tsx";
 import { SourcesView } from "./components/SourcesView.tsx";
 import {
-  DISCOVER_DEFAULT_INTERESTS,
+  DEFAULT_DISCOVER_PROFILE,
   MAX_SELECTED_ARTICLES,
   buildActiveProfileInput,
   buildArticleIdsBriefRequest,
@@ -173,18 +173,21 @@ function AccountWorkspace({
       ? window.matchMedia("(max-width: 900px)").matches
       : false,
   );
+  const [isSearchOverlay, setIsSearchOverlay] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 1023px)").matches
+      : false,
+  );
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [isDevOpen, setIsDevOpen] = useState(false);
 
   // Profiles, Discover filters & server corpus sources
   const [profiles, setProfiles] = useState<UserProfile[]>(createInitialProfiles);
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
-  const [firstSavedProfileId, setFirstSavedProfileId] = useState<string | null>(null);
-  const [profilesHydrated, setProfilesHydrated] = useState(false);
+  const [activeProfileId, setActiveProfileId] = useState(DEFAULT_DISCOVER_PROFILE.id);
+  const profilesInitialized = useRef(false);
   const [activeTopic, setActiveTopic] = useState<DiscoverTopic>("for_you");
   const [days, setDays] = useState<number>(7);
   const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("vi");
-  const [discoverCustomized, setDiscoverCustomized] = useState(false);
   const [discoverReloadNonce, setDiscoverReloadNonce] = useState(0);
   const [discoverFeed, setDiscoverFeed] = useState<DiscoverFeedState>({ kind: "loading" });
 
@@ -208,6 +211,7 @@ function AccountWorkspace({
 
   // Collapsible Search/Retrieve panel (RAM-preserved query & results)
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchModalOpen = isSearchOverlay && searchOpen && !isDevOpen;
   const [searchState, setSearchState] = useState<SearchState>({
     query: "",
     topic: "for_you",
@@ -246,7 +250,6 @@ function AccountWorkspace({
   const devMode = health?.dev_mode === true;
   const serverAiUnavailable = health !== null && !isServerAiAvailable(health);
   const isSignedIn = auth.status === "signed_in" && auth.user !== null;
-  const profileReady = auth.status !== "loading" && (!isSignedIn || profilesHydrated);
   const accountId = isSignedIn ? auth.user?.id ?? null : null;
   const accountActive = useRef(false);
 
@@ -263,19 +266,11 @@ function AccountWorkspace({
   const quickRun = resolveStudioRun("quick", devOptions, health?.llm, byok);
   const inputRun = resolveStudioRun("input", devOptions, health?.llm, byok);
 
-  const activeProfileId = selectedProfileId ?? firstSavedProfileId ?? "ai-rag";
   const activeProfile = useMemo(
-    () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
+    () => profiles.find((p) => p.id === activeProfileId) ?? DEFAULT_DISCOVER_PROFILE,
     [profiles, activeProfileId],
   );
-  const useExplicitProfile = discoverCustomized || firstSavedProfileId !== null;
-  const effectiveProfile = useMemo(
-    () => useExplicitProfile ? activeProfile : {
-      ...activeProfile, desc: "", interests: [...DISCOVER_DEFAULT_INTERESTS], excludes: [], filters: undefined,
-    },
-    [useExplicitProfile, activeProfile],
-  );
-  const requestProfile = useMemo(() => buildActiveProfileInput(effectiveProfile), [effectiveProfile]);
+  const requestProfile = useMemo(() => buildActiveProfileInput(activeProfile), [activeProfile]);
   const filters = requestProfile.filters;
   const eligibilityKey = JSON.stringify([
     requestProfile.excluded_topics, filters?.source_ids, filters?.languages, filters?.content_kinds,
@@ -296,7 +291,7 @@ function AccountWorkspace({
   );
 
   const hasCustomFilters =
-    discoverCustomized ||
+    activeProfile !== DEFAULT_DISCOVER_PROFILE ||
     filters !== undefined ||
     days !== 7;
 
@@ -323,11 +318,10 @@ function AccountWorkspace({
 
   const handleProfilesHydrated = useCallback((hydrated: UserProfile[], firstSavedId: string | null) => {
     setProfiles(hydrated);
-    setFirstSavedProfileId(firstSavedId);
-    setSelectedProfileId((current) =>
-      hydrated.some((item) => item.id === current) ? current : null,
-    );
-    setProfilesHydrated(true);
+    if (!profilesInitialized.current) {
+      profilesInitialized.current = true;
+      setActiveProfileId(firstSavedId ?? DEFAULT_DISCOVER_PROFILE.id);
+    }
   }, []);
 
   const handleSourcesHydrated = useCallback(
@@ -369,6 +363,9 @@ function AccountWorkspace({
     onSourceServerIdLinked: handleSourceServerIdLinked,
     onNotify: notifyUser,
   });
+  const profileReady = auth.status !== "loading" && (!isSignedIn || accountSync.profileLoad.kind === "ready");
+  const profileLoadError = isSignedIn && accountSync.profileLoad.kind === "error"
+    ? accountSync.profileLoad.message : null;
 
   const accessTokenRef = useRef<string | null>(auth.accessToken);
   accessTokenRef.current = auth.accessToken;
@@ -417,8 +414,6 @@ function AccountWorkspace({
     return () => controller.abort();
   }, []);
 
-  // Fetch Discover Feed: initial load fires GET /api/discover?topic=for_you&days=7 with NO interest params
-  const profileLoadError = profileReady ? null : accountSync.syncError;
   useEffect(() => {
     if (!profileReady) {
       if (profileLoadError) {
@@ -434,13 +429,11 @@ function AccountWorkspace({
     const params = {
       topic: activeTopic,
       days,
-      ...(discoverCustomized ? {
-        interests: requestProfile.interests,
-        excludes: requestProfile.excluded_topics,
-        sourceIds: filters?.source_ids,
-        languages: filters?.languages,
-        contentKinds: filters?.content_kinds,
-      } : {}),
+      interests: requestProfile.interests,
+      excludes: requestProfile.excluded_topics,
+      sourceIds: filters?.source_ids,
+      languages: filters?.languages,
+      contentKinds: filters?.content_kinds,
     };
 
     void getDiscover(params, accessTokenRef.current, controller.signal)
@@ -465,7 +458,6 @@ function AccountWorkspace({
     days,
     profileReady,
     profileLoadError,
-    discoverCustomized,
     requestProfile,
     filters,
     discoverReloadNonce,
@@ -509,8 +501,10 @@ function AccountWorkspace({
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(max-width: 900px)");
+    const searchMedia = window.matchMedia("(max-width: 1023px)");
     const sync = () => {
       setIsMobileViewport(media.matches);
+      setIsSearchOverlay(searchMedia.matches);
       if (!media.matches) {
         restoreMobileFocusRef.current = false;
         setMobileRailOpen(false);
@@ -518,7 +512,11 @@ function AccountWorkspace({
     };
     sync();
     media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
+    searchMedia.addEventListener("change", sync);
+    return () => {
+      media.removeEventListener("change", sync);
+      searchMedia.removeEventListener("change", sync);
+    };
   }, []);
 
   const closeMobileRail = useCallback((restoreFocus = true) => {
@@ -620,19 +618,25 @@ function AccountWorkspace({
     profileId: string,
     updater: (prev: UserProfile) => UserProfile,
   ) => {
-    if (!profileReady) return;
-    const existing = profiles.find((p) => p.id === profileId);
-    const updated = existing ? updater(existing) : null;
-    setProfiles((prev) => prev.map((p) => (p.id === profileId ? updater(p) : p)));
-    if (updated && updated !== existing) {
-      if (profileId === activeProfile.id) setDiscoverCustomized(true);
-      if (isSignedIn) {
-        void accountSync.syncProfile(updated);
-      }
+    if (!profileReady) return false;
+    const isDefault = profileId === DEFAULT_DISCOVER_PROFILE.id;
+    const existing = isDefault ? DEFAULT_DISCOVER_PROFILE : profiles.find((p) => p.id === profileId);
+    if (!existing) return false;
+    const updated = updater(existing);
+    if (updated === existing) return false;
+    if (!updated.interests.length) {
+      notifyUser("Cần giữ ít nhất một chủ đề quan tâm trong hồ sơ.");
+      return false;
     }
+    const saved = isDefault ? { ...updated, id: crypto.randomUUID(), name: "Hồ sơ tùy chỉnh" } : updated;
+    setProfiles((prev) => isDefault ? [...prev, saved] : prev.map((p) => p.id === profileId ? saved : p));
+    if (isDefault) setActiveProfileId(saved.id);
+    if (isSignedIn) void accountSync.syncProfile(saved);
+    return true;
   };
 
   const handleApplyPersonalization = (payload: PersonalizationApplyPayload) => {
+    if (!profileReady) return false;
     const updatedProfile: UserProfile = {
       ...activeProfile,
       interests: [...payload.interests],
@@ -644,44 +648,36 @@ function AccountWorkspace({
       },
     };
 
-    setProfiles((prev) =>
-      prev.map((item) => (item.id === activeProfile.id ? updatedProfile : item)),
-    );
+    const defaultUnchanged = activeProfile === DEFAULT_DISCOVER_PROFILE &&
+      !payload.excludes.length && !payload.sourceIds.length && !payload.articleLanguages.length &&
+      payload.interests.join("\n") === activeProfile.interests.join("\n");
+    if (!defaultUnchanged && !handleUpdateProfile(activeProfile.id, () => updatedProfile)) return false;
     setOutputLanguage(payload.outputLanguage);
     setDays(payload.days);
-    setDiscoverCustomized(true);
-
-    if (isSignedIn) {
-      void accountSync.syncProfile(updatedProfile);
-    }
     notifyUser("Đã cập nhật tùy chỉnh Khám phá.");
+    return true;
   };
 
   const handleResetPersonalization = () => {
-    const resetProfile: UserProfile = {
-      ...activeProfile,
-      interests: [...activeProfile.defaultInterests],
-      excludes: [...activeProfile.defaultExcludes],
-      filters: {
-        source_ids: [],
-        languages: [],
-        content_kinds: [],
-      },
-    };
-
-    setProfiles((prev) =>
-      prev.map((item) => (item.id === activeProfile.id ? resetProfile : item)),
-    );
+    if (!profileReady) return false;
+    if (isSignedIn && activeProfile !== DEFAULT_DISCOVER_PROFILE) {
+      const accepted = handleUpdateProfile(activeProfile.id, (profile) => ({
+        ...profile,
+        interests: profile.defaultInterests,
+        excludes: profile.defaultExcludes,
+        filters: { source_ids: [], languages: [], content_kinds: [] },
+      }));
+      if (!accepted) return false;
+    } else {
+      setActiveProfileId(DEFAULT_DISCOVER_PROFILE.id);
+    }
     setOutputLanguage("vi");
     setDays(7);
     setActiveTopic("for_you");
-    setDiscoverCustomized(isSignedIn);
     setDiscoverReloadNonce((n) => n + 1);
 
-    if (isSignedIn) {
-      void accountSync.syncProfile(resetProfile);
-    }
     notifyUser("Đã khôi phục thiết lập Khám phá mặc định.");
+    return true;
   };
 
   // Multi-select basket toggle (1..10)
@@ -1024,7 +1020,7 @@ function AccountWorkspace({
 
   return (
     <>
-      <a href="#main-workbench" className="skip-link">
+      <a href="#main-workbench" className="skip-link" inert={searchModalOpen}>
         Chuyển đến nội dung chính
       </a>
 
@@ -1046,7 +1042,7 @@ function AccountWorkspace({
           devMode={devMode}
           railCollapsed={railCollapsed}
           searchOpen={searchOpen && !isDevOpen}
-          inert={isMobileViewport && (!mobileRailOpen || searchOpen)}
+          inert={(isMobileViewport && !mobileRailOpen) || searchModalOpen}
           isMobileDrawerOpen={isMobileViewport && mobileRailOpen}
           themePreference={themePreference}
           resolvedTheme={resolvedTheme}
@@ -1079,7 +1075,7 @@ function AccountWorkspace({
         {!isDevOpen && (
           <SearchRetrievePanel
             open={searchOpen}
-            modal={isMobileViewport}
+            modal={isSearchOverlay}
             profileReady={profileReady}
             state={searchState}
             selectedArticleIds={selectedArticleIds}
@@ -1099,7 +1095,7 @@ function AccountWorkspace({
           />
         )}
 
-        <div className="main-column" inert={isMobileViewport && (mobileRailOpen || (searchOpen && !isDevOpen))}>
+        <div className="main-column" inert={(isMobileViewport && mobileRailOpen) || searchModalOpen}>
           <header className="topbar">
             <div className="topbar-inner">
               <div className="topbar-left">
@@ -1244,7 +1240,7 @@ function AccountWorkspace({
                       feedState={discoverFeed}
                       activeTopic={activeTopic}
                       days={days}
-                      excludedCount={effectiveProfile.excludes.length}
+                      excludedCount={activeProfile.excludes.length}
                       hasCustomFilters={hasCustomFilters}
                       selectedArticleIds={selectedArticleIds}
                       serverAiUnavailable={serverAiUnavailable}
@@ -1297,12 +1293,13 @@ function AccountWorkspace({
 
                   {activeView === "profile" && (
                     <ProfileHistoryView
-                      profiles={profiles}
+                      profiles={[DEFAULT_DISCOVER_PROFILE, ...profiles]}
                       activeProfileId={activeProfile.id}
+                      profileReady={profileReady}
                       history={sessionHistory}
                       isSignedIn={isSignedIn}
                       syncing={accountSync.syncing}
-                      syncError={accountSync.syncError}
+                      syncError={profileLoadError ?? accountSync.syncError}
                       serverRuns={accountSync.serverRuns}
                       nextCursor={accountSync.nextCursor}
                       loadingRuns={accountSync.loadingRuns}
@@ -1315,8 +1312,7 @@ function AccountWorkspace({
                       onRestoreServerRun={(runId) => void handleRestoreServerRun(runId)}
                       onSelectProfile={(id) => {
                         if (!profileReady) return;
-                        setSelectedProfileId(id);
-                        setDiscoverCustomized(true);
+                        setActiveProfileId(id);
                       }}
                       onUpdateProfile={handleUpdateProfile}
                       onRestoreHistoryRun={handleRestoreHistoryRun}
@@ -1334,7 +1330,7 @@ function AccountWorkspace({
         <PersonalizationDrawer
           open={personalizeOpen}
           isSignedIn={isSignedIn}
-          activeProfile={effectiveProfile}
+          activeProfile={activeProfile}
           serverSources={serverSourceOptions}
           outputLanguage={outputLanguage}
           days={days}

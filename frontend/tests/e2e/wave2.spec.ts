@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { AdlcMetricPoint, BriefRequest, PersonalSource, ProfileInput, RunSummary } from "../../src/api/types.ts";
+import { DISCOVER_DEFAULT_INTERESTS } from "../../src/lib/discover.ts";
 import { health, makeDiscoverResponse, makeResult, makeRetrieveResponse, sseForResult } from "../fixtures.ts";
 import { defaultCorpusStats, expectNoHorizontalOverflow, gotoWorkbench, mockDiscover, mockHealth, openByok, railClick, usePageChecks, verifyFirstDiscoverCard } from "./workbench.ts";
 
@@ -81,6 +82,117 @@ function magicLink(token = accessToken) {
   })}`;
 }
 
+test("profile recovery survives a successful source write and retains drafts while unavailable", async ({ page, baseURL }) => {
+  await mockAuth(page, baseURL!);
+  let releaseProfile!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseProfile = resolve; });
+  let attempts = 0;
+  let profileWrites = 0;
+  await page.route("**/api/me/profile", async (route) => {
+    if (route.request().method() === "PUT") {
+      profileWrites++;
+      return route.fulfill({ json: personalProfile });
+    }
+    if (++attempts === 1) {
+      await gate;
+      return route.fulfill({ status: 503, json: { error: { code: "storage_unavailable", message: "Offline" } } });
+    }
+    return route.fulfill({ json: [personalProfile] });
+  });
+  await page.route("**/api/me/sources", (route) => route.request().method() === "POST"
+    ? route.fulfill({ status: 201, json: { ...personalSource, enabled: false } })
+    : route.fulfill({ json: [personalSource] }));
+  await page.route("**/api/me/runs?*", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+
+  const requested = page.waitForRequest("**/api/me/profile");
+  try {
+    await page.goto(magicLink());
+    await requested;
+    await railClick(page, "rail-nav-profile");
+    const profile = page.getByTestId("profile-card-discover-default");
+    const draft = profile.getByRole("textbox", { name: "Thêm từ khóa loại trừ cho Mặc định" });
+    const add = profile.getByRole("button", { name: "Thêm loại trừ", exact: true });
+    const choose = page.getByTestId("profile-card-infra-sec").getByRole("button", { name: "Chọn hồ sơ này" });
+    await draft.fill("marketing");
+    for (const failed of [false, true]) {
+      if (failed) {
+        releaseProfile();
+        await expect(page.getByTestId("profile-sync-error")).toBeVisible();
+      }
+      await expect(add).toBeDisabled();
+      await expect(choose).toBeDisabled();
+      await draft.press("Enter");
+      await expect(draft).toHaveValue("marketing");
+      await expect(page.getByText(/Đã thêm loại trừ/)).toHaveCount(0);
+      expect(profileWrites).toBe(0);
+    }
+
+    await railClick(page, "rail-nav-sources");
+    const toggled = page.waitForResponse((response) =>
+      response.url().endsWith("/api/me/sources") && response.request().method() === "POST");
+    await page.getByTestId(`toggle-source-me-${personalSource.id}`).click();
+    expect((await toggled).status()).toBe(201);
+    await railClick(page, "rail-nav-discover");
+    const error = page.getByTestId("discover-error");
+    await expect(error).toBeVisible();
+    const timeOrigin = await page.evaluate(() => performance.timeOrigin);
+    await error.getByRole("button", { name: "Thử lại" }).click();
+    await expect(page.getByTestId("discover-grid")).toBeVisible();
+    expect(attempts).toBe(2);
+    expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+  } finally {
+    releaseProfile();
+  }
+});
+
+test("saving the first inactive preset cannot change the current Discover and verification profile", async ({ page, baseURL }) => {
+  await mockAuth(page, baseURL!);
+  let saved: ProfileInput | null = null;
+  await page.route("**/api/me/profile", (route) => {
+    if (route.request().method() === "PUT") {
+      saved = route.request().postDataJSON() as ProfileInput;
+      return route.fulfill({ json: saved });
+    }
+    return route.fulfill({ json: saved ? [saved] : [] });
+  });
+  await page.route("**/api/me/sources", (route) => route.fulfill({ json: [] }));
+  await page.route("**/api/me/runs?*", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+  await page.route("**/api/briefs/stream", (route) =>
+    route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) }));
+  await page.goto(magicLink());
+  await expect(page.getByTestId("discover-grid")).toBeVisible();
+  await railClick(page, "rail-nav-profile");
+  await expect(page.getByTestId("profile-card-discover-default")).toContainText("Đang kích hoạt");
+  const draft = page.getByTestId("profile-card-infra-sec").getByRole("textbox", { name: /Thêm từ khóa loại trừ/ });
+  await draft.fill("outside");
+  const write = page.waitForResponse((response) =>
+    response.url().endsWith("/api/me/profile") && response.request().method() === "PUT");
+  await draft.press("Enter");
+  expect((await write).ok()).toBe(true);
+  expect(saved).toMatchObject({ id: "infra-sec", excluded_topics: expect.arrayContaining(["outside"]) });
+  await expect(page.getByTestId("profile-card-discover-default")).toContainText("Đang kích hoạt");
+
+  await railClick(page, "rail-nav-discover");
+  const topicChange = page.waitForRequest((request) => new URL(request.url()).searchParams.get("topic") === "all");
+  await page.getByTestId("topic-pill-all").click();
+  const params = new URL((await topicChange).url()).searchParams;
+  expect(params.getAll("interest")).toEqual([...DISCOVER_DEFAULT_INTERESTS]);
+  expect(params.getAll("exclude")).toEqual([]);
+  expect(params.getAll("source_id")).toEqual([]);
+
+  const mobile = page.getByTestId("mobile-search-btn");
+  await (await mobile.isVisible() ? mobile : page.getByTestId("rail-search-trigger")).click();
+  await page.getByTestId("search-query-input").fill("RAG");
+  const retrieve = page.waitForRequest("**/api/retrieve");
+  await page.getByTestId("search-submit-btn").click();
+  const searched = (await retrieve).postDataJSON().profile;
+  expect(searched).toMatchObject({ name: "Mặc định", interests: DISCOVER_DEFAULT_INTERESTS, excluded_topics: [] });
+  await page.getByTestId("search-select-a_disc_1").check();
+  const verify = page.waitForRequest("**/api/briefs/stream");
+  await page.getByTestId("search-verify-selected-btn").click();
+  expect((await verify).postDataJSON().profile).toEqual(searched);
+});
+
 for (const partialCatalog of [false, true]) {
   test(`keeps the first saved profile and owned source selection through Apply and reload (partial catalog: ${partialCatalog})`, async ({ page, baseURL }) => {
     await mockAuth(page, baseURL!);
@@ -147,7 +259,7 @@ for (const partialCatalog of [false, true]) {
 
     await expect(page.getByTestId("discover-grid")).toBeVisible();
     await expect.poll(() => discoveries.length).toBe(1);
-    expect(discoveries[0].searchParams.getAll("interest")).toEqual([]);
+    expect(discoveries[0].searchParams.getAll("interest")).toEqual(profile.interests);
     await page.getByTestId("personalize-btn").click();
     const visibleId = partialCatalog ? shared.source_id : owned.id;
     const option = page.getByTestId(`personalize-source-${visibleId}`).getByRole("checkbox");

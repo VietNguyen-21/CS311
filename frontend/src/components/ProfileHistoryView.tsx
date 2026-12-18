@@ -10,6 +10,7 @@ type ProfileSubTab = "profiles" | "history";
 interface ProfileHistoryViewProps {
   profiles: readonly UserProfile[];
   activeProfileId: string;
+  profileReady: boolean;
   history: readonly SessionRunRecord[];
   isSignedIn?: boolean;
   syncing?: boolean;
@@ -25,7 +26,7 @@ interface ProfileHistoryViewProps {
   onLoadMoreRuns?: () => void;
   onRestoreServerRun?: (runId: string) => void;
   onSelectProfile: (profileId: string) => void;
-  onUpdateProfile: (profileId: string, updater: (prev: UserProfile) => UserProfile) => void;
+  onUpdateProfile: (profileId: string, updater: (prev: UserProfile) => UserProfile) => boolean;
   onRestoreHistoryRun: (record: SessionRunRecord) => void;
   onNotify: (message: string) => void;
 }
@@ -40,6 +41,7 @@ const RUN_STATUS_LABELS: Record<string, { label: string; badgeClass: string }> =
 export function ProfileHistoryView({
   profiles,
   activeProfileId,
+  profileReady,
   history,
   isSignedIn = false,
   syncing = false,
@@ -65,30 +67,32 @@ export function ProfileHistoryView({
 
   const addInterest = (profileId: string) => {
     const val = (interestInputs[profileId] ?? "").trim();
-    if (!val) return;
+    if (!val || !profileReady) return;
     if (val.length > 100) {
       onNotify("Chủ đề quan tâm không vượt quá 100 ký tự.");
       return;
     }
-    onUpdateProfile(profileId, (prev) => {
+    const accepted = onUpdateProfile(profileId, (prev) => {
       if (prev.interests.includes(val) || prev.interests.length >= 30) return prev;
       return { ...prev, interests: [...prev.interests, val] };
     });
+    if (!accepted) return;
     setInterestInputs((prev) => ({ ...prev, [profileId]: "" }));
     onNotify(`Đã thêm chủ đề “${val}” vào hồ sơ.`);
   };
 
   const addExclude = (profileId: string) => {
     const val = (excludeInputs[profileId] ?? "").trim();
-    if (!val) return;
+    if (!val || !profileReady) return;
     if (val.length > 100) {
       onNotify("Từ khóa loại trừ không vượt quá 100 ký tự.");
       return;
     }
-    onUpdateProfile(profileId, (prev) => {
+    const accepted = onUpdateProfile(profileId, (prev) => {
       if (prev.excludes.includes(val) || prev.excludes.length >= 30) return prev;
       return { ...prev, excludes: [...prev.excludes, val] };
     });
+    if (!accepted) return;
     setExcludeInputs((prev) => ({ ...prev, [profileId]: "" }));
     onNotify(`Đã thêm loại trừ “${val}” vào hồ sơ.`);
   };
@@ -178,6 +182,7 @@ export function ProfileHistoryView({
                     <button
                       type="button"
                       className="btn btn-sm"
+                      disabled={!profileReady}
                       onClick={() => {
                         onSelectProfile(prof.id);
                         onNotify(`Đã chuyển sang hồ sơ “${prof.name}”.`);
@@ -199,6 +204,7 @@ export function ProfileHistoryView({
                         type="button"
                         className="topic-chip-remove"
                         aria-label={`Gỡ chủ đề ${tag}`}
+                          disabled={!profileReady}
                         onClick={() =>
                           onUpdateProfile(prof.id, (prev) => ({
                             ...prev,
@@ -235,6 +241,7 @@ export function ProfileHistoryView({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={!profileReady}
                     onClick={() => addInterest(prof.id)}
                   >
                     Thêm
@@ -250,6 +257,7 @@ export function ProfileHistoryView({
                         type="button"
                         className="topic-chip-remove"
                         aria-label={`Gỡ loại trừ ${tag}`}
+                          disabled={!profileReady}
                         onClick={() =>
                           onUpdateProfile(prof.id, (prev) => ({
                             ...prev,
@@ -286,6 +294,7 @@ export function ProfileHistoryView({
                   <button
                     type="button"
                     className="btn btn-sm"
+                    disabled={!profileReady}
                     onClick={() => addExclude(prof.id)}
                   >
                     Thêm loại trừ

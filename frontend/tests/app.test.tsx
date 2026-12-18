@@ -605,15 +605,11 @@ it("clears the selected Studio result on invalid submission but retains its hist
   await openDev();
   await submit("dev-quick-run-btn");
 
-  click("dev-exit-btn");
-  click("rail-nav-profile");
-  for (const chip of screen.getAllByRole("button", { name: /^Gỡ chủ đề / })) {
-    fireEvent.click(chip);
-  }
-  await openDev();
   click("dev-tab-trace");
   expect(screen.getByTestId("dev-trace-pre").textContent).toContain(makeResult().run_id);
-  click("dev-quick-run-btn");
+  click("dev-tab-inputs");
+  fireEvent.change(screen.getByLabelText("top_k (1–20)"), { target: { value: "21" } });
+  click("dev-submit-inputs-btn");
   expect(screen.getByTestId("dev-error-banner").textContent).toContain("invalid_request");
   expect(screen.getByTestId("stepper-status-text").textContent).toContain("0/11 bước hoàn tất");
   expectNoExports();

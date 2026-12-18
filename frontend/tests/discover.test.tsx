@@ -147,7 +147,7 @@ describe("Phase 8 Theme & Pre-paint Script", () => {
 });
 
 describe("Phase 8 Discover Feed", () => {
-  it("loads GET /api/discover?topic=for_you&days=7 immediately with no interest params and zero LLM calls", async () => {
+  it("loads Discover immediately with the active default interests and zero LLM calls", async () => {
     const { discoverCalls, streamCalls, retrieveCalls } = setupPhase8Mocks();
     render(<App />);
 
@@ -157,7 +157,7 @@ describe("Phase 8 Discover Feed", () => {
     expect(parsed.pathname).toBe("/api/discover");
     expect(parsed.searchParams.get("topic")).toBe("for_you");
     expect(parsed.searchParams.get("days")).toBe("7");
-    expect(parsed.searchParams.getAll("interest")).toEqual([]);
+    expect(parsed.searchParams.getAll("interest")).toEqual([...DISCOVER_DEFAULT_INTERESTS]);
     expect(streamCalls).toHaveLength(0);
     expect(retrieveCalls).toHaveLength(0);
   });
@@ -215,7 +215,7 @@ describe("Phase 8 Search/Retrieve, Multi-Select Basket & On-Demand Verify", () =
     const checkDefaultActions = async (run: number) => {
       await screen.findByTestId("discover-grid");
       const url = new URL(discoverCalls.at(-1)!, "http://localhost");
-      expect(url.searchParams.getAll("interest")).toEqual([]);
+      expect(url.searchParams.getAll("interest")).toEqual([...DISCOVER_DEFAULT_INTERESTS]);
       expect(url.searchParams.getAll("exclude")).toEqual([]);
       fireEvent.click(screen.getByTestId("rail-search-trigger"));
       fireEvent.change(screen.getByTestId("search-query-input"), { target: { value: "RAG quảng cáo" } });
@@ -361,23 +361,38 @@ describe("Phase 8 Search/Retrieve, Multi-Select Basket & On-Demand Verify", () =
     expect(screen.queryByTestId("discover-basket-bar")).toBeNull();
   });
 
-  it("populates default interests fallback when active profile interests were cleared before verifying", async () => {
-    const { streamCalls } = setupPhase8Mocks();
+  it("creates an active custom profile when the guest adds one interest to Mặc định", async () => {
+    const { discoverCalls, retrieveCalls, streamCalls } = setupPhase8Mocks();
     render(<App />);
     await screen.findByTestId("discover-grid");
 
-    // Clear all interests in Profile view
     fireEvent.click(screen.getByTestId("rail-nav-profile"));
-    for (const chip of screen.getAllByRole("button", { name: /^Gỡ chủ đề / })) {
-      fireEvent.click(chip);
-    }
+    const original = screen.getByTestId("profile-card-discover-default");
+    expect(original.textContent).toContain("Mặc định");
+    expect(original.textContent).toContain("Đang kích hoạt");
+    expect(original.textContent).toContain("Chủ đề loại trừ (0/30)");
+    expect(screen.getByTestId("profile-card-ai-rag").textContent).not.toContain("Đang kích hoạt");
+    const input = screen.getByRole("textbox", { name: "Thêm chủ đề quan tâm cho Mặc định" });
+    fireEvent.change(input, { target: { value: "SQLite" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("Hồ sơ tùy chỉnh").closest("article")?.textContent).toContain("Đang kích hoạt");
+    expect(original.textContent).not.toContain("SQLite");
 
     fireEvent.click(screen.getByTestId("rail-nav-discover"));
-    const verifyBtn = await screen.findByTestId("discover-verify-a_disc_1");
-    fireEvent.click(verifyBtn);
-
+    await screen.findByTestId("discover-grid");
+    const interests = [...DISCOVER_DEFAULT_INTERESTS, "SQLite"];
+    const url = new URL(discoverCalls.at(-1)!, "http://localhost");
+    expect(url.searchParams.getAll("interest")).toEqual(interests);
+    expect(url.searchParams.getAll("exclude")).toEqual([]);
+    fireEvent.click(screen.getByTestId("rail-search-trigger"));
+    fireEvent.change(screen.getByTestId("search-query-input"), { target: { value: "RAG" } });
+    fireEvent.click(screen.getByTestId("search-submit-btn"));
+    await screen.findByTestId("search-hit-a_disc_1");
+    fireEvent.click(screen.getByTestId("search-panel-close"));
+    fireEvent.click(screen.getByTestId("discover-verify-a_disc_1"));
     await screen.findByTestId("split-workbench");
-    expect(streamCalls[0].profile.interests).toEqual([...DISCOVER_DEFAULT_INTERESTS]);
+    expect(retrieveCalls[0].profile).toMatchObject({ interests, excluded_topics: [] });
+    expect(streamCalls[0].profile).toEqual(retrieveCalls[0].profile);
   });
 });
 
@@ -427,7 +442,7 @@ describe("Phase 8 Personalization Drawer (B1 & Dual Language Controls)", () => {
     expect(streamCalls[0].profile.filters?.source_ids).toEqual(["srv-src-hf-0001"]);
     expect(streamCalls[0].profile.filters?.languages).toBeUndefined();
 
-    // Return to Discover, open drawer, click Khôi phục mặc định -> no interest params on refetch
+    // Reset selects the default profile and sends its interests.
     fireEvent.click(screen.getByTestId("detail-back-btn"));
     fireEvent.click(screen.getByTestId("personalize-btn"));
     fireEvent.click(screen.getByTestId("personalize-reset-btn"));
@@ -436,7 +451,7 @@ describe("Phase 8 Personalization Drawer (B1 & Dual Language Controls)", () => {
       const last = new URL(discoverCalls.at(-1)!, "http://localhost");
       expect(last.searchParams.get("topic")).toBe("for_you");
       expect(last.searchParams.get("days")).toBe("7");
-      expect(last.searchParams.getAll("interest")).toEqual([]);
+      expect(last.searchParams.getAll("interest")).toEqual([...DISCOVER_DEFAULT_INTERESTS]);
       expect(last.searchParams.getAll("source_id")).toEqual([]);
     });
   });
