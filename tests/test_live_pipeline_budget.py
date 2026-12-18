@@ -16,7 +16,7 @@ from veribrief.core.config import Credentials
 from veribrief.core.models import Article, Claim, Profile, RunOptions
 from veribrief.core.net import RequestBudget
 from veribrief.rag.decisions import DecisionEngine
-from veribrief.rag.pipeline import Pipeline
+from veribrief.rag.pipeline import BatchOutput, ClaimOutput, Pipeline
 from veribrief.rag.providers import ProviderError, ProviderSession
 from veribrief.services.dto import BriefOptions
 
@@ -36,7 +36,9 @@ BLOCK_WARNING = "The verifier blocked claims with missing, duplicate or invalid 
 
 
 def completion(output):
-    return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(output)}}]})
+    return httpx.Response(200, json={"choices": [{
+        "finish_reason": "stop", "message": {"content": json.dumps(output)},
+    }]})
 
 
 def test_brief_defaults_keep_research_defaults_and_dev_overrides():
@@ -113,7 +115,8 @@ def assert_five_verified_claims(result):
         assert evidence.quote == STORIES[evidence.article_id][evidence.sentence_id] == claim.text
 
 
-def test_default_live_pipeline_uses_five_calls_across_multiple_items(live_pipeline):
+@pytest.mark.parametrize("bare_writer_array", [False, True], ids=["object", "array"])
+def test_default_live_pipeline_uses_five_calls_across_multiple_items(live_pipeline, bare_writer_array):
     edits = {}
     verifier_claim_ids = []
     rejected_draft = "The products were discontinued yesterday."
@@ -122,13 +125,14 @@ def test_default_live_pipeline_uses_five_calls_across_multiple_items(live_pipeli
         schema, data = request_data(request)
         if schema == "BatchOutput":
             assert {a["article_id"] for a in data["articles"]} == STORIES.keys()
-            return completion({"items": [
+            items = [
                 {
                     "article_id": aid,
                     "summary": parts[0] if aid == "orbit" else f"{parts[0]} {rejected_draft}",
                 }
                 for aid, parts in STORIES.items()
-            ]})
+            ]
+            return completion(items if bare_writer_array else {"items": items})
         if schema == "VerificationOutput":
             verifier_claim_ids.append({c["text"]: c["id"] for c in data["claims"]})
             sources = {source["article_id"]: source for source in data["sources"]}
@@ -658,6 +662,50 @@ def test_provider_schema_and_timeout_kinds(monkeypatch, response, kind):
             session.structured("test", "Return ok", {}, Output)
     assert error.value.kind == kind
     assert "Private transport details" not in str(error.value)
+
+
+class MultiFieldOutput(BaseModel):
+    items: list[str]
+    ok: bool = True
+
+
+@pytest.mark.parametrize(("schema", "reply"), [
+    (MultiFieldOutput, ["item"]),
+    (BatchOutput, "summary"),
+    (BatchOutput, {"items": [{"article_id": "atlas", "summary": "A summary."}], "extra": True}),
+    (BatchOutput, [{"article_id": "atlas", "summary": "A summary.", "extra": True}]),
+    (ClaimOutput, {"claims": ["\ud800"]}),
+    (ClaimOutput, ["\ud800"]),
+], ids=["multi-field", "scalar", "extra-top-level-key", "extra-item-key", "surrogate-object", "surrogate-array"])
+def test_invalid_structured_replies_raise_schema_error_without_failover(schema, reply):
+    with closing(ProviderSession(
+        CREDS, httpx.MockTransport(lambda _: completion(reply)), fallbacks=[FALLBACK_CREDS],
+    )) as session:
+        with pytest.raises(ProviderError) as error:
+            session.structured("test", "Return the requested output", {}, schema)
+        assert session.calls == 1
+        assert session.failovers == 0
+    assert error.value.kind == "schema_error"
+
+
+def test_provider_accepts_escaped_surrogate_pair_in_bare_array_reply():
+    reply = ["A claim \U0001f680"]
+    with closing(ProviderSession(CREDS, httpx.MockTransport(lambda _: completion(reply)))) as session:
+        output = session.structured("test", "Return the requested output", {}, ClaimOutput)
+    assert output.claims == reply
+
+
+def test_provider_rejects_escaped_secret_in_bare_array_reply():
+    secret = CREDS.llm_api_key.get_secret_value()
+    content = json.dumps([{"article_id": "atlas", "summary": "A summary.", secret: True}])
+    # Only decoding the model output exposes the secret as a field name.
+    response = httpx.Response(200, json={"choices": [{
+        "finish_reason": "stop", "message": {"content": content.replace("-", r"\u002d")},
+    }]})
+    with closing(ProviderSession(CREDS, httpx.MockTransport(lambda _: response))) as session:
+        with pytest.raises(ProviderError, match="API response contained confidential data") as error:
+            session.structured("test", "Return the requested output", {}, BatchOutput)
+    assert secret not in str(error.value)
 
 
 def test_expired_provider_deadline_is_timeout():
