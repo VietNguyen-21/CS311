@@ -37,7 +37,21 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-ContentKind = Literal["full_text", "abstract", "feed_summary", "release_notes", "demo"]
+ProfileContentKind = Literal["full_text", "abstract", "feed_summary", "release_notes"]
+ContentKind = ProfileContentKind | Literal["demo"]
+
+PROFILE_TOPIC_LIMIT = 30
+ProfileTopic = Annotated[str, Field(min_length=1, max_length=100)]
+ProfileTopics = Annotated[list[ProfileTopic], Field(max_length=PROFILE_TOPIC_LIMIT)]
+ProfileSourceIds = Annotated[list[str], Field(max_length=50)]
+ProfileLanguages = Annotated[list[str], Field(max_length=50)]
+
+
+def _unique_content_kinds(kinds: list[ProfileContentKind]) -> list[ProfileContentKind]:
+    return list(dict.fromkeys(kinds))
+
+
+ProfileContentKinds = Annotated[list[ProfileContentKind], AfterValidator(_unique_content_kinds)]
 
 
 def _aware_time(value: datetime) -> datetime:
@@ -66,23 +80,36 @@ class Article(Record):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class ProfileFilters(Record):
+class ProfileFilterSnapshot(Record):
+    """Filters recorded by an earlier run, before current request limits applied."""
+
     source_ids: list[str] = Field(default_factory=list)
     content_kinds: list[ContentKind] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=list)
 
 
-class Profile(Record):
+class ProfileFilters(ProfileFilterSnapshot):
+    source_ids: ProfileSourceIds = Field(default_factory=list)
+    content_kinds: ProfileContentKinds = Field(default_factory=list)
+    languages: ProfileLanguages = Field(default_factory=list)
+
+
+class ProfileSnapshot(Record):
     id: str
     name: str = Field(min_length=1, max_length=100)
-    interests: list[str] = Field(min_length=1, max_length=30)
+    interests: list[str] = Field(min_length=1, max_length=PROFILE_TOPIC_LIMIT)
     excluded_topics: list[str] = Field(default_factory=list)
     description: str = ""
-    filters: ProfileFilters = Field(default_factory=ProfileFilters)
+    filters: ProfileFilterSnapshot = Field(default_factory=ProfileFilterSnapshot)
 
     @property
     def query(self) -> str:
         return ". ".join(self.interests + ([self.description] if self.description else []))
+
+
+class Profile(ProfileSnapshot):
+    excluded_topics: list[str] = Field(default_factory=list, max_length=PROFILE_TOPIC_LIMIT)
+    filters: ProfileFilters = Field(default_factory=ProfileFilters)
 
 
 SOURCE_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
@@ -225,7 +252,7 @@ RunWorkspace = Literal["user", "dev"]
 class DigestRun(Record):
     run_id: str
     created_at: datetime = Field(default_factory=utcnow)
-    profile: Profile
+    profile: Profile | ProfileSnapshot
     options: RunOptions
     workspace: RunWorkspace | None = None
     status: str = "running"

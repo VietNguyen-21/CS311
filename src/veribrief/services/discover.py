@@ -17,7 +17,7 @@ from veribrief.rag.synonyms import matched_cluster_names
 from veribrief.storage.base import Repository
 
 from .dto import DiscoverCard, DiscoverParams, DiscoverResponse, DiscoverTopic, ProfileInput, RetrieveRequest
-from .errors import WorkbenchError
+from .errors import ValidationError, WorkbenchError
 
 DISCOVER_DEFAULT_INTERESTS = ("llm", "rag", "ai agent", "open source", "cybersecurity")
 DISCOVER_TOPICS = {
@@ -40,12 +40,21 @@ RETRIEVE_CANDIDATE_K = 24
 UNAVAILABLE_ARTICLES = "One or more selected articles are unavailable. Fields: article_ids."
 
 
+def read_profiles(repository: Repository) -> list[Profile]:
+    try:
+        return repository.list_profiles()
+    except ValidationError:
+        raise WorkbenchError(
+            "invalid_request",
+            message="Hồ sơ đã lưu không hợp lệ. Hãy thay thế hồ sơ theo ID trước khi thử lại.",
+        ) from None
+    except Exception:
+        raise WorkbenchError("storage_unavailable") from None
+
+
 def _resolve_profile(repository: Repository, *, signed_in: bool) -> Profile:
     if signed_in:
-        try:
-            profiles = repository.list_profiles()
-        except Exception:
-            raise WorkbenchError("storage_unavailable") from None
+        profiles = read_profiles(repository)
         if profiles:
             return profiles[0]
     return ProfileInput(interests=list(DISCOVER_DEFAULT_INTERESTS)).to_profile()

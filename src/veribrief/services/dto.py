@@ -21,7 +21,12 @@ from veribrief.core.models import (
     Claim,
     ContentKind,
     Profile,
+    ProfileContentKinds,
     ProfileFilters,
+    ProfileLanguages,
+    ProfileSnapshot,
+    ProfileSourceIds,
+    ProfileTopics,
     Record,
     RunOptions,
     Source,
@@ -35,7 +40,6 @@ from veribrief.storage.base import SourceCoverage
 
 from .errors import WorkbenchError
 
-_Topic = Annotated[str, Field(min_length=1, max_length=100)]
 ArticleId = Annotated[str, Field(min_length=1, max_length=100)]
 OriginType = Literal["paste", "upload", "web"]
 RunMode = Literal["local", "byok"]
@@ -105,17 +109,10 @@ class CorpusRefreshResult(Record):
 class ProfileInput(Record):
     id: str | None = None
     name: str = Field(default="My brief", min_length=1, max_length=100)
-    interests: list[_Topic] = Field(min_length=1, max_length=30)
-    excluded_topics: list[_Topic] = Field(default_factory=list, max_length=30)
+    interests: ProfileTopics = Field(min_length=1)
+    excluded_topics: ProfileTopics = Field(default_factory=list)
     description: str = Field(default="", max_length=1000)
     filters: ProfileFilters = Field(default_factory=ProfileFilters)
-
-    @field_validator("filters")
-    @classmethod
-    def exclude_demo(cls, value: ProfileFilters) -> ProfileFilters:
-        if "demo" in value.content_kinds:
-            raise ValueError("Demo is not a profile content kind")
-        return value
 
     def to_profile(self) -> Profile:
         values = self.model_dump(exclude={"id"})
@@ -279,13 +276,11 @@ class DiscoverParams(Record):
     topic: DiscoverTopic = "for_you"
     days: int = Field(default=7, ge=1, le=90)
     limit: int = Field(default=30, ge=1, le=60)
-    interest: list[_Topic] = Field(default_factory=list, max_length=30)
-    exclude: list[_Topic] = Field(default_factory=list, max_length=30)
-    source_id: list[str] = Field(default_factory=list, max_length=50)
-    language: list[str] = Field(default_factory=list, max_length=10)
-    content_kind: list[Literal["full_text", "abstract", "feed_summary", "release_notes"]] = Field(
-        default_factory=list, max_length=4,
-    )
+    interest: ProfileTopics = Field(default_factory=list)
+    exclude: ProfileTopics = Field(default_factory=list)
+    source_id: ProfileSourceIds = Field(default_factory=list)
+    language: ProfileLanguages = Field(default_factory=list)
+    content_kind: ProfileContentKinds = Field(default_factory=list)
 
 
 class DiscoverCard(Record):
@@ -406,7 +401,7 @@ class BriefResult(Record):
     run_mode: RunMode
     backend: str
     verification_backend: str
-    profile: Profile
+    profile: Profile | ProfileSnapshot
     items: list[DigestItemView]
     sources: list[SourceView]
     warnings: list[str]

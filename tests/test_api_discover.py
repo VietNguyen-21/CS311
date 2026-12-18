@@ -26,9 +26,10 @@ from test_api_accounts import OTHER_USER
 from test_api_accounts import accounts as accounts
 from test_api_accounts import auth_server as auth_server
 from test_api_accounts import signing_keys as signing_keys
+from test_supabase_auth import USER_ID
 
 from veribrief.core import net
-from veribrief.core.models import Article, Source
+from veribrief.core.models import Article, DigestRun, Profile, ProfileFilters, RunOptions, Source
 from veribrief.rag.retrieval import CorpusIndex
 from veribrief.services import BriefRequest, RetrieveRequest, Workbench, runtime, workbench
 from veribrief.services.discover import DISCOVER_DEFAULT_INTERESTS, normalized_scores
@@ -152,6 +153,79 @@ def test_frontend_default_interests_match_the_server():
     assert tuple(re.findall(r'"([^"]+)"', declaration.split(";", 1)[0])) == DISCOVER_DEFAULT_INTERESTS
 
 
+def test_signed_in_discover_round_trips_profile_limits_and_recovers_from_legacy_row(client, accounts):
+    database, user, _ = accounts
+    with SQLiteRepository(database, clock=lambda: NOW) as repo:
+        source = repo.upsert_source(RSS)
+        repo.upsert_articles([
+            article("kept", source=source, language="vi", content_kind="abstract"),
+            article("other-language", source=source, language="es", content_kind="abstract"),
+        ])
+    at_limit = {
+        "id": "bounded-profile",
+        "name": "Giới hạn bộ lọc",
+        "interests": ["RAG", *[f"topic-{index}" for index in range(29)]],
+        "excluded_topics": [f"exclude-{index}" for index in range(30)],
+        "filters": {
+            "source_ids": [source.id, *[f"src-{index}" for index in range(49)]],
+            "languages": ["vi", "en", *[f"code-{index}" for index in range(48)]],
+            "content_kinds": ["abstract", "full_text", "feed_summary", "release_notes"] * 2,
+        },
+    }
+    saved = client.put("/api/me/profile", json=at_limit, headers=user)
+    assert saved.status_code == 200
+    profile = saved.json()
+    assert profile["filters"]["content_kinds"] == ["abstract", "full_text", "feed_summary", "release_notes"]
+
+    def discover_for(active):
+        response = client.get(DISCOVER, headers=user, params={
+            "interest": active["interests"], "exclude": active["excluded_topics"],
+            "source_id": active["filters"]["source_ids"], "language": active["filters"]["languages"],
+            "content_kind": at_limit["filters"]["content_kinds"],
+        })
+        assert response.status_code == 200
+        assert ids(response.json()) == ["kept"]
+
+    signed_in = client.get("/api/me/profile", headers=user)
+    assert signed_in.json() == [profile]
+    discover_for(signed_in.json()[0])
+    for field, extra in (("source_ids", "extra-source"), ("languages", "extra-language")):
+        overflow = profile["filters"] | {field: [*profile["filters"][field], extra]}
+        assert_error(client.put("/api/me/profile", headers=user, json=profile | {"filters": overflow}),
+                     422, "invalid_request")
+    for field in ("interests", "excluded_topics"):
+        overflow = profile | {field: [*profile[field], "extra-topic"]}
+        assert_error(client.put("/api/me/profile", headers=user, json=overflow), 422, "invalid_request")
+    assert client.get("/api/me/profile", headers=user).json() == [profile]
+
+    # Seed a row that the former unbounded ProfileFilters could persist.
+    oversized = profile["filters"] | {"languages": [*profile["filters"]["languages"], "legacy-extra"]}
+    with SQLiteRepository(database, owner_id=USER_ID, clock=lambda: NOW) as repo:
+        legacy_filters = ProfileFilters.model_construct(**oversized)
+        repo.upsert_profile(Profile(**(profile | {"filters": legacy_filters})))
+        repo.save_run(DigestRun(
+            run_id="run_legacy_filters", profile=profile | {"filters": oversized}, created_at=NOW,
+            options=RunOptions(dataset="live"), status="completed", workspace="user", mode="demo",
+            backend="local", verification_backend="local", prompt_version="test", pipeline_version="test",
+        ))
+    for response in (
+        client.get("/api/me/profile", headers=user),
+        client.get(DISCOVER, headers=user),
+        client.post(RETRIEVE, headers=user, json={"query": "RAG"}),
+    ):
+        assert "legacy-extra" not in assert_error(response, 422, "invalid_request")["message"]
+    with sqlite3.connect(database) as connection:
+        raw_filters, = connection.execute("select filters from profiles where id = ?", (profile["id"],)).fetchone()
+    assert json.loads(raw_filters)["languages"][-1] == "legacy-extra"
+    archived = client.get("/api/me/runs/run_legacy_filters", headers=user)
+    assert archived.status_code == 200 and archived.json()["profile"]["filters"] == oversized
+
+    assert client.put("/api/me/profile", json=profile, headers=user).status_code == 200
+    retry = client.get("/api/me/profile", headers=user)
+    assert retry.json() == [profile]
+    discover_for(retry.json()[0])
+
+
 def test_saved_profile_and_owned_source_expansion_in_all_three_paths(client, accounts):
     database, user, other = accounts
     with SQLiteRepository(database, clock=lambda: NOW) as repo:
@@ -193,7 +267,7 @@ def test_saved_profile_and_owned_source_expansion_in_all_three_paths(client, acc
 
 @pytest.mark.parametrize("params", [
     {"topic": "bogus"}, {"days": 0}, {"limit": 61}, {"interest": ""}, {"exclude": "x" * 101},
-    {"interest": ["rag"] * 31}, {"source_id": ["source"] * 51}, {"language": ["vi"] * 11}, {"unknown": "value"},
+    {"interest": ["rag"] * 31}, {"source_id": ["source"] * 51}, {"language": ["vi"] * 51}, {"unknown": "value"},
 ])
 def test_discover_validates_query_params(client, params):
     assert "Fields:" in assert_error(client.get(DISCOVER, params=params), 422, "invalid_request")["message"]

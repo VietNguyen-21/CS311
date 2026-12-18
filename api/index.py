@@ -39,6 +39,7 @@ from veribrief.services.accounts import (
     save_personal_source,
 )
 from veribrief.services.auth import AuthenticatedUser, authenticate
+from veribrief.services.discover import read_profiles
 from veribrief.services.runtime import account_session
 
 _BODY_CAP = 4_000_000
@@ -349,7 +350,7 @@ async def _account_json(request: Request) -> str:
 @app.get("/api/me/profile")
 def get_profile(user: _AccountUser) -> list[Profile]:
     with account_session(user) as repository:
-        return repository.list_profiles()
+        return read_profiles(repository)
 
 
 @app.put("/api/me/profile")
