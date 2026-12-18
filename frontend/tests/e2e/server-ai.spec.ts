@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
 import { configuredStudioLlm, encodeFrames, makeResult, pasteText, sseForResult, successfulSse } from "../fixtures.ts";
-import { expandStepper, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult, openByok, openMobileRail, railClick, usePageChecks } from "./workbench.ts";
+import { expandStepper, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult, openByok, openMobileRail, railClick, usePageChecks, verifyFirstDiscoverCard } from "./workbench.ts";
 
 usePageChecks(test);
 
@@ -116,7 +116,7 @@ test("User provider errors give server recovery advice and Local explains the la
     ["done", { status: "failed", duration_ms: 10 }],
   ]));
   await gotoWorkbench(page, "light");
-  await page.getByTestId("synthesize-btn").click();
+  await verifyFirstDiscoverCard(page);
   const error = page.getByTestId("error-banner");
   await expect(error).toContainText(/AI máy chủ.*thử lại.*quản trị viên/i);
   await expect(error).not.toContainText(/khóa|Base URL|mô hình/i);
@@ -128,7 +128,7 @@ test("User provider errors give server recovery advice and Local explains the la
       stage: "finalize",
     }],
   ]));
-  await page.getByTestId("synthesize-btn").click();
+  await page.getByTestId("detail-retry-btn").click();
   await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
   await expandStepper(page);
   const notices = page.getByTestId("stepper-notices");
@@ -219,7 +219,7 @@ for (const theme of ["light", "dark"] as const) {
       }
       await expect(page.getByRole("button", { name: /BYOK|khóa API/i })).toHaveCount(0);
 
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       expect(runs).toHaveLength(1);
       expectNoLlmOverrides(runs[0]);
@@ -232,9 +232,9 @@ for (const theme of ["light", "dark"] as const) {
       const notice = page.getByTestId("server-ai-unavailable-notice");
       await expect(notice).toBeVisible();
       await expect(notice).toContainText("AI máy chủ chưa được cấu hình");
-      const synthesize = page.getByTestId("synthesize-btn");
-      await expect(synthesize).toBeDisabled();
-      await expect(synthesize).toHaveAccessibleDescription(/AI máy chủ chưa được cấu hình/);
+      const verifyBtn = page.getByTestId("discover-verify-a_disc_1");
+      await expect(verifyBtn).toBeDisabled();
+      await expect(verifyBtn).toHaveAccessibleDescription(/AI máy chủ chưa được cấu hình/);
       expect(runs).toHaveLength(0);
     });
 
@@ -334,7 +334,7 @@ for (const theme of ["light", "dark"] as const) {
       for (const id of ["dev-byok-btn", "dev-provider-select", "dev-model-input"]) {
         await expect(page.getByTestId(id)).toHaveCount(0);
       }
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       expect(runs).toHaveLength(3);
       expectNoLlmOverrides(runs[2]);

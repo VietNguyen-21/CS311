@@ -3,12 +3,20 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   ApiError,
   getCorpusStats,
+  getDiscover,
   getStorageStatus,
+  postRetrieve,
   refreshDevCorpus,
   streamBrief,
 } from "../src/api/client.ts";
 import type { BriefRequest } from "../src/api/types.ts";
-import { byokError, pasteText, successfulSse } from "./fixtures.ts";
+import {
+  byokError,
+  makeDiscoverResponse,
+  makeRetrieveResponse,
+  pasteText,
+  successfulSse,
+} from "./fixtures.ts";
 
 const request: BriefRequest = {
   profile: { interests: ["RAG"] },
@@ -180,4 +188,79 @@ it("fetches corpus stats, dev storage status, and dev corpus refresh with ApiErr
     ),
   );
   await expect(getStorageStatus()).rejects.toMatchObject({ code: "not_found", status: 404 });
+});
+
+it("serializes GET /api/discover repeatable params and omits language=all", async () => {
+  const payload = makeDiscoverResponse("for_you");
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(payload));
+  vi.stubGlobal("fetch", fetchMock);
+
+  const res = await getDiscover(
+    {
+      topic: "for_you",
+      days: 7,
+      interests: ["rag", "llm"],
+      excludes: ["crypto"],
+      sourceIds: ["srv-src-hf-0001"],
+      languages: ["all", "vi"],
+    },
+    "token-abc",
+  );
+  expect(res).toEqual(payload);
+  const [url, init] = fetchMock.mock.calls[0];
+  const parsed = new URL(url, "http://localhost");
+  expect(parsed.pathname).toBe("/api/discover");
+  expect(parsed.searchParams.get("topic")).toBe("for_you");
+  expect(parsed.searchParams.get("days")).toBe("7");
+  expect(parsed.searchParams.getAll("interest")).toEqual(["rag", "llm"]);
+  expect(parsed.searchParams.getAll("exclude")).toEqual(["crypto"]);
+  expect(parsed.searchParams.getAll("source_id")).toEqual(["srv-src-hf-0001"]);
+  expect(parsed.searchParams.getAll("language")).toEqual(["vi"]);
+  expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer token-abc");
+});
+
+it("sends POST /api/retrieve with optional in-memory BYOK headers and maps 502 rerank error", async () => {
+  const payload = makeRetrieveResponse("đánh giá RAG");
+  const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(payload));
+  vi.stubGlobal("fetch", fetchMock);
+
+  const res = await postRetrieve({
+    request: {
+      query: "đánh giá RAG",
+      profile: { interests: ["rag"] },
+      topic: "for_you",
+      options: { days: 7, limit: 10 },
+    },
+    byok: { apiKey: "fixture-key-for-test-only", model: "gpt-4.1-mini" },
+  });
+  expect(res).toEqual(payload);
+  const [url, init] = fetchMock.mock.calls[0];
+  expect(url).toBe("/api/retrieve");
+  expect(new Headers(init?.headers).get("X-LLM-Api-Key")).toBe("fixture-key-for-test-only");
+  expect(new Headers(init?.headers).get("X-LLM-Model")).toBe("gpt-4.1-mini");
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json(
+        {
+          error: {
+            code: "provider_error",
+            message: "Rerank failed.",
+            stage: "rerank",
+            error_kind: "rate_limit",
+          },
+        },
+        { status: 502 },
+      ),
+    ),
+  );
+  await expect(
+    postRetrieve({ request: { query: "rag" } }),
+  ).rejects.toMatchObject({
+    code: "provider_error",
+    stage: "rerank",
+    error_kind: "rate_limit",
+    status: 502,
+  });
 });
