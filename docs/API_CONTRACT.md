@@ -427,12 +427,16 @@ the base-URL path, or upstream headers or bodies.
 | `interests` | list[str] | yes | 1–30 items, each 1–100 chars |
 | `excluded_topics` | list[str] | no | ≤ 30 items, each 1–100 chars |
 | `description` | str | no | ≤ 1000 chars |
-| `filters.source_ids` | list[str] | no | Allow-list of `Source.id`, matched on the typed `Article.source_id` field; applies only to stored corpus articles — articles supplied in the request (paste/upload/ad-hoc web) always pass; empty = all |
-| `filters.content_kinds` | list[`Article.content_kind`] | no | `demo` rejected; empty = all |
-| `filters.languages` | list[str] | no | Matched on the typed `Article.language` field; untagged articles pass; empty = all |
+| `filters.source_ids` | list[str] | no | 0–50 values. Allow-list of `Source.id`, matched on the typed `Article.source_id` field; applies only to stored corpus articles — articles supplied in the request (paste/upload/ad-hoc web) always pass; empty = all |
+| `filters.content_kinds` | list[`Article.content_kind`] | no | Up to four distinct live kinds. Repeated values are deduplicated in input order. `demo` rejected; empty = all |
+| `filters.languages` | list[str] | no | 0–50 values. Matched on the typed `Article.language` field; untagged articles pass; empty = all |
 
 `filters` is the persisted `ProfileFilters` (`docs/STORAGE_DESIGN.md`). `services.Workbench` applies it as a
 pre-filter before retrieval; `days` and output `language` are request options (§3.1).
+Discover uses the same list limits. If a saved row exceeds the limits, the server preserves the row and returns
+`422 invalid_request` when loading the account profiles or resolving an implicit profile for Discover or Retrieve.
+Replace the row with a valid `PUT /api/me/profile` using the same `id`, then retry. Repeated content kinds are
+deduplicated because repetition does not change the filter. Historical briefs remain readable with their recorded filters.
 
 Các trường sau trong `DigestItemView` mô tả kết quả so khớp chủ đề.
 
@@ -790,8 +794,8 @@ and scores them locally. Verification happens only later, on demand (§3.1 `arti
 | `interest` | str, repeatable | — | 0–30 values, each 1–100 chars (same as `ProfileInput.interests`) |
 | `exclude` | str, repeatable | — | 0–30 values, each 1–100 chars (`excluded_topics`) |
 | `source_id` | str, repeatable | — | 0–50 values; `filters.source_ids` |
-| `language` | str, repeatable | — | 0–10 values; `filters.languages` |
-| `content_kind` | enum, repeatable | — | 0–4 values; `filters.content_kinds` (`full_text`, `abstract`, `feed_summary`, `release_notes`) |
+| `language` | str, repeatable | — | 0–50 values; `filters.languages` |
+| `content_kind` | enum, repeatable | — | Up to four distinct values, deduplicated in input order; `filters.content_kinds` (`full_text`, `abstract`, `feed_summary`, `release_notes`) |
 
 Violations and unknown params → `422 invalid_request` (field path in `message`).
 
