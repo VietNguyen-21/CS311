@@ -11,8 +11,9 @@ import {
   makeDiscoverCards,
   makeDiscoverResponse,
   makeRetrieveResponse,
+  makeSelectedArticlesResult,
   sampleCorpusStats,
-  successfulSse,
+  sseForResult,
 } from "./fixtures.ts";
 
 function installMatchMedia(initialDark: boolean) {
@@ -80,7 +81,7 @@ function setupPhase8Mocks(overrides?: {
       const body = JSON.parse(String(init?.body ?? "{}")) as BriefRequest;
       streamCalls.push(body);
       if (overrides?.stream) return overrides.stream(body);
-      return new Response(successfulSse());
+      return new Response(sseForResult(makeSelectedArticlesResult(body.article_ids ?? [])));
     }
     throw new Error(`Unexpected fetch: ${url}`);
   });
@@ -223,7 +224,7 @@ describe("Phase 8 Search/Retrieve, Multi-Select Basket & On-Demand Verify", () =
     const meta = await screen.findByTestId("search-meta");
     expect(meta.getAttribute("data-run-mode")).toBe("byok");
     expect(meta.getAttribute("data-reranked")).toBe("true");
-    expect(meta.textContent).toContain("24 ứng viên");
+    expect(meta.textContent).toContain("2 ứng viên");
     expect(screen.getByTestId("search-reason-a_disc_1").textContent).toContain(
       "Trực tiếp phân tích phương pháp đánh giá",
     );

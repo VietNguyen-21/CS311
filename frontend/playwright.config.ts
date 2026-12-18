@@ -24,6 +24,7 @@ export default defineConfig({
     {
       command: `npm run build && npm run preview -- --host 127.0.0.1 --port ${new URL(baseURL).port} --strictPort`,
       env: {
+        VERIBRIEF_OFFLINE_TEST: "1",
         VITE_SUPABASE_URL: real ? "" : "https://wave2.invalid",
         VITE_SUPABASE_ANON_KEY: real ? "" : "wave2-public-key-fixture",
       },

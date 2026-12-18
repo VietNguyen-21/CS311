@@ -2,6 +2,7 @@ import type {
   BriefResult,
   BriefStreamFrame,
   ClaimView,
+  ContentKind,
   CorpusStats,
   DigestItemView,
   DiscoverCard,
@@ -312,9 +313,9 @@ export const sampleCorpusStats: CorpusStats = {
   ],
 };
 
-export function makeDiscoverCards(topic: DiscoverTopic = "for_you"): DiscoverCard[] {
+export function makeDiscoverCards(topic: DiscoverTopic = "for_you") {
   const isAll = topic === "all";
-  return [
+  const cards = [
     {
       article_id: "a_disc_1",
       title: "Đánh giá độ trung thực trích dẫn trong hệ thống RAG tiếng Việt",
@@ -326,7 +327,7 @@ export function makeDiscoverCards(topic: DiscoverTopic = "for_you"): DiscoverCar
       excerpt: "Thử nghiệm đối chiếu từng câu nguồn giúp chặn nhận định mâu thuẫn trên tập đánh giá RAG đa ngôn ngữ.",
       language: "vi",
       content_kind: "full_text",
-      score: isAll ? null : 0.96,
+      score: isAll ? null : 1,
       match_tier: isAll ? null : "in_profile",
       matched_keywords: isAll ? [] : ["RAG", "trích dẫn"],
       matched_clusters: isAll ? [] : ["rag"],
@@ -342,7 +343,7 @@ export function makeDiscoverCards(topic: DiscoverTopic = "for_you"): DiscoverCar
       excerpt: "Combining lexical BM25 with latent semantic indexing achieves sub-50ms retrieval over technical corpora.",
       language: "en",
       content_kind: "abstract",
-      score: isAll ? null : 0.89,
+      score: isAll ? null : topic === "arxiv" ? 1 : 0.89,
       match_tier: isAll ? null : "in_profile",
       matched_keywords: isAll ? [] : ["BM25", "LSA"],
       matched_clusters: isAll ? [] : ["rag"],
@@ -379,7 +380,8 @@ export function makeDiscoverCards(topic: DiscoverTopic = "for_you"): DiscoverCar
       matched_keywords: [],
       matched_clusters: [],
     },
-  ];
+  ] satisfies (DiscoverCard & { content_kind: ContentKind })[];
+  return topic === "arxiv" ? cards.filter((card) => card.source_kind === "arxiv") : cards;
 }
 
 export function makeDiscoverResponse(
@@ -394,31 +396,51 @@ export function makeDiscoverResponse(
   };
 }
 
-export function makeRetrieveResponse(
-  query = "đánh giá RAG",
-  overrides: Partial<RetrieveResponse> = {},
-): RetrieveResponse {
-  const baseCards = makeDiscoverCards("for_you").slice(0, 2);
-  const hits: RetrieveHit[] = [
+export function makeRetrieveResponse(query = "đánh giá RAG"): RetrieveResponse {
+  const ranks = [
     {
-      ...baseCards[0],
       reason: "Trực tiếp phân tích phương pháp đánh giá độ trung thực trích dẫn trong RAG.",
       local_score: 0.88,
       rerank_score: 0.94,
     },
     {
-      ...baseCards[1],
       reason: "Đo lường truy xuất lai BM25 + LSA với ngân sách độ trễ nghiêm ngặt.",
       local_score: 0.81,
       rerank_score: 0.87,
     },
   ];
+  const hits: RetrieveHit[] = makeDiscoverCards().slice(0, ranks.length).map((card, index) => ({
+    ...card,
+    ...ranks[index],
+    score: ranks[index].rerank_score,
+  }));
   return {
     query,
     run_mode: "byok",
     reranked: true,
-    candidates_considered: 24,
+    candidates_considered: hits.length,
     items: hits,
-    ...overrides,
+  };
+}
+
+export function makeSelectedArticlesResult(articleIds: readonly string[]): BriefResult {
+  const cards = makeDiscoverCards().filter((card) => articleIds.includes(card.article_id));
+  const sources = cards.map((card) => ({
+    ...makeSource(card.article_id, card.url, card.title, [card.excerpt]),
+    source: card.source,
+    published_at: card.published_at,
+    content_kind: card.content_kind,
+  }));
+  const items = sources.map((source, index) => ({
+    ...makeItem(source, makeClaim(`cl_${source.article_id}`, source, 0), cards[index].match_tier ?? "filter_fill"),
+    published_at: source.published_at,
+    content_kind: source.content_kind,
+  }));
+  return {
+    ...makeResult(),
+    items,
+    sources,
+    warnings: [],
+    export_markdown: items.map((item) => `- ${item.summary} [${item.article_ids[0]} · 0]`).join("\n"),
   };
 }

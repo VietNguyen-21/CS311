@@ -2,8 +2,8 @@ import { expect, test } from "@playwright/test";
 import type { BriefRequest, DiscoverTopic, RetrieveRequest } from "../../src/api/types.ts";
 import {
   makeDiscoverResponse,
-  makeResult,
   makeRetrieveResponse,
+  makeSelectedArticlesResult,
   sampleCorpusStats,
   sseForResult,
 } from "../fixtures.ts";
@@ -169,9 +169,10 @@ for (const theme of ["light", "dark"] as const) {
         return route.fulfill({ json: makeRetrieveResponse(body.query) });
       });
 
-      const result = makeResult();
       await page.route("**/api/briefs/stream", (route) => {
-        briefRequests.push(route.request().postDataJSON() as BriefRequest);
+        const request = route.request().postDataJSON() as BriefRequest;
+        briefRequests.push(request);
+        const result = makeSelectedArticlesResult(request.article_ids ?? []);
         return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
       });
 
@@ -235,6 +236,7 @@ for (const theme of ["light", "dark"] as const) {
       expect(briefRequests[0].profile.interests.length).toBeGreaterThanOrEqual(1);
 
       // Citation click scrolls & highlights 0-based sentence
+      const result = makeSelectedArticlesResult(briefRequests[0].article_ids ?? []);
       const supported = result.items[0].claims[0];
       await citation(page, supported.id, supported.evidence[0]).click();
       await expectActiveSentence(page, supported.evidence[0]);
@@ -289,8 +291,10 @@ for (const theme of ["light", "dark"] as const) {
         return route.fulfill({ json: makeDiscoverResponse("for_you") });
       });
       await page.route("**/api/briefs/stream", (route) => {
-        briefRequests.push(route.request().postDataJSON() as BriefRequest);
-        return route.fulfill({ contentType: "text/event-stream", body: sseForResult(makeResult()) });
+        const request = route.request().postDataJSON() as BriefRequest;
+        briefRequests.push(request);
+        const result = makeSelectedArticlesResult(request.article_ids ?? []);
+        return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
       });
 
       await gotoWorkbench(page, theme);
