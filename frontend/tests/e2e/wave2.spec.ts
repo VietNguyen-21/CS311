@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import type { AdlcMetricPoint, PersonalSource, RunSummary } from "../../src/api/types.ts";
-import { health, makeResult, sseForResult } from "../fixtures.ts";
+import type { AdlcMetricPoint, BriefRequest, PersonalSource, ProfileInput, RunSummary } from "../../src/api/types.ts";
+import { health, makeDiscoverResponse, makeResult, makeRetrieveResponse, sseForResult } from "../fixtures.ts";
 import { defaultCorpusStats, expectNoHorizontalOverflow, gotoWorkbench, mockDiscover, mockHealth, openByok, railClick, usePageChecks, verifyFirstDiscoverCard } from "./workbench.ts";
 
 const email = "account@example.invalid";
@@ -79,6 +79,117 @@ function magicLink(token = accessToken) {
     access_token: token, refresh_token: refreshToken,
     expires_in: "3600", token_type: "bearer", type: "magiclink",
   })}`;
+}
+
+for (const partialCatalog of [false, true]) {
+  test(`keeps the first saved profile and owned source selection through Apply and reload (partial catalog: ${partialCatalog})`, async ({ page, baseURL }) => {
+    await mockAuth(page, baseURL!);
+    const shared = defaultCorpusStats.sources[0];
+    const owned = { ...personalSource, kind: shared.kind, locator: shared.locator };
+    const profile = {
+      ...personalProfile,
+      id: "remote-only",
+      excluded_topics: ["marketing"],
+      filters: { ...personalProfile.filters, languages: ["vi", "en"] },
+    };
+    const expectedProfile = {
+      id: profile.id, interests: profile.interests, excluded_topics: profile.excluded_topics, filters: profile.filters,
+    };
+    let releaseProfile!: () => void;
+    const profileGate = new Promise<void>((resolve) => { releaseProfile = resolve; });
+    const discoveries: URL[] = [];
+    const searches: ProfileInput[] = [];
+    const briefs: BriefRequest[] = [];
+    await page.route("**/api/me/profile", async (route) => {
+      expect(route.request().headers().authorization).toBe(authorization);
+      if (route.request().method() === "PUT") {
+        expect(route.request().postDataJSON()).toMatchObject(expectedProfile);
+        return route.fulfill({ json: profile });
+      }
+      await profileGate;
+      return route.fulfill({ json: [profile] });
+    });
+    await page.route("**/api/me/sources", (route) => partialCatalog
+      ? route.fulfill({ status: 503, json: { error: { code: "storage_unavailable", message: "Offline" } } })
+      : route.fulfill({ json: [owned] }));
+    await page.route("**/api/me/runs?*", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+    await page.route("**/api/discover?*", (route) => {
+      if (route.request().headers().authorization === authorization) discoveries.push(new URL(route.request().url()));
+      return route.fulfill({ json: makeDiscoverResponse() });
+    });
+    await page.route("**/api/retrieve", (route) => {
+      expect(route.request().headers().authorization).toBe(authorization);
+      const body = route.request().postDataJSON();
+      searches.push(body.profile);
+      return route.fulfill({ json: makeRetrieveResponse(body.query) });
+    });
+    await page.route("**/api/briefs/stream", (route) => {
+      expect(route.request().headers().authorization).toBe(authorization);
+      briefs.push(route.request().postDataJSON());
+      return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
+    });
+
+    const initialProfile = page.waitForRequest("**/api/me/profile");
+    await page.goto(magicLink());
+    await initialProfile;
+    try {
+      const search = page.getByTestId("mobile-search-btn");
+      if (await search.isVisible()) await search.click();
+      else await page.getByTestId("rail-search-trigger").click();
+      await page.getByTestId("search-query-input").fill("RAG");
+      await expect(page.getByTestId("search-submit-btn")).toBeDisabled();
+      expect(discoveries).toHaveLength(0);
+      expect(searches).toHaveLength(0);
+      await page.getByTestId("search-panel-close").click();
+    } finally {
+      releaseProfile();
+    }
+
+    await expect(page.getByTestId("discover-grid")).toBeVisible();
+    await expect.poll(() => discoveries.length).toBe(1);
+    expect(discoveries[0].searchParams.getAll("interest")).toEqual([]);
+    await page.getByTestId("personalize-btn").click();
+    const visibleId = partialCatalog ? shared.source_id : owned.id;
+    const option = page.getByTestId(`personalize-source-${visibleId}`).getByRole("checkbox");
+    if (partialCatalog) await expect(option).not.toBeChecked();
+    else {
+      await expect(option).toBeChecked();
+      await expect(page.getByTestId(`personalize-source-${shared.source_id}`)).toHaveCount(0);
+    }
+    await expect(page.getByTestId("article-lang-selection")).toHaveText("vi, en");
+    const saved = page.waitForResponse((response) =>
+      response.url().endsWith("/api/me/profile") && response.request().method() === "PUT");
+    await page.getByTestId("output-lang-en").click();
+    await page.getByTestId("personalize-apply-btn").click();
+    expect((await saved).ok()).toBe(true);
+    await expect.poll(() => discoveries.length).toBe(2);
+    const params = discoveries[1].searchParams;
+    expect(params.getAll("interest")).toEqual(profile.interests);
+    expect(params.getAll("exclude")).toEqual(profile.excluded_topics);
+    expect(params.getAll("source_id")).toEqual([owned.id]);
+    expect(params.getAll("language")).toEqual(["vi", "en"]);
+    expect(params.getAll("content_kind")).toEqual(["abstract"]);
+
+    const searchAndCheckProfile = async () => {
+      const search = page.getByTestId("mobile-search-btn");
+      if (await search.isVisible()) await search.click();
+      else await page.getByTestId("rail-search-trigger").click();
+      await page.getByTestId("search-query-input").fill("RAG");
+      await page.getByTestId("search-submit-btn").click();
+      await expect(page.getByTestId("search-hit-a_disc_1")).toBeVisible();
+      expect(searches.at(-1)).toMatchObject(expectedProfile);
+    };
+    await searchAndCheckProfile();
+    await page.getByTestId("search-select-a_disc_1").check();
+    await page.getByTestId("search-verify-selected-btn").click();
+    await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+    expect(briefs[0]).toMatchObject({ profile: expectedProfile, article_ids: ["a_disc_1"], options: { language: "en" } });
+
+    await page.reload();
+    await expect(page.getByTestId("discover-grid")).toBeVisible();
+    await searchAndCheckProfile();
+    expect(searches).toHaveLength(2);
+  });
 }
 
 test("switching accounts clears private account state while the new profile loads", async ({ page, context, baseURL }) => {
@@ -587,7 +698,7 @@ for (const theme of ["light", "dark"] as const) {
       const profile = page.getByTestId(`profile-card-${personalProfile.id}`);
       await expect(profile).toContainText(personalProfile.name);
       const interest = profile.getByRole("textbox", { name: /Thêm chủ đề quan tâm/ });
-      await profile.getByRole("button", { name: "Chọn hồ sơ này" }).click();
+      await expect(profile).toContainText("Đang kích hoạt");
       await railClick(page, "rail-nav-discover");
       const beforeEdit = page.waitForResponse("**/api/briefs/stream");
       await verifyFirstDiscoverCard(page);

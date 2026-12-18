@@ -1,6 +1,6 @@
 import { AlertCircle, Loader2, RefreshCw, Search, ShieldCheck, X } from "lucide-react";
 import { useEffect, useRef } from "react";
-import type { FormEvent, RefObject } from "react";
+import type { FormEvent, KeyboardEvent, RefObject } from "react";
 import type { DiscoverTopic, RetrieveHit, RetrieveResponse } from "../api/types.ts";
 import {
   DISCOVER_TOPIC_PILLS,
@@ -26,11 +26,14 @@ export interface SearchState {
 
 interface SearchRetrievePanelProps {
   open: boolean;
+  modal: boolean;
+  profileReady: boolean;
   state: SearchState;
   selectedArticleIds: readonly string[];
   serverAiUnavailable: boolean;
   devMode: boolean;
   returnFocusRef: RefObject<HTMLElement | null>;
+  fallbackFocusRef: RefObject<HTMLElement | null>;
   onQueryChange: (query: string) => void;
   onTopicChange: (topic: DiscoverTopic) => void;
   onDaysChange: (days: number) => void;
@@ -44,11 +47,14 @@ interface SearchRetrievePanelProps {
 
 export function SearchRetrievePanel({
   open,
+  modal,
+  profileReady,
   state,
   selectedArticleIds,
   serverAiUnavailable,
   devMode,
   returnFocusRef,
+  fallbackFocusRef,
   onQueryChange,
   onTopicChange,
   onDaysChange,
@@ -63,16 +69,19 @@ export function SearchRetrievePanel({
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
-      requestAnimationFrame(() => inputRef.current?.focus());
-    } else if (wasOpenRef.current) {
-      const opener = returnFocusRef.current;
-      if (opener && opener.isConnected && !opener.closest("[inert]")) {
-        opener.focus();
-      }
-    }
+    const wasOpen = wasOpenRef.current;
     wasOpenRef.current = open;
-  }, [open, returnFocusRef]);
+    if (open && !wasOpen) {
+      const frame = requestAnimationFrame(() => inputRef.current?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+    if (!open && wasOpen) {
+      const target = [returnFocusRef.current, fallbackFocusRef.current].find(
+        (node) => node?.isConnected && !node.closest("[inert]") && node.getClientRects().length > 0,
+      );
+      target?.focus();
+    }
+  }, [open, returnFocusRef, fallbackFocusRef]);
 
   if (!open) return null;
 
@@ -84,11 +93,31 @@ export function SearchRetrievePanel({
     onSubmitSearch();
   };
 
+  const handleOverlayKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }
+    if (event.key !== "Tab") return;
+    const controls = [...event.currentTarget.querySelectorAll<HTMLElement>("a[href], button, input, select")]
+      .filter((element) => !element.matches(":disabled") && element.tabIndex >= 0 && element.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls.at(-1);
+    if (event.target === (event.shiftKey ? first : last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    }
+  };
+
   return (
     <aside
       className="search-panel"
       data-testid="search-panel"
+      role={modal ? "dialog" : undefined}
+      aria-modal={modal || undefined}
       aria-label="Tìm kiếm và truy xuất bài viết"
+      onKeyDown={modal ? handleOverlayKeyDown : undefined}
     >
       <div className="search-panel-header">
         <h2 className="search-panel-title">Tìm kiếm &amp; Truy xuất</h2>
@@ -137,7 +166,7 @@ export function SearchRetrievePanel({
             type="submit"
             className="btn btn-primary btn-sm"
             data-testid="search-submit-btn"
-            disabled={state.loading || state.query.trim().length === 0}
+            disabled={!profileReady || state.loading || state.query.trim().length === 0}
           >
             <Search size={14} aria-hidden="true" />
             <span>Tìm kiếm</span>

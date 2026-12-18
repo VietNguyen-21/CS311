@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import type { BriefRequest, DiscoverTopic, RetrieveRequest } from "../../src/api/types.ts";
 import {
   makeDiscoverResponse,
@@ -22,6 +23,93 @@ import {
 } from "./workbench.ts";
 
 usePageChecks(test, [400, 422, 502, 503]);
+
+async function openSearch(page: Page) {
+  const mobile = page.getByTestId("mobile-search-btn");
+  const opener = await mobile.isVisible() ? mobile : page.getByTestId("rail-search-trigger");
+  await opener.click();
+  return opener;
+}
+
+test("filter changes clear the basket and abort a stale search without clearing its query", async ({ page }) => {
+  await mockHealth(page);
+  let release!: () => void;
+  const delayed = new Promise<void>((resolve) => { release = resolve; });
+  let searches = 0;
+  await page.route("**/api/retrieve", async (route) => {
+    if (++searches === 2) await delayed;
+    await route.fulfill({ json: makeRetrieveResponse("RAG") }).catch(() => {});
+  });
+  await page.goto("/");
+  await openSearch(page);
+  const query = page.getByTestId("search-query-input");
+  await query.fill("RAG");
+  await page.getByTestId("search-submit-btn").click();
+  await page.getByTestId("search-select-a_disc_1").check();
+  await page.getByTestId("search-panel-close").click();
+  await expect(page.getByTestId("discover-basket-bar")).toBeVisible();
+  await openSearch(page);
+  const failed = page.waitForEvent("requestfailed", { predicate: (request) => request.url().endsWith("/api/retrieve") });
+  const sent = page.waitForRequest("**/api/retrieve");
+  try {
+    await page.getByTestId("search-submit-btn").click();
+    await sent;
+    await page.getByTestId("search-panel-close").click();
+    await page.getByTestId("personalize-btn").click();
+    await page.getByTestId("personalize-exclude-input").fill("marketing");
+    await page.getByTestId("personalize-exclude-add-btn").click();
+    await page.getByTestId("personalize-apply-btn").click();
+    expect((await failed).failure()).not.toBeNull();
+  } finally {
+    release();
+  }
+  await expect(page.getByTestId("discover-basket-bar")).toHaveCount(0);
+  await openSearch(page);
+  await expect(query).toHaveValue("RAG");
+  await expect(page.getByTestId("search-meta")).toHaveCount(0);
+  await expect(page.getByTestId("search-submit-btn")).toBeEnabled();
+
+  await page.getByTestId("search-submit-btn").click();
+  await page.getByTestId("search-select-a_disc_1").check();
+  await page.getByTestId("search-panel-close").click();
+  await railClick(page, "rail-nav-profile");
+  await page.getByTestId("profile-card-infra-sec").getByRole("button", { name: "Chọn hồ sơ này" }).click();
+  await railClick(page, "rail-nav-discover");
+  await expect(page.getByTestId("discover-basket-bar")).toHaveCount(0);
+  await openSearch(page);
+  await expect(query).toHaveValue("RAG");
+  await expect(page.getByTestId("search-meta")).toHaveCount(0);
+});
+
+test("mobile Search traps focus in both directions and Escape restores its opener", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+  const opener = await openSearch(page);
+  const panel = page.getByTestId("search-panel");
+  const query = page.getByTestId("search-query-input");
+  await expect(query).toBeFocused();
+  await query.fill("RAG");
+  await page.getByTestId("search-submit-btn").click();
+  await page.getByTestId("search-select-a_disc_1").check();
+  const first = page.getByTestId("search-panel-close");
+  const last = page.getByTestId("search-verify-selected-btn");
+  if (await page.getByTestId("mobile-menu-btn").isVisible()) {
+    await expect(panel).toHaveAttribute("aria-modal", "true");
+    await expect(page.locator(".main-column")).toHaveAttribute("inert", "");
+    await last.focus();
+    await page.keyboard.press("Tab");
+    await expect(first).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(last).toBeFocused();
+  } else {
+    await expect(page.locator(".main-column")).not.toHaveAttribute("inert", "");
+    await page.getByTestId("topic-pill-for_you").focus();
+    await expect(page.getByTestId("topic-pill-for_you")).toBeFocused();
+  }
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(opener).toBeFocused();
+});
 
 test.describe("Phase 8 Theme System & Pre-Paint Script", () => {
   test("pre-paint script resolves theme before React mounts with zero flash", async ({ page }) => {
@@ -184,12 +272,7 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByTestId("discover-basket-bar")).toContainText("Đã chọn 1/10");
 
       // Open Search panel (mobile topbar icon or desktop rail trigger)
-      const mobileSearch = page.getByTestId("mobile-search-btn");
-      if (await mobileSearch.isVisible()) {
-        await mobileSearch.click();
-      } else {
-        await page.getByTestId("rail-search-trigger").click();
-      }
+      await openSearch(page);
       await expect(page.getByTestId("search-panel")).toBeVisible();
 
       if (page.viewportSize()!.width === 390) {

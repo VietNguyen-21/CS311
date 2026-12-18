@@ -190,7 +190,7 @@ it("fetches corpus stats, dev storage status, and dev corpus refresh with ApiErr
   await expect(getStorageStatus()).rejects.toMatchObject({ code: "not_found", status: 404 });
 });
 
-it("serializes GET /api/discover repeatable params and omits language=all", async () => {
+it("serializes every repeatable filter for GET /api/discover", async () => {
   const payload = makeDiscoverResponse("for_you");
   const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(payload));
   vi.stubGlobal("fetch", fetchMock);
@@ -202,7 +202,8 @@ it("serializes GET /api/discover repeatable params and omits language=all", asyn
       interests: ["rag", "llm"],
       excludes: ["crypto"],
       sourceIds: ["srv-src-hf-0001"],
-      languages: ["all", "vi"],
+      languages: ["vi", "en"],
+      contentKinds: ["abstract", "release_notes"],
     },
     "token-abc",
   );
@@ -215,7 +216,8 @@ it("serializes GET /api/discover repeatable params and omits language=all", asyn
   expect(parsed.searchParams.getAll("interest")).toEqual(["rag", "llm"]);
   expect(parsed.searchParams.getAll("exclude")).toEqual(["crypto"]);
   expect(parsed.searchParams.getAll("source_id")).toEqual(["srv-src-hf-0001"]);
-  expect(parsed.searchParams.getAll("language")).toEqual(["vi"]);
+  expect(parsed.searchParams.getAll("language")).toEqual(["vi", "en"]);
+  expect(parsed.searchParams.getAll("content_kind")).toEqual(["abstract", "release_notes"]);
   expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer token-abc");
 });
 

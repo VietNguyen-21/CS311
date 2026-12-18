@@ -3629,7 +3629,8 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   position: fixed;
   top: 0;
   bottom: 0;
-  left: var(--rail-w);
+  left: 0;
+  transform: translateX(var(--rail-w));
   width: var(--search-panel-w);
   z-index: var(--z-panel);
   display: flex;
@@ -3637,13 +3638,11 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
   background: var(--bg-surface);
   border-right: 1px solid var(--border-default);
   box-shadow: var(--shadow-sm);
-  transition:
-    left var(--dur-slow) var(--ease-editorial),
-    transform var(--dur-base) var(--ease-editorial);
+  transition: transform var(--dur-slow) var(--ease-editorial);
 }
 
 .app-shell.rail-collapsed .search-panel {
-  left: var(--rail-w-collapsed);
+  transform: translateX(var(--rail-w-collapsed));
 }
 
 .search-panel-header {
@@ -4013,7 +4012,7 @@ html[data-mode="dev"] .sentence-row.is-contra-active .sentence-id-tag {
 @media (max-width: 1023px) {
   .search-panel,
   .app-shell.rail-collapsed .search-panel {
-    left: 0;
+    transform: none;
     width: min(420px, 100vw);
     z-index: var(--z-drawer);
     box-shadow: var(--shadow-md);

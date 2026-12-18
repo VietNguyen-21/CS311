@@ -24,7 +24,7 @@ export interface AccountSyncOptions {
   signedIn: boolean;
   userId: string | null;
   getAccessToken: () => Promise<string | null>;
-  onProfilesHydrated: (profiles: UserProfile[]) => void;
+  onProfilesHydrated: (profiles: UserProfile[], firstSavedId: string | null) => void;
   onSourcesHydrated: (sources: FollowedSource[]) => void;
   onSourceServerIdLinked: (localId: string, serverSource: PersonalSource) => void;
   onNotify: (message: string) => void;
@@ -242,7 +242,7 @@ export function useAccountSync({
 
         let firstSyncError: string | null = null;
         if (profilesRes.status === "fulfilled") {
-          callbacksRef.current.onProfilesHydrated(mergeServerProfiles(profilesRes.value));
+          callbacksRef.current.onProfilesHydrated(mergeServerProfiles(profilesRes.value), profilesRes.value[0]?.id ?? null);
         } else if (!isAbortError(profilesRes.reason)) {
           firstSyncError = formatAccountError(
             profilesRes.reason,

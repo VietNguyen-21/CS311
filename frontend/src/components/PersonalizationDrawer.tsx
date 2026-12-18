@@ -2,7 +2,7 @@ import { ChevronRight, RotateCcw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import type { OutputLanguage } from "../api/types.ts";
-import type { ArticleLanguageFilter, ServerSourceOption } from "../lib/discover.ts";
+import type { ServerSourceOption } from "../lib/discover.ts";
 import { EXCLUDE_PRESETS, INTEREST_PRESETS } from "../lib/presets.ts";
 import type { UserProfile } from "../lib/presets.ts";
 import { FilterChips } from "./FilterChips.tsx";
@@ -14,7 +14,7 @@ export interface PersonalizationApplyPayload {
   interests: string[];
   excludes: string[];
   sourceIds: string[];
-  articleLanguage: ArticleLanguageFilter;
+  articleLanguages: string[];
   outputLanguage: OutputLanguage;
   days: number;
 }
@@ -23,9 +23,7 @@ interface PersonalizationDrawerProps {
   open: boolean;
   isSignedIn: boolean;
   activeProfile: UserProfile;
-  selectedServerSourceIds: readonly string[];
   serverSources: readonly ServerSourceOption[];
-  articleLanguage: ArticleLanguageFilter;
   outputLanguage: OutputLanguage;
   days: number;
   returnFocusRef: RefObject<HTMLElement | null>;
@@ -40,9 +38,7 @@ export function PersonalizationDrawer({
   open,
   isSignedIn,
   activeProfile,
-  selectedServerSourceIds,
   serverSources,
-  articleLanguage,
   outputLanguage,
   days,
   returnFocusRef,
@@ -54,8 +50,8 @@ export function PersonalizationDrawer({
 }: PersonalizationDrawerProps) {
   const [draftInterests, setDraftInterests] = useState<string[]>(activeProfile.interests);
   const [draftExcludes, setDraftExcludes] = useState<string[]>(activeProfile.excludes);
-  const [draftSourceIds, setDraftSourceIds] = useState<string[]>([...selectedServerSourceIds]);
-  const [draftArticleLang, setDraftArticleLang] = useState<ArticleLanguageFilter>(articleLanguage);
+  const [draftSourceIds, setDraftSourceIds] = useState<string[]>(activeProfile.filters?.source_ids ?? []);
+  const [draftArticleLanguages, setDraftArticleLanguages] = useState<string[]>(activeProfile.filters?.languages ?? []);
   const [draftOutputLang, setDraftOutputLang] = useState<OutputLanguage>(outputLanguage);
   const [draftDays, setDraftDays] = useState<number>(days);
   const [interestInput, setInterestInput] = useState("");
@@ -70,8 +66,8 @@ export function PersonalizationDrawer({
     if (open) {
       setDraftInterests([...activeProfile.interests]);
       setDraftExcludes([...activeProfile.excludes]);
-      setDraftSourceIds([...selectedServerSourceIds]);
-      setDraftArticleLang(articleLanguage);
+      setDraftSourceIds(activeProfile.filters?.source_ids ?? []);
+      setDraftArticleLanguages(activeProfile.filters?.languages ?? []);
       setDraftOutputLang(outputLanguage);
       setDraftDays(days);
       setInterestInput("");
@@ -89,8 +85,7 @@ export function PersonalizationDrawer({
     open,
     activeProfile.interests,
     activeProfile.excludes,
-    selectedServerSourceIds,
-    articleLanguage,
+    activeProfile.filters,
     outputLanguage,
     days,
     returnFocusRef,
@@ -201,9 +196,9 @@ export function PersonalizationDrawer({
     setExcludeInput("");
   };
 
-  const toggleServerSource = (sourceId: string) => {
+  const toggleServerSource = ({ sourceId, aliasIds }: ServerSourceOption) => {
     setDraftSourceIds((prev) =>
-      prev.includes(sourceId) ? prev.filter((id) => id !== sourceId) : [...prev, sourceId],
+      prev.some((id) => aliasIds.includes(id)) ? prev.filter((id) => !aliasIds.includes(id)) : [...prev, sourceId],
     );
   };
 
@@ -217,7 +212,7 @@ export function PersonalizationDrawer({
       interests: draftInterests,
       excludes: draftExcludes,
       sourceIds: draftSourceIds,
-      articleLanguage: draftArticleLang,
+      articleLanguages: draftArticleLanguages,
       outputLanguage: draftOutputLang,
       days: draftDays,
     });
@@ -402,13 +397,12 @@ export function PersonalizationDrawer({
 
             {serverSources.length === 0 ? (
               <p className="feed-desc" style={{ margin: 0 }} data-testid="personalize-sources-empty">
-                Chưa có danh mục nguồn từ máy chủ (/api/corpus/stats). Khám phá sẽ hiển thị tất cả
-                nguồn hiện có trong kho dữ liệu.
+                Chưa tải được danh mục nguồn từ máy chủ. Các nguồn đã chọn vẫn được giữ.
               </p>
             ) : (
               <div className="drawer-source-list" data-testid="personalize-sources-list">
                 {serverSources.map((src) => {
-                  const checked = draftSourceIds.includes(src.sourceId);
+                  const checked = src.aliasIds.some((id) => draftSourceIds.includes(id));
                   return (
                     <label
                       key={src.sourceId}
@@ -420,7 +414,7 @@ export function PersonalizationDrawer({
                           type="checkbox"
                           className="discover-checkbox"
                           checked={checked}
-                          onChange={() => toggleServerSource(src.sourceId)}
+                          onChange={() => toggleServerSource(src)}
                         />
                         <span style={{ minWidth: 0 }}>
                           <span style={{ display: "block", fontWeight: 600, fontSize: "13px" }}>
@@ -464,6 +458,9 @@ export function PersonalizationDrawer({
           {/* 4. Two Separate Language Controls + Time Horizon */}
           <section className="drawer-section" aria-label="Ngôn ngữ bài viết">
             <h3 className="drawer-section-title">Ngôn ngữ bài viết</h3>
+            {draftArticleLanguages.length > 0 && (
+              <p className="feed-domain" data-testid="article-lang-selection">{draftArticleLanguages.join(", ")}</p>
+            )}
             <div className="drawer-segmented" role="group" aria-label="Lọc ngôn ngữ bài viết trong kho">
               {(
                 [
@@ -471,18 +468,21 @@ export function PersonalizationDrawer({
                   { id: "vi", label: "Tiếng Việt", testId: "article-lang-vi" },
                   { id: "en", label: "Tiếng Anh", testId: "article-lang-en" },
                 ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.testId}
-                  type="button"
-                  className={`drawer-seg-btn${draftArticleLang === opt.id ? " active" : ""}`}
-                  data-testid={opt.testId}
-                  aria-pressed={draftArticleLang === opt.id}
-                  onClick={() => setDraftArticleLang(opt.id)}
-                >
-                  {opt.label}
-                </button>
-              ))}
+              ).map((opt) => {
+                const pressed = opt.id ? draftArticleLanguages.includes(opt.id) : draftArticleLanguages.length === 0;
+                return (
+                  <button
+                    key={opt.testId}
+                    type="button"
+                    className={`drawer-seg-btn${pressed ? " active" : ""}`}
+                    data-testid={opt.testId}
+                    aria-pressed={pressed}
+                    onClick={() => setDraftArticleLanguages(opt.id ? [opt.id] : [])}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
           </section>
 

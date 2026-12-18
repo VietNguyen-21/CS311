@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
 import { configuredStudioLlm, encodeFrames, makeResult, pasteText, runningSse, sseForResult } from "../fixtures.ts";
 import {
@@ -8,8 +9,55 @@ import {
 
 usePageChecks(test);
 
+async function expectTimingToken(locator: Locator, token: string) {
+  const { durations, tokenDuration } = await locator.evaluate((element, property) => {
+    const css = getComputedStyle(element);
+    const seconds = (value: string) => Number.parseFloat(value) / (value.trim().endsWith("ms") ? 1000 : 1);
+    return {
+      durations: css.transitionDuration.split(",").map(seconds),
+      tokenDuration: seconds(css.getPropertyValue(property)),
+    };
+  }, token);
+  expect(tokenDuration).toBeGreaterThan(0);
+  for (const duration of durations) expect(duration).toBeCloseTo(tokenDuration);
+}
+
 for (const theme of ["light", "dark"] as const) {
   test.describe(theme, () => {
+    test("cold reduced-motion chip layout follows the drawer width without an edit (FE-29 and FE-43)", async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await mockHealth(page);
+      await gotoWorkbench(page, theme);
+      await page.getByTestId("personalize-btn").click();
+
+      const chips = page.getByTestId("filter-chips-box");
+      const toggle = page.getByTestId("toggle-filter-chips-btn");
+      const row = () => chips.evaluate((element) => {
+        const tags = [...element.querySelectorAll<HTMLElement>(".topic-chip")];
+        const firstRow = tags.filter((tag) => tag.offsetTop === tags[0]?.offsetTop);
+        return {
+          hidden: tags.length - firstRow.length,
+          inert: tags.filter((tag) => tag.inert).length,
+          height: element.clientHeight,
+          firstRowHeight: Math.max(0, ...firstRow.map((tag) => tag.offsetHeight)),
+        };
+      });
+      await expect.poll(async () => {
+        const current = await row();
+        return current.hidden > 0 && current.inert === current.hidden && current.height === current.firstRowHeight;
+      }).toBe(true);
+      const narrow = await row();
+      await expect(toggle).toHaveText(`+${narrow.hidden}`);
+      expect(await chips.evaluate((node) => node.getAnimations({ subtree: true }).length)).toBe(0);
+
+      await page.setViewportSize({ width: 620, height: 844 });
+      await expect.poll(async () => (await row()).hidden).toBeLessThan(narrow.hidden);
+      const wide = await row();
+      expect(wide.inert).toBe(wide.hidden);
+      expect(wide.height).toBe(wide.firstRowHeight);
+    });
+
     test("filter chips inside PersonalizationDrawer show one row, count overflow, and expand in place", async ({ page }) => {
       await mockHealth(page);
       await gotoWorkbench(page, theme);
@@ -448,6 +496,21 @@ for (const theme of ["light", "dark"] as const) {
       expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
       await expect(page.getByTestId("personalize-drawer")).toBeVisible();
       await page.getByTestId("personalize-close-btn").click();
+      const mobileSearch = page.getByTestId("mobile-search-btn");
+      await (await mobileSearch.isVisible() ? mobileSearch : page.getByTestId("rail-search-trigger")).click();
+      const search = page.getByTestId("search-panel");
+      await expect(search).toBeVisible();
+      await expect(search).toHaveCSS("transition-property", "none");
+      expect(await search.evaluate((element) => element.getAnimations({ subtree: true }).length)).toBe(0);
+
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect(search).toHaveCSS("transition-property", "transform");
+      await expectTimingToken(search, "--dur-slow");
+      await page.getByTestId("search-panel-close").click();
+      await page.getByTestId("personalize-btn").click();
+      const chip = page.getByTestId("filter-chips-box").locator(".topic-chip").first();
+      await expect(chip).toHaveCSS("transition-property", "opacity, transform");
+      await expectTimingToken(chip, "--dur-calm");
     });
 
     test("skipped and cancelled pipeline steps meet 4.5:1 composited contrast (FE-27)", async ({ page }) => {

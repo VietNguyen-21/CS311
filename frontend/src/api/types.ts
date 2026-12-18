@@ -587,6 +587,7 @@ export interface DiscoverParams {
   excludes?: readonly string[];
   sourceIds?: readonly string[];
   languages?: readonly string[];
+  contentKinds?: readonly FilterContentKind[];
 }
 
 export interface RetrieveOptions {

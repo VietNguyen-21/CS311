@@ -208,6 +208,41 @@ describe("Phase 8 Discover Feed", () => {
 });
 
 describe("Phase 8 Search/Retrieve, Multi-Select Basket & On-Demand Verify", () => {
+  it("uses the server-default profile for guest Discover, search and verify before customization and after reset", async () => {
+    const { discoverCalls, retrieveCalls, streamCalls } = setupPhase8Mocks();
+    render(<App />);
+
+    const checkDefaultActions = async (run: number) => {
+      await screen.findByTestId("discover-grid");
+      const url = new URL(discoverCalls.at(-1)!, "http://localhost");
+      expect(url.searchParams.getAll("interest")).toEqual([]);
+      expect(url.searchParams.getAll("exclude")).toEqual([]);
+      fireEvent.click(screen.getByTestId("rail-search-trigger"));
+      fireEvent.change(screen.getByTestId("search-query-input"), { target: { value: "RAG quảng cáo" } });
+      fireEvent.click(screen.getByTestId("search-submit-btn"));
+      await screen.findByTestId("search-hit-a_disc_1");
+      fireEvent.click(screen.getByTestId("search-panel-close"));
+      fireEvent.click(screen.getByTestId("discover-verify-a_disc_1"));
+      await screen.findByTestId("split-workbench");
+      const searched = retrieveCalls[run].profile;
+      expect(searched?.interests).toEqual([...DISCOVER_DEFAULT_INTERESTS]);
+      expect(searched?.excluded_topics ?? []).toEqual([]);
+      expect(streamCalls[run].profile).toEqual(searched);
+      fireEvent.click(screen.getByTestId("detail-back-btn"));
+    };
+
+    await checkDefaultActions(0);
+    fireEvent.click(screen.getByTestId("personalize-btn"));
+    fireEvent.change(screen.getByTestId("personalize-exclude-input"), { target: { value: "quảng cáo" } });
+    fireEvent.click(screen.getByTestId("personalize-exclude-add-btn"));
+    fireEvent.click(screen.getByTestId("personalize-apply-btn"));
+    await waitFor(() => expect(new URL(discoverCalls.at(-1)!, "http://localhost").searchParams.getAll("exclude"))
+      .toEqual(["quảng cáo"]));
+    fireEvent.click(screen.getByTestId("personalize-btn"));
+    fireEvent.click(screen.getByTestId("personalize-reset-btn"));
+    await checkDefaultActions(1);
+  });
+
   it("submits POST /api/retrieve with active profile, displays reasons/run_mode, and verifies selected article_ids", async () => {
     const { retrieveCalls, streamCalls } = setupPhase8Mocks();
     render(<App />);

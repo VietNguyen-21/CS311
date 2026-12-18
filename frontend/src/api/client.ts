@@ -203,14 +203,9 @@ export async function getDiscover(
     const clean = item.trim();
     if (clean) query.append("exclude", clean);
   }
-  for (const sourceId of params.sourceIds ?? []) {
-    const clean = sourceId.trim();
-    if (clean) query.append("source_id", clean);
-  }
-  for (const lang of params.languages ?? []) {
-    const clean = lang.trim();
-    if (clean && clean !== "all") query.append("language", clean);
-  }
+  for (const sourceId of params.sourceIds ?? []) query.append("source_id", sourceId);
+  for (const language of params.languages ?? []) query.append("language", language);
+  for (const kind of params.contentKinds ?? []) query.append("content_kind", kind);
 
   const qs = query.toString();
   const headers = new Headers({ Accept: "application/json" });
