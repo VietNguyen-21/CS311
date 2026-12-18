@@ -2,12 +2,19 @@ import type {
   BriefResult,
   BriefStreamFrame,
   ClaimView,
+  ContentKind,
+  CorpusStats,
   DigestItemView,
+  DiscoverCard,
+  DiscoverResponse,
+  DiscoverTopic,
   ErrorEnvelope,
   FrameMeta,
   Health,
   HealthLlm,
   NodeName,
+  RetrieveHit,
+  RetrieveResponse,
   SourceView,
 } from "../src/api/types.ts";
 
@@ -271,4 +278,169 @@ export function failedSse(): string {
 
 export function runningSse(): string {
   return encodeFrames([started, ["node_started", { node: "verifier", round: 0 }]]);
+}
+
+export const sampleCorpusStats: CorpusStats = {
+  storage_backend: "supabase",
+  generated_at: "2026-12-18T08:00:00Z",
+  sources: [
+    {
+      source_id: "srv-src-hf-0001",
+      name: "Hugging Face Blog",
+      kind: "rss",
+      locator: "https://huggingface.co/blog/feed.xml",
+      article_count: 14,
+      live_count: 12,
+      oldest_published_at: "2026-12-01T08:00:00Z",
+      latest_published_at: "2026-12-18T06:00:00Z",
+      expires_at_min: "2026-12-20T08:00:00Z",
+      expires_at_max: "2027-01-17T08:00:00Z",
+      status: "healthy",
+    },
+    {
+      source_id: "srv-src-arxiv-0002",
+      name: "arXiv cs.CL",
+      kind: "arxiv",
+      locator: "cs.CL",
+      article_count: 22,
+      live_count: 20,
+      oldest_published_at: "2026-12-01T08:00:00Z",
+      latest_published_at: "2026-12-18T05:00:00Z",
+      expires_at_min: "2026-12-20T08:00:00Z",
+      expires_at_max: "2027-01-17T08:00:00Z",
+      status: "healthy",
+    },
+  ],
+};
+
+export function makeDiscoverCards(topic: DiscoverTopic = "for_you") {
+  const isAll = topic === "all";
+  const cards = [
+    {
+      article_id: "a_disc_1",
+      title: "Đánh giá độ trung thực trích dẫn trong hệ thống RAG tiếng Việt",
+      url: "https://example.com/rag-faithfulness",
+      source: "Hugging Face Blog",
+      source_kind: "rss",
+      origin_type: "web",
+      published_at: "2026-12-18T06:00:00Z",
+      excerpt: "Thử nghiệm đối chiếu từng câu nguồn giúp chặn nhận định mâu thuẫn trên tập đánh giá RAG đa ngôn ngữ.",
+      language: "vi",
+      content_kind: "full_text",
+      score: isAll ? null : 1,
+      match_tier: isAll ? null : "in_profile",
+      matched_keywords: isAll ? [] : ["RAG", "trích dẫn"],
+      matched_clusters: isAll ? [] : ["rag"],
+    },
+    {
+      article_id: "a_disc_2",
+      title: "Benchmarking BM25 + LSA hybrid retrieval under strict latency budgets",
+      url: "https://arxiv.org/abs/2612.00001",
+      source: "arXiv cs.CL",
+      source_kind: "arxiv",
+      origin_type: "web",
+      published_at: "2026-12-18T04:00:00Z",
+      excerpt: "Combining lexical BM25 with latent semantic indexing achieves sub-50ms retrieval over technical corpora.",
+      language: "en",
+      content_kind: "abstract",
+      score: isAll ? null : topic === "arxiv" ? 1 : 0.89,
+      match_tier: isAll ? null : "in_profile",
+      matched_keywords: isAll ? [] : ["BM25", "LSA"],
+      matched_clusters: isAll ? [] : ["rag"],
+    },
+    {
+      article_id: "a_disc_3",
+      title: "Phòng thủ SSRF trên tầng biên toàn cầu với DNS pinning",
+      url: "https://blog.cloudflare.com/ssrf-defense",
+      source: "Cloudflare Engineering",
+      source_kind: "rss",
+      origin_type: "web",
+      published_at: "2026-12-17T22:00:00Z",
+      excerpt: "Phân tích kỹ thuật kiểm tra dải IP công khai ở mọi bước chuyển hướng HTTP để ngăn chặn rò rỉ mạng nội bộ.",
+      language: "vi",
+      content_kind: "full_text",
+      score: isAll ? null : 0.82,
+      match_tier: isAll ? null : "in_profile",
+      matched_keywords: isAll ? [] : ["SSRF"],
+      matched_clusters: isAll ? [] : ["cybersecurity"],
+    },
+    {
+      article_id: "a_disc_4",
+      title: "LangGraph v0.4 release notes: streaming SSE checkpoints",
+      url: "https://github.com/langchain-ai/langgraph/releases/tag/v0.4",
+      source: "LangGraph Releases",
+      source_kind: "github",
+      origin_type: "web",
+      published_at: "2026-12-17T14:00:00Z",
+      excerpt: "Release highlights include deterministic node streaming frames and graceful cancellation support.",
+      language: "en",
+      content_kind: "release_notes",
+      score: isAll ? null : 0.74,
+      match_tier: isAll ? null : "filter_fill",
+      matched_keywords: [],
+      matched_clusters: [],
+    },
+  ] satisfies (DiscoverCard & { content_kind: ContentKind })[];
+  return topic === "arxiv" ? cards.filter((card) => card.source_kind === "arxiv") : cards;
+}
+
+export function makeDiscoverResponse(
+  topic: DiscoverTopic = "for_you",
+  items: DiscoverCard[] = makeDiscoverCards(topic),
+): DiscoverResponse {
+  return {
+    generated_at: "2026-12-18T08:00:00Z",
+    topic,
+    total: items.length,
+    items,
+  };
+}
+
+export function makeRetrieveResponse(query = "đánh giá RAG"): RetrieveResponse {
+  const ranks = [
+    {
+      reason: "Trực tiếp phân tích phương pháp đánh giá độ trung thực trích dẫn trong RAG.",
+      local_score: 0.88,
+      rerank_score: 0.94,
+    },
+    {
+      reason: "Đo lường truy xuất lai BM25 + LSA với ngân sách độ trễ nghiêm ngặt.",
+      local_score: 0.81,
+      rerank_score: 0.87,
+    },
+  ];
+  const hits: RetrieveHit[] = makeDiscoverCards().slice(0, ranks.length).map((card, index) => ({
+    ...card,
+    ...ranks[index],
+    score: ranks[index].rerank_score,
+  }));
+  return {
+    query,
+    run_mode: "byok",
+    reranked: true,
+    candidates_considered: hits.length,
+    items: hits,
+  };
+}
+
+export function makeSelectedArticlesResult(articleIds: readonly string[]): BriefResult {
+  const cards = makeDiscoverCards().filter((card) => articleIds.includes(card.article_id));
+  const sources = cards.map((card) => ({
+    ...makeSource(card.article_id, card.url, card.title, [card.excerpt]),
+    source: card.source,
+    published_at: card.published_at,
+    content_kind: card.content_kind,
+  }));
+  const items = sources.map((source, index) => ({
+    ...makeItem(source, makeClaim(`cl_${source.article_id}`, source, 0), cards[index].match_tier ?? "filter_fill"),
+    published_at: source.published_at,
+    content_kind: source.content_kind,
+  }));
+  return {
+    ...makeResult(),
+    items,
+    sources,
+    warnings: [],
+    export_markdown: items.map((item) => `- ${item.summary} [${item.article_ids[0]} · 0]`).join("\n"),
+  };
 }

@@ -5,6 +5,7 @@ import { configDefaults } from "vitest/config";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  envDir: process.env.VERIBRIEF_OFFLINE_TEST === "1" ? false : undefined,
   server: {
     proxy: {
       "/api": {

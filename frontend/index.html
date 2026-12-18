@@ -1,9 +1,28 @@
 <!doctype html>
-<html lang="vi" data-theme="light" data-mode="user">
+<html lang="vi" data-mode="user">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#F1F0F7" />
+    <meta name="theme-color" content="#FAF9F5" />
+    <script>
+      (function () {
+        try {
+          var stored = window.localStorage.getItem("veribrief-theme");
+          var manual = stored === "light" || stored === "dark" ? stored : null;
+          var prefersDark =
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches;
+          var resolved = manual || (prefersDark ? "dark" : "light");
+          document.documentElement.setAttribute("data-theme", resolved);
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.setAttribute("content", resolved === "dark" ? "#141619" : "#FAF9F5");
+          }
+        } catch (_) {
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      })();
+    </script>
     <title>VeriBrief — Bản tin công nghệ xác minh</title>
   </head>
   <body>

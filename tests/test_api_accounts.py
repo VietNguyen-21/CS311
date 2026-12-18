@@ -6,7 +6,7 @@ from uuid import UUID
 
 import psycopg
 import pytest
-from test_api import NOW, assert_error, brief_payload, install_fakes, parse_sse
+from test_api import NOW, assert_error, assert_happy_stream, brief_payload, install_fakes, parse_sse
 from test_supabase_auth import ISSUER, PROJECT, USER_ID, sign
 from test_supabase_auth import auth_server as auth_server
 from test_supabase_auth import signing_keys as signing_keys
@@ -56,6 +56,11 @@ def test_health_shows_auth_flag_without_config_details(client, accounts):
     health = client.get("/api/health").json()
     assert health["auth"] == {"enabled": True}
     assert PROJECT not in str(health)
+
+
+def test_bearer_paste_stream_is_private(client, accounts):
+    _, user, _ = accounts
+    assert_happy_stream(client.post("/api/briefs/stream", headers=user, json=brief_payload()), private=True)
 
 
 def test_account_and_stream_auth_errors(client, accounts, caplog):

@@ -18,6 +18,7 @@ from veribrief.core.models import (
     DigestRun,
     Feedback,
     Profile,
+    ProfileSnapshot,
     RunWorkspace,
     Source,
     utcnow,
@@ -79,7 +80,7 @@ class MemoryRepository:
         self._clock = clock
         self._lock = Lock()
         self._articles: dict[Owner, dict[OriginKey, _ArticleRow]] = {}
-        self._profiles: dict[str, Profile] = {}
+        self._profiles: dict[str, ProfileSnapshot] = {}
         self._sources: dict[tuple[Owner, str, str], Source] = {}
         self._crawl: dict[tuple[Owner, str], CrawlEntry] = {}
         self._runs: dict[str, _RunRow] = {}
@@ -194,13 +195,13 @@ class MemoryRepository:
                 del self._crawl[key]
             return len(expired_articles)
 
-    def list_profiles(self) -> list[Profile]:
+    def list_profiles(self) -> list[ProfileSnapshot]:
         with self._lock:
             return [profile.model_copy(deep=True) for profile in self._profiles.values()]
 
     def upsert_profile(self, profile: Profile) -> None:
         with self._lock:
-            self._profiles[profile.id] = profile.model_copy(deep=True)
+            self._profiles[profile.id] = ProfileSnapshot.model_validate(profile.model_dump())
 
     def delete_profile(self, profile_id: str) -> bool:
         with self._lock:

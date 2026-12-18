@@ -14,6 +14,7 @@ import type {
   BriefResult,
   PersonalSource,
   Profile,
+  ProfileInput,
   RunSummary,
 } from "../api/types.ts";
 import { formatErrorMessage } from "./messages.ts";
@@ -24,13 +25,14 @@ export interface AccountSyncOptions {
   signedIn: boolean;
   userId: string | null;
   getAccessToken: () => Promise<string | null>;
-  onProfilesHydrated: (profiles: UserProfile[]) => void;
+  onProfilesHydrated: (profiles: UserProfile[], firstSavedId: string | null) => void;
   onSourcesHydrated: (sources: FollowedSource[]) => void;
   onSourceServerIdLinked: (localId: string, serverSource: PersonalSource) => void;
   onNotify: (message: string) => void;
 }
 
 export interface AccountSyncState {
+  profileLoad: { kind: "loading" | "ready" } | { kind: "error"; message: string };
   syncing: boolean;
   syncError: string | null;
   serverRuns: RunSummary[];
@@ -43,7 +45,7 @@ export interface AccountSyncState {
   refreshRuns: () => void;
   loadMoreRuns: () => Promise<void>;
   openServerRun: (runId: string, cancel: AbortSignal) => Promise<BriefResult | null>;
-  syncProfile: (profile: UserProfile) => Promise<void>;
+  syncProfile: (profile: ProfileInput) => Promise<Profile | null>;
   syncSourceUpsert: (source: FollowedSource, enabled: boolean) => Promise<boolean>;
   syncSourceDelete: (source: FollowedSource) => Promise<boolean>;
 }
@@ -177,6 +179,7 @@ export function useAccountSync({
   onSourceServerIdLinked,
   onNotify,
 }: AccountSyncOptions): AccountSyncState {
+  const [profileLoad, setProfileLoad] = useState<AccountSyncState["profileLoad"]>({ kind: "loading" });
   const [syncing, setSyncing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [serverRuns, setServerRuns] = useState<RunSummary[]>([]);
@@ -227,8 +230,9 @@ export function useAccountSync({
         const token = await callbacksRef.current.getAccessToken();
         if (controller.signal.aborted || scope.signal.aborted) return;
         if (!token) {
-          setSyncing(false);
-          setLoadingRuns(false);
+          const message = "Không thể lấy phiên đăng nhập để đồng bộ hồ sơ. Vui lòng thử lại.";
+          setProfileLoad({ kind: "error", message });
+          setSyncError(message);
           return;
         }
 
@@ -242,12 +246,14 @@ export function useAccountSync({
 
         let firstSyncError: string | null = null;
         if (profilesRes.status === "fulfilled") {
-          callbacksRef.current.onProfilesHydrated(mergeServerProfiles(profilesRes.value));
+          callbacksRef.current.onProfilesHydrated(mergeServerProfiles(profilesRes.value), profilesRes.value[0]?.id ?? null);
+          setProfileLoad({ kind: "ready" });
         } else if (!isAbortError(profilesRes.reason)) {
           firstSyncError = formatAccountError(
             profilesRes.reason,
             "Không thể đồng bộ hồ sơ quan tâm từ máy chủ.",
           );
+          setProfileLoad({ kind: "error", message: firstSyncError });
         }
 
         if (sourcesRes.status === "fulfilled") {
@@ -270,6 +276,12 @@ export function useAccountSync({
         }
 
         setSyncError(firstSyncError);
+      } catch (error: unknown) {
+        if (!controller.signal.aborted && !scope.signal.aborted && !isAbortError(error)) {
+          const message = formatAccountError(error, "Không thể đồng bộ hồ sơ quan tâm từ máy chủ.");
+          setProfileLoad({ kind: "error", message });
+          setSyncError(message);
+        }
       } finally {
         if (!controller.signal.aborted && !scope.signal.aborted) {
           setSyncing(false);
@@ -374,33 +386,27 @@ export function useAccountSync({
   );
 
   const syncProfile = useCallback(
-    async (profile: UserProfile): Promise<void> => {
+    async (profile: ProfileInput): Promise<Profile | null> => {
       const signal = scopeRef.current?.signal;
-      if (!signal || !signedIn) return;
-      if (profile.interests.length === 0) {
-        callbacksRef.current.onNotify(
-          "Cần ít nhất 1 chủ đề quan tâm để đồng bộ hồ sơ lên tài khoản.",
-        );
-        return;
-      }
+      if (!signal || !signedIn) return null;
       try {
         const token = await callbacksRef.current.getAccessToken();
-        if (!token || signal.aborted) return;
-        await putMyProfile(token, {
-          id: profile.id,
-          name: profile.name,
-          interests: profile.interests,
-          excluded_topics: profile.excludes,
-          description: profile.desc,
-          filters: profile.filters,
-        }, signal);
-        if (!signal.aborted) setSyncError(null);
+        if (signal.aborted) return null;
+        if (!token) {
+          callbacksRef.current.onNotify("Phiên đăng nhập không khả dụng. Hãy đăng nhập lại rồi lưu hồ sơ.");
+          return null;
+        }
+        const saved = await putMyProfile(token, profile, signal);
+        if (signal.aborted) return null;
+        setSyncError(null);
+        return saved;
       } catch (error: unknown) {
         if (!signal.aborted && !isAbortError(error)) {
           const message = formatAccountError(error, "Không thể đồng bộ hồ sơ lên máy chủ.");
           setSyncError(message);
           callbacksRef.current.onNotify(message);
         }
+        return null;
       }
     },
     [signedIn],
@@ -462,6 +468,7 @@ export function useAccountSync({
   );
 
   return {
+    profileLoad,
     syncing,
     syncError,
     serverRuns,

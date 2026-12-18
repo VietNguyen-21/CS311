@@ -37,7 +37,24 @@ class Record(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-ContentKind = Literal["full_text", "abstract", "feed_summary", "release_notes", "demo"]
+ProfileContentKind = Literal["full_text", "abstract", "feed_summary", "release_notes"]
+ContentKind = ProfileContentKind | Literal["demo"]
+
+PROFILE_TOPIC_LIMIT = 30
+PROFILE_TOPIC_LENGTH = 100
+PROFILE_SOURCE_LIMIT = 50
+PROFILE_LANGUAGE_LIMIT = 50
+ProfileTopic = Annotated[str, Field(min_length=1, max_length=PROFILE_TOPIC_LENGTH)]
+ProfileTopics = Annotated[list[ProfileTopic], Field(max_length=PROFILE_TOPIC_LIMIT)]
+ProfileSourceIds = Annotated[list[str], Field(max_length=PROFILE_SOURCE_LIMIT)]
+ProfileLanguages = Annotated[list[str], Field(max_length=PROFILE_LANGUAGE_LIMIT)]
+
+
+def _unique_content_kinds(kinds: list[ProfileContentKind]) -> list[ProfileContentKind]:
+    return list(dict.fromkeys(kinds))
+
+
+ProfileContentKinds = Annotated[list[ProfileContentKind], AfterValidator(_unique_content_kinds)]
 
 
 def _aware_time(value: datetime) -> datetime:
@@ -66,23 +83,42 @@ class Article(Record):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-class ProfileFilters(Record):
+class ProfileFilterSnapshot(Record):
+    """Stored filters in their original order, including duplicates."""
+
+    model_config = ConfigDict(revalidate_instances="subclass-instances")
+
     source_ids: list[str] = Field(default_factory=list)
     content_kinds: list[ContentKind] = Field(default_factory=list)
     languages: list[str] = Field(default_factory=list)
 
 
-class Profile(Record):
+class ProfileFilters(ProfileFilterSnapshot):
+    source_ids: ProfileSourceIds = Field(default_factory=list)
+    content_kinds: ProfileContentKinds = Field(default_factory=list)
+    languages: ProfileLanguages = Field(default_factory=list)
+
+
+class ProfileSnapshot(Record):
+    model_config = ConfigDict(revalidate_instances="subclass-instances")
+
     id: str
-    name: str = Field(min_length=1, max_length=100)
-    interests: list[str] = Field(min_length=1, max_length=30)
+    name: str
+    interests: list[str]
     excluded_topics: list[str] = Field(default_factory=list)
     description: str = ""
-    filters: ProfileFilters = Field(default_factory=ProfileFilters)
+    filters: ProfileFilterSnapshot = Field(default_factory=ProfileFilterSnapshot)
 
     @property
     def query(self) -> str:
         return ". ".join(self.interests + ([self.description] if self.description else []))
+
+
+class Profile(ProfileSnapshot):
+    name: str = Field(min_length=1, max_length=100)
+    interests: list[str] = Field(min_length=1, max_length=PROFILE_TOPIC_LIMIT)
+    excluded_topics: list[str] = Field(default_factory=list, max_length=PROFILE_TOPIC_LIMIT)
+    filters: ProfileFilters = Field(default_factory=ProfileFilters)
 
 
 SOURCE_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
@@ -225,7 +261,7 @@ RunWorkspace = Literal["user", "dev"]
 class DigestRun(Record):
     run_id: str
     created_at: datetime = Field(default_factory=utcnow)
-    profile: Profile
+    profile: ProfileSnapshot
     options: RunOptions
     workspace: RunWorkspace | None = None
     status: str = "running"

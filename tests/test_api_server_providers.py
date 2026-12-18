@@ -456,7 +456,7 @@ def test_byok_header_bypasses_unavailable_server_default(client, monkeypatch, mo
     if model is not None:
         headers["X-LLM-Model"] = model
     response = client.post(BRIEFS, json=paste_payload(), headers=headers)
-    assert_happy_stream(response, run_mode="byok")
+    assert_happy_stream(response, run_mode="byok", private=True)
     assert seen and all(request.headers["host"] == "api.openai.com" for request in seen)
     if model is not None:
         assert any(json.loads(request.content)["model"] == model for request in seen)

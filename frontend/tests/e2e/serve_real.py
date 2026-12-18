@@ -4,10 +4,36 @@ import asyncio
 import os
 import sys
 from contextlib import chdir
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import uvicorn
+
+from veribrief.core.models import Article, utcnow
+from veribrief.services.seed_sources import DEFAULT_SOURCES, seed_default_sources
+from veribrief.storage.sqlite import SQLiteRepository
+
+
+def seed_live_corpus(data_dir: str) -> None:
+    now = utcnow()
+    with SQLiteRepository(Path(data_dir) / "veribrief.sqlite") as repository:
+        seed_default_sources(repository)
+        repository.upsert_articles([
+            Article(
+                id="a_real_rag", url="https://example.invalid/rag-benchmark", title="RAG citation benchmark",
+                source=DEFAULT_SOURCES[0].name, source_id=DEFAULT_SOURCES[0].id,
+                published_at=now - timedelta(days=1), fetched_at=now, language="en",
+                content="The RAG benchmark verifies 50 citations against the original source documents. "
+                "The evaluation includes 12 questions about software releases.",
+            ),
+            Article(
+                id="a_real_cloud", url="https://example.invalid/cloud-storage", title="Cloud storage price report",
+                source=DEFAULT_SOURCES[3].name, source_id=DEFAULT_SOURCES[3].id,
+                published_at=now - timedelta(days=2), fetched_at=now, language="en",
+                content="The cloud storage report compared the cost of moving archives between six data centers.",
+            ),
+        ], retention_hours=720)
 
 
 def serve(data_dir: str) -> None:
@@ -27,6 +53,8 @@ def serve(data_dir: str) -> None:
     )
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
     from api.index import app
+
+    seed_live_corpus(data_dir)
 
     async def delay_stream_eof(scope, receive, send):
         async def relay(message):

@@ -52,12 +52,12 @@ it("sends web.respect_robots: false only when explicitly disabled for URL inputs
   });
   expect("request" in defaultBuilt).toBe(true);
   if ("request" in defaultBuilt) {
-    expect(defaultBuilt.request.inputs[0]).toEqual({
+    expect(defaultBuilt.request.inputs?.[0]).toEqual({
       origin_type: "web",
       urls: ["https://example.com/post"],
       crawl: "fetch",
     });
-    expect(defaultBuilt.request.inputs[0]).not.toHaveProperty("respect_robots");
+    expect(defaultBuilt.request.inputs?.[0]).not.toHaveProperty("respect_robots");
   }
 
   const ignoreRobotsBuilt = buildBriefRequest({
@@ -86,7 +86,7 @@ it("sends web.respect_robots: false only when explicitly disabled for URL inputs
   });
   expect("request" in followedBuilt).toBe(true);
   if ("request" in followedBuilt) {
-    expect(followedBuilt.request.inputs[0]).not.toHaveProperty("respect_robots");
+    expect(followedBuilt.request.inputs?.[0]).not.toHaveProperty("respect_robots");
   }
 });
 

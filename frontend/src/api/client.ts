@@ -12,6 +12,8 @@ import type {
   ByokProbeResult,
   CorpusRefreshResult,
   CorpusStats,
+  DiscoverParams,
+  DiscoverResponse,
   ErrorCode,
   ErrorEnvelope,
   Health,
@@ -21,6 +23,8 @@ import type {
   Profile,
   ProfileInput,
   ProviderErrorKind,
+  RetrieveRequest,
+  RetrieveResponse,
   RunPage,
   StorageStatus,
 } from "./types.ts";
@@ -180,6 +184,70 @@ export function getStorageStatus(signal?: AbortSignal): Promise<StorageStatus> {
 
 export function refreshDevCorpus(signal?: AbortSignal): Promise<CorpusRefreshResult> {
   return requestJson("/api/dev/corpus/refresh", "POST", signal);
+}
+
+export async function getDiscover(
+  params: DiscoverParams = {},
+  accessToken?: string | null,
+  signal?: AbortSignal,
+): Promise<DiscoverResponse> {
+  const query = new URLSearchParams();
+  if (params.topic) query.set("topic", params.topic);
+  if (params.days !== undefined) query.set("days", String(params.days));
+  if (params.limit !== undefined) query.set("limit", String(params.limit));
+  for (const interest of params.interests ?? []) query.append("interest", interest);
+  for (const exclusion of params.excludes ?? []) query.append("exclude", exclusion);
+  for (const sourceId of params.sourceIds ?? []) query.append("source_id", sourceId);
+  for (const language of params.languages ?? []) query.append("language", language);
+  for (const kind of params.contentKinds ?? []) query.append("content_kind", kind);
+
+  const qs = query.toString();
+  const headers = new Headers({ Accept: "application/json" });
+  attachAuthHeader(headers, accessToken);
+
+  const response = await fetch(`/api/discover${qs ? `?${qs}` : ""}`, {
+    method: "GET",
+    headers,
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as DiscoverResponse;
+}
+
+export async function postRetrieve({
+  request,
+  byok,
+  accessToken,
+  signal,
+}: {
+  request: RetrieveRequest;
+  byok?: ByokConfig;
+  accessToken?: string | null;
+  signal?: AbortSignal;
+}): Promise<RetrieveResponse> {
+  const headers = new Headers({
+    Accept: "application/json",
+    "Content-Type": "application/json",
+  });
+  attachAuthHeader(headers, accessToken);
+  attachByokHeaders(headers, byok);
+
+  const response = await fetch("/api/retrieve", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(request),
+    signal,
+  });
+
+  if (!response.ok) {
+    throw await parseApiError(response);
+  }
+
+  return (await response.json()) as RetrieveResponse;
 }
 
 export async function probeByok(

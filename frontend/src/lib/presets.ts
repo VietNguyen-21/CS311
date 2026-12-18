@@ -9,8 +9,7 @@ export interface ExcludePreset {
   label: string;
 }
 
-export interface UserProfile {
-  id: string;
+export interface ProfileDetails {
   name: string;
   desc: string;
   filters?: ProfileFilters;
@@ -18,6 +17,10 @@ export interface UserProfile {
   defaultExcludes: string[];
   interests: string[];
   excludes: string[];
+}
+
+export interface UserProfile extends ProfileDetails {
+  id: string;
 }
 
 export type SourceCategory = "ai" | "infra";

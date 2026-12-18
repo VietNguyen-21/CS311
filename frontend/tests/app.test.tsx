@@ -3,22 +3,40 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.tsx";
 import type { BriefRequest, HealthLlm } from "../src/api/types.ts";
-import { configuredStudioLlm, encodeFrames, failedSse, health, makeResult, pasteText, runningSse, sseForResult, successfulSse } from "./fixtures.ts";
+import {
+  configuredStudioLlm,
+  encodeFrames,
+  failedSse,
+  health,
+  makeDiscoverResponse,
+  makeResult,
+  makeRetrieveResponse,
+  pasteText,
+  runningSse,
+  sampleCorpusStats,
+  sseForResult,
+  successfulSse,
+} from "./fixtures.ts";
 
 function mockApi(devMode = false, stream = () => new Response(successfulSse()), llm?: HealthLlm) {
   const runs = vi.fn<(init: RequestInit) => void>();
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/health") return Response.json(health(devMode, llm));
     if (url === "/api/corpus/stats") {
-      return Response.json({
-        storage_backend: "memory",
-        generated_at: "2026-12-17T10:00:00Z",
-        sources: [],
-      });
+      return Response.json(sampleCorpusStats);
+    }
+    if (url.startsWith("/api/discover")) {
+      const parsed = new URL(url, "http://localhost");
+      const topic = (parsed.searchParams.get("topic") ?? "for_you") as Parameters<typeof makeDiscoverResponse>[0];
+      return Response.json(makeDiscoverResponse(topic));
+    }
+    if (url === "/api/retrieve") {
+      const body = init?.body ? JSON.parse(String(init.body)) as { query?: string } : {};
+      return Response.json(makeRetrieveResponse(body.query ?? "rag"));
     }
     if (url === "/api/dev/storage/status") {
       return Response.json({
-        coverage: { storage_backend: "memory", generated_at: "2026-12-17T10:00:00Z", sources: [] },
+        coverage: sampleCorpusStats,
         tables: { articles: 0, sources: 0, runs: 0, crawl_cache: 0, feedback: 0, profiles: 0 },
         deployment: {
           storage_backend: "memory",
@@ -54,8 +72,19 @@ function click(id: string) {
   fireEvent.click(screen.getByTestId(id));
 }
 
-async function submit(id = "synthesize-btn") {
-  click(id);
+async function verifyFirstDiscoverCard() {
+  const btn = await screen.findByTestId("discover-verify-a_disc_1");
+  fireEvent.click(btn);
+}
+
+async function submit(id?: string) {
+  if (id) {
+    click(id);
+  } else if (screen.queryByTestId("detail-retry-btn")) {
+    click("detail-retry-btn");
+  } else {
+    await verifyFirstDiscoverCard();
+  }
   await screen.findByTestId("claim-cl_supported");
 }
 
@@ -190,22 +219,22 @@ it("omits Studio overrides and BYOK headers when returning to the User UI", asyn
   expect([...new Headers(request.headers).keys()].filter((name) => name.startsWith("x-llm-"))).toEqual([]);
 });
 
-it("explains an unavailable server AI and disables synthesis", async () => {
+it("explains an unavailable server AI and disables verification", async () => {
   const { runs } = mockApi(false, undefined, { server_ai: false });
   render(<App />);
   expect((await screen.findByTestId("server-ai-unavailable-notice")).textContent)
     .toContain("AI máy chủ chưa được cấu hình");
-  const synthesize = screen.getByTestId<HTMLButtonElement>("synthesize-btn");
-  expect(synthesize.disabled).toBe(true);
-  expect(synthesize.getAttribute("aria-describedby")?.split(" ")).toContain("server-ai-unavailable-notice");
-  fireEvent.click(synthesize);
+  const verifyBtn = await screen.findByTestId<HTMLButtonElement>("discover-verify-a_disc_1");
+  expect(verifyBtn.disabled).toBe(true);
+  expect(verifyBtn.getAttribute("aria-describedby")?.split(" ")).toContain("server-ai-unavailable-notice");
+  fireEvent.click(verifyBtn);
   expect(runs).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("reports premature SSE EOF (result present: %s)", async (withResult) => {
   mockApi(false, () => new Response(runningSse() + (withResult ? encodeFrames([["result", makeResult()]]) : "")));
   render(<App />);
-  click("synthesize-btn");
+  await verifyFirstDiscoverCard();
   expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
   if (!screen.queryByTestId("step-verifier")) click("stepper-toggle-btn");
@@ -219,7 +248,7 @@ it.each(["failed", "cancelled"] as const)("preserves %s done despite trailing re
     ["done", { status: "completed", duration_ms: 40 }],
   ])));
   render(<App />);
-  click("synthesize-btn");
+  await verifyFirstDiscoverCard();
   await screen.findByTestId(status === "failed" ? "error-banner" : "cancelled-banner");
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
   if (!screen.queryByTestId("step-verifier")) click("stepper-toggle-btn");
@@ -232,7 +261,7 @@ it("rejects completed done when the only result follows it", async () => {
     ["result", makeResult()],
   ])));
   render(<App />);
-  click("synthesize-btn");
+  await verifyFirstDiscoverCard();
   expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
   expect(screen.queryByTestId("export-copy-md")).toBeNull();
 });
@@ -273,7 +302,7 @@ it("ends active steps when the stream transport fails", async () => {
   });
   mockApi(false, () => new Response(body));
   render(<App />);
-  click("synthesize-btn");
+  await verifyFirstDiscoverCard();
   await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
   disconnect();
   await screen.findByTestId("error-banner");
@@ -316,7 +345,7 @@ describe("upload", () => {
     const [request] = runs.mock.calls[0];
     const form = await readMultipart(request);
     const payload = JSON.parse(String(form.get("request"))) as BriefRequest;
-    const fields = payload.inputs.map((input) => {
+    const fields = (payload.inputs ?? []).map((input) => {
       if (input.origin_type !== "upload") throw new Error("Expected an upload input");
       return input.file_field;
     });
@@ -425,7 +454,7 @@ it.each([
   expect(bad).not.toBe(successfulSse());
   mockApi(false, () => new Response(bad));
   render(<App />);
-  click("synthesize-btn");
+  await verifyFirstDiscoverCard();
   expect((await screen.findByTestId("error-banner")).textContent).toContain("Luồng kiểm chứng kết thúc");
   expectNoExports();
 });
@@ -482,7 +511,8 @@ it.each(["error", "abort", "invalid stream"] as const)(
     mockApi(false, first);
     render(<App />);
     await submit();
-    click("synthesize-btn");
+    click("detail-back-btn");
+    await verifyFirstDiscoverCard();
     await waitFor(() => expect(screen.getByTestId("step-verifier").dataset.status).toBe("running"));
     expectNoExports();
     if (terminal === "abort") {
@@ -569,56 +599,44 @@ it("gates a previous Dev trace and annotations when starting another run (FE-22)
   expect(fetchMock.mock.calls.filter(([url]) => url.startsWith("/api/dev/annotations?"))).toHaveLength(1);
 });
 
-it.each(["user", "studio"] as const)(
-  "clears the selected %s result on invalid submission but retains its history (FE-39)",
-  async (workspace) => {
-    const { runs } = mockApi(true);
-    render(<App />);
-    if (workspace === "studio") await openDev();
-    const submitId = workspace === "studio" ? "dev-quick-run-btn" : "synthesize-btn";
-    await submit(submitId);
+it("clears the selected Studio result on invalid submission but retains its history (FE-39)", async () => {
+  const { runs } = mockApi(true);
+  render(<App />);
+  await openDev();
+  await submit("dev-quick-run-btn");
 
-    if (workspace === "studio") click("dev-exit-btn");
-    for (const chip of screen.getAllByRole("button", { name: /^Gỡ chủ đề quan tâm / })) {
-      fireEvent.click(chip);
-    }
-    if (workspace === "studio") {
-      await openDev();
-      click("dev-tab-trace");
-      expect(screen.getByTestId("dev-trace-pre").textContent).toContain(makeResult().run_id);
-    }
-    click(submitId);
-    const banner = workspace === "studio" ? "dev-error-banner" : "error-banner";
-    expect(screen.getByTestId(banner).textContent).toContain("invalid_request");
-    expect(screen.getByTestId("stepper-status-text").textContent).toContain("0/11 bước hoàn tất");
-    expectNoExports();
-    expect(runs).toHaveBeenCalledTimes(1);
+  click("dev-tab-trace");
+  expect(screen.getByTestId("dev-trace-pre").textContent).toContain(makeResult().run_id);
+  click("dev-tab-inputs");
+  fireEvent.change(screen.getByLabelText("top_k (1–20)"), { target: { value: "21" } });
+  click("dev-submit-inputs-btn");
+  expect(screen.getByTestId("dev-error-banner").textContent).toContain("invalid_request");
+  expect(screen.getByTestId("stepper-status-text").textContent).toContain("0/11 bước hoàn tất");
+  expectNoExports();
+  expect(runs).toHaveBeenCalledTimes(1);
 
-    if (workspace === "studio") {
-      expect(screen.queryByTestId("dev-trace-pre")).toBeNull();
-      click("dev-tab-annotations");
-      expect(screen.queryByTestId("dev-ann-claim-select")).toBeNull();
-      click("dev-tab-adlc");
-      expect(screen.getByTestId(`adlc-run-${makeResult().run_id}`)).toBeTruthy();
-    } else {
-      click("rail-nav-profile");
-      click("profile-tab-history");
-      click(`history-restore-${makeResult().run_id}`);
-      expect(screen.getByTestId("export-download-json")).toBeTruthy();
-    }
-  },
-);
+  expect(screen.queryByTestId("dev-trace-pre")).toBeNull();
+  click("dev-tab-annotations");
+  expect(screen.queryByTestId("dev-ann-claim-select")).toBeNull();
+  click("dev-tab-adlc");
+  expect(screen.getByTestId(`adlc-run-${makeResult().run_id}`)).toBeTruthy();
+});
 
-it.each(["user", "studio"] as const)("uses the fixed %s message for a server invalid_request (FE-51)", async (workspace) => {
+it("uses the fixed Studio message for a server invalid_request and stale-selection recovery for User verify (FE-51)", async () => {
   const serverMessage = "Server validation details";
   mockApi(true, () => Response.json({ error: { code: "invalid_request", message: serverMessage } }, { status: 422 }));
   render(<App />);
-  if (workspace === "studio") await openDev();
-  click(workspace === "studio" ? "dev-quick-run-btn" : "synthesize-btn");
+  await verifyFirstDiscoverCard();
+  const userBanner = await screen.findByTestId("error-banner");
+  expect(userBanner.textContent).toContain("không còn hợp lệ hoặc đã hết hạn lưu trữ");
+  expect(userBanner.textContent).not.toContain(serverMessage);
+  expect(screen.getByTestId("detail-refresh-discover-btn")).toBeTruthy();
 
-  const banner = await screen.findByTestId(workspace === "studio" ? "dev-error-banner" : "error-banner");
-  expect(banner.textContent).toContain("Dữ liệu yêu cầu chưa hợp lệ.");
-  expect(banner.textContent).not.toContain(serverMessage);
+  await openDev();
+  click("dev-quick-run-btn");
+  const devBanner = await screen.findByTestId("dev-error-banner");
+  expect(devBanner.textContent).toContain("Dữ liệu yêu cầu chưa hợp lệ.");
+  expect(devBanner.textContent).not.toContain(serverMessage);
 });
 
 it.each(["draft", "post", "refresh"] as const)(
@@ -790,6 +808,7 @@ it("drops clipboard feedback when the selected run changes during the copy", asy
   render(<App />);
   await submit();
   click("export-copy-md");
+  click("detail-back-btn");
   await submit();
   expect(writeText).toHaveBeenCalledOnce();
   await act(async () => copied());
@@ -818,6 +837,7 @@ it.each([false, true])("restores the terminal steps and warnings (editor ran: %s
   mockApi(false, () => new Response(body));
   render(<App />);
   await submit();
+  if (!screen.queryByTestId("step-editor")) click("stepper-toggle-btn");
   const editor = screen.getByTestId("step-editor");
   expect(editor.dataset.status).toBe(editorRan ? "ok" : "skipped");
   if (editorRan) expect(editor.textContent).toContain("vòng 1 · 33 ms");
@@ -915,6 +935,8 @@ it.each(["model", "api-key", "base-url", "mode"] as const)(
     const probes: { signal: AbortSignal; reply: (model: string) => void }[] = [];
     vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
       if (url === "/api/health") return Promise.resolve(Response.json(health(true)));
+      if (url === "/api/corpus/stats") return Promise.resolve(Response.json(sampleCorpusStats));
+      if (url.startsWith("/api/discover")) return Promise.resolve(Response.json(makeDiscoverResponse()));
       if (url !== "/api/byok/probe" || !init?.signal) throw new Error(`Unexpected fetch: ${url}`);
       const signal = init.signal;
       return new Promise<Response>((resolve) => probes.push({
@@ -960,8 +982,9 @@ it("keeps the collapsed AI status accessible and expands the rail for theme and 
   click("rail-ai-status");
   expect(shell.className).toContain("rail-collapsed");
   expect(screen.queryByTestId("byok-modal")).toBeNull();
-  click("theme-switch-btn");
+  click("theme-collapsed-btn");
   expect(shell.className).not.toContain("rail-collapsed");
+  click("theme-btn-dark");
   expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
 
   click("rail-collapse-btn");
@@ -976,18 +999,11 @@ it("uses natural Vietnamese headings and explanations without SSRF or 0-based ja
   render(<App />);
   await screen.findByTestId("dev-studio-btn");
 
-  for (const nav of ["rail-nav-brief", "rail-nav-sources", "rail-nav-profile"] as const) {
+  for (const nav of ["rail-nav-discover", "rail-nav-sources", "rail-nav-profile"] as const) {
     click(nav);
-    const eyebrow = screen.getByTestId("topbar-eyebrow").textContent ?? "";
     const title = screen.getByTestId("topbar-title").textContent ?? "";
-    expect(eyebrow).not.toMatch(/SSRF|0-based/i);
     expect(title).not.toMatch(/SSRF|0-based/i);
-    if (nav === "rail-nav-sources") {
-      expect(eyebrow).toBe("Thu thập nguồn công khai · Chặn truy cập mạng nội bộ");
-    }
   }
-  click("rail-nav-brief");
-  expect(screen.getByTestId("empty-state").textContent ?? "").not.toMatch(/0-based|SSRF/i);
 
   await openDev();
   const forbiddenEnglish = [
@@ -1012,7 +1028,6 @@ it("uses natural Vietnamese headings and explanations without SSRF or 0-based ja
     }
   };
 
-  checkClean(screen.getByTestId("topbar-eyebrow").textContent ?? "");
   checkClean(screen.getByTestId("topbar-title").textContent ?? "");
   checkClean(screen.getByTestId("dev-studio-workspace").textContent ?? "");
 
@@ -1023,12 +1038,13 @@ it("uses natural Vietnamese headings and explanations without SSRF or 0-based ja
   }
 });
 
-it("sends default top_k=5 in User UI and defaults InputComposer top_k to 5 with range 1-20", async () => {
+it("sends article_ids from User UI and defaults InputComposer top_k to 5 with range 1-20", async () => {
   const { runs } = mockApi(true);
   render(<App />);
   await submit();
   const userRequest = JSON.parse(String(runs.mock.calls[0][0].body)) as BriefRequest;
-  expect(userRequest.options?.top_k).toBe(5);
+  expect(userRequest.article_ids).toEqual(["a_disc_1"]);
+  expect(userRequest.inputs).toBeUndefined();
 
   await openDev();
   click("dev-tab-inputs");
@@ -1082,7 +1098,7 @@ it("shows localized error_kind messaging in User UI and renders raw error_kind a
     .mockImplementationOnce(() => new Response(sseForResult(traceResult))));
 
   render(<App />);
-  click("synthesize-btn");
+  await verifyFirstDiscoverCard();
   const userBanner = await screen.findByTestId("error-banner");
   expect(userBanner.textContent).toContain("giới hạn tốc độ (429)");
   expect(userBanner.textContent).not.toContain("rate_limit");
@@ -1109,13 +1125,13 @@ it("sends web.respect_robots: false from URL composer only when checked and neve
   const { runs } = mockApi(true);
   render(<App />);
 
-  // Followed feeds run never sends respect_robots
-  await submit("synthesize-btn");
+  // Dev Studio quick run (followed feeds) never sends respect_robots
+  await openDev();
+  await submit("dev-quick-run-btn");
   const followedReq = JSON.parse(String(runs.mock.calls[0][0].body)) as BriefRequest;
-  expect(followedReq.inputs[0]).not.toHaveProperty("respect_robots");
+  expect(followedReq.inputs?.[0]).not.toHaveProperty("respect_robots");
 
   // Dev Studio URL composer
-  await openDev();
   click("dev-tab-inputs");
   click("dev-tab-web");
 
@@ -1134,12 +1150,12 @@ it("sends web.respect_robots: false from URL composer only when checked and neve
   click("dev-submit-inputs-btn");
   await waitFor(() => expect(runs).toHaveBeenCalledTimes(2));
   const defaultUrlReq = JSON.parse(String(runs.mock.calls[1][0].body)) as BriefRequest;
-  expect(defaultUrlReq.inputs[0]).toEqual({
+  expect(defaultUrlReq.inputs?.[0]).toEqual({
     origin_type: "web",
     urls: ["https://example.com/article-1"],
     crawl: "fetch",
   });
-  expect(defaultUrlReq.inputs[0]).not.toHaveProperty("respect_robots");
+  expect(defaultUrlReq.inputs?.[0]).not.toHaveProperty("respect_robots");
 
   // Checked submission sends respect_robots: false
   fireEvent.click(checkbox);
@@ -1147,7 +1163,7 @@ it("sends web.respect_robots: false from URL composer only when checked and neve
   click("dev-submit-inputs-btn");
   await waitFor(() => expect(runs).toHaveBeenCalledTimes(3));
   const ignoreRobotsReq = JSON.parse(String(runs.mock.calls[2][0].body)) as BriefRequest;
-  expect(ignoreRobotsReq.inputs[0]).toEqual({
+  expect(ignoreRobotsReq.inputs?.[0]).toEqual({
     origin_type: "web",
     urls: ["https://example.com/article-1"],
     crawl: "fetch",
@@ -1182,7 +1198,8 @@ it("shows no warning banner when corpus_miss/content_too_short are only in trace
   await submit();
   expect(screen.queryByTestId("stepper-warnings")).toBeNull();
 
-  click("synthesize-btn");
+  click("detail-back-btn");
+  await verifyFirstDiscoverCard();
   const warningBanner = await screen.findByTestId("stepper-warnings");
   expect(warningBanner.textContent).toContain("corpus_miss");
   expect(warningBanner.textContent).toContain("content_too_short");

@@ -154,7 +154,7 @@ validators for the old arXiv export API, the old Python feed, and the Hugging Fa
 | :--- | :--- |
 | Auth | Có thể gửi `Authorization: Bearer <access_token>` để lưu phiên theo tài khoản (§9). |
 | Request headers | `Content-Type: application/json` or `multipart/form-data`; `Accept: text/event-stream`; optional `X-LLM-Api-Key`, `X-LLM-Base-URL`, `X-LLM-Model` (§4) |
-| Response | `200`, `Content-Type: text/event-stream`, `Cache-Control: no-cache`, `Connection: keep-alive`, `X-Accel-Buffering: no` |
+| Response | `200`, `Content-Type: text/event-stream`, `Cache-Control: no-cache` for public streams or `no-store` when `Authorization` or `X-LLM-Api-Key` is present, `Connection: keep-alive`, `X-Accel-Buffering: no` |
 
 The browser uses `fetch()` + `ReadableStream` (not `EventSource`, which cannot `POST` or send headers).
 
@@ -199,6 +199,7 @@ stream with the chosen IDs. The stream has no `query` field.
   through `Repository.articles("live")`. Each ID must be visible to the caller, `dataset = "live"`, not `is_demo`,
   not expired, `published_at <= now`, and pass `allowed_for_profile(article, profile)` for the request `profile`
   after source-ID normalisation (§13.1). Exclusions and filters still apply (out-of-circle invariant, §5).
+  An explicit Dev `options.as_of` moves the future-date cutoff to the earlier of `as_of` and the request time.
 - **`options.days` is not applied to `article_ids`:** TTL already bounds stored articles, and a Search hit may be
   older than the Discover window. Because the pipeline's `load` node drops articles older than `RunOptions.days`,
   `services` sets the run's `days` to `min(90, max(options.days, ceil(age of the oldest selected article in days)))`.
@@ -426,12 +427,17 @@ the base-URL path, or upstream headers or bodies.
 | `interests` | list[str] | yes | 1–30 items, each 1–100 chars |
 | `excluded_topics` | list[str] | no | ≤ 30 items, each 1–100 chars |
 | `description` | str | no | ≤ 1000 chars |
-| `filters.source_ids` | list[str] | no | Allow-list of `Source.id`, matched on the typed `Article.source_id` field; applies only to stored corpus articles — articles supplied in the request (paste/upload/ad-hoc web) always pass; empty = all |
-| `filters.content_kinds` | list[`Article.content_kind`] | no | `demo` rejected; empty = all |
-| `filters.languages` | list[str] | no | Matched on the typed `Article.language` field; untagged articles pass; empty = all |
+| `filters.source_ids` | list[str] | no | 0–50 values. Allow-list of `Source.id`, matched on the typed `Article.source_id` field; applies only to stored corpus articles — articles supplied in the request (paste/upload/ad-hoc web) always pass; empty = all |
+| `filters.content_kinds` | list[`Article.content_kind`] | no | Up to four distinct live kinds. Repeated values are deduplicated in input order. `demo` rejected; empty = all |
+| `filters.languages` | list[str] | no | 0–50 values. Matched on the typed `Article.language` field; untagged articles pass; empty = all |
 
 `filters` is the persisted `ProfileFilters` (`docs/STORAGE_DESIGN.md`). `services.Workbench` applies it as a
 pre-filter before retrieval; `days` and output `language` are request options (§3.1).
+Discover and profile writes use the same list limits. `GET /api/me/profile` returns every saved profile with its
+original lists. Implicit Discover and Retrieve validate the first saved profile when it is used and return
+`422 invalid_request` naming the invalid fields if it fails validation. Repair the row with a valid
+`PUT /api/me/profile` using the same `id`. Repeated content kinds are deduplicated on input. Historical briefs return
+the profile and filter lists as recorded.
 
 Các trường sau trong `DigestItemView` mô tả kết quả so khớp chủ đề.
 
@@ -789,7 +795,8 @@ and scores them locally. Verification happens only later, on demand (§3.1 `arti
 | `interest` | str, repeatable | — | 0–30 values, each 1–100 chars (same as `ProfileInput.interests`) |
 | `exclude` | str, repeatable | — | 0–30 values, each 1–100 chars (`excluded_topics`) |
 | `source_id` | str, repeatable | — | 0–50 values; `filters.source_ids` |
-| `language` | str, repeatable | — | 0–10 values; `filters.languages` |
+| `language` | str, repeatable | — | 0–50 values; `filters.languages` |
+| `content_kind` | enum, repeatable | — | Up to four distinct values, deduplicated in input order; `filters.content_kinds` (`full_text`, `abstract`, `feed_summary`, `release_notes`) |
 
 Violations and unknown params → `422 invalid_request` (field path in `message`).
 
@@ -801,14 +808,16 @@ Retrieve and `article_ids` alike): each ID that is a caller-owned source whose `
 enabled source also adds that shared `Source.id`. Unknown IDs are ignored, with no error. A custom source with no shared
 match has no stored articles until it is ingested, so filtering by it alone returns an empty feed.
 
-**Profile resolution** (done once in `services`). The UI's initial Discover call sends no `interest` params
-(`GET /api/discover?topic=for_you&days=7`), so a Bearer caller gets their saved profile (step 2) and a guest gets
-`DISCOVER_DEFAULT_INTERESTS` (step 3).
-1. One or more `interest` params → an ad-hoc `ProfileInput` from `interest`, `exclude`, `source_id`, `language`.
-2. Otherwise, with a valid Bearer token and a saved profile → the first entry of `GET /api/me/profile`
-   (`list_profiles()[0]`). Any `exclude`, `source_id` or `language` params replace that saved field for this request.
-3. Otherwise → the server default `DISCOVER_DEFAULT_INTERESTS = ["llm", "rag", "ai agent", "open source",
-   "cybersecurity"]` plus the given `exclude`, `source_id`, `language` params.
+**Profile resolution** (done once in `services`). The UI sends the active profile's interests, exclusions and filters
+explicitly. Guests start with a default profile using `DISCOVER_DEFAULT_INTERESTS` and no exclusions or filters.
+Signed-in readers start with their first saved profile when one exists. A caller without explicit profile parameters
+can use the implicit saved or default profile below.
+1. Any `interest`, `exclude`, `source_id`, `language` or `content_kind` param → an ad-hoc `ProfileInput`.
+   Omitted interests use `DISCOVER_DEFAULT_INTERESTS = ["llm", "rag", "ai agent", "open source", "cybersecurity"]`.
+   Omitted exclusions and filters are empty.
+2. Without any profile params, a valid Bearer token and a saved profile → the first entry of `GET /api/me/profile`
+   (`list_profiles()[0]`).
+3. Otherwise → `DISCOVER_DEFAULT_INTERESTS` with empty exclusions and filters.
 
 ### 13.2 Topics
 
@@ -915,8 +924,8 @@ Optional search over the same article set as Discover. Step 1 is local. Step 2 i
 | `query` | str | yes | 1–500 chars, non-blank after `normalize()` |
 | `profile` | `ProfileInput` | no | §5. **The UI sends the active profile** (the same one it will verify with), so hits match the later `article_ids` check. Absent → saved profile or server default, as §13.1 steps 2–3 |
 | `topic` | enum | no | §13.2 values, default `for_you`; maps interests and the extra filter the same way |
-| `options.days` | int | no | 1–90, default 7 |
-| `options.limit` | int | no | 1–30, default 10 |
+| `options.days` | int | no | JSON integer 1–90, default 7 |
+| `options.limit` | int | no | JSON integer 1–30, default 10 |
 
 `options.provider` and `options.model` are not accepted (`422 invalid_request` as unknown fields). Without
 `X-LLM-Api-Key` the server credentials resolve exactly as for a User brief (`_server_credentials` with default

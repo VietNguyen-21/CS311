@@ -38,16 +38,18 @@ _ERRORS = {
 class WorkbenchError(Exception):
     def __init__(
         self, code: str, status: int | None = None, *,
-        message: str | None = None, error_kind: str | None = None,
+        message: str | None = None, error_kind: str | None = None, stage: str | None = None,
     ):
         default_status, default_message = _ERRORS[code]
         self.message = default_message if message is None else message
         self.code = code
         self.error_kind = error_kind
+        self.stage = stage
         self.status = status if status is not None else default_status
         super().__init__(self.message)
 
     def envelope(self, stage: str | None = None) -> dict:
+        stage = self.stage if stage is None else stage
         error = {"code": self.code, "message": self.message}
         if self.error_kind is not None:
             error["error_kind"] = self.error_kind

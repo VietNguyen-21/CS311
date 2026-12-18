@@ -78,7 +78,7 @@ export type KnownWarningCode =
 
 export interface ProfileFilters {
   source_ids: string[];
-  content_kinds: FilterContentKind[];
+  content_kinds: ContentKind[];
   languages: string[];
 }
 
@@ -176,7 +176,8 @@ export interface BriefOptions {
 export interface BriefRequest {
   workspace?: "user" | "dev";
   profile: ProfileInput;
-  inputs: BriefInput[];
+  inputs?: BriefInput[];
+  article_ids?: string[];
   options?: BriefOptions;
 }
 
@@ -543,4 +544,74 @@ export interface CorpusRefreshResult {
   errors_count: number;
   duration_ms: number;
   partial?: boolean | null;
+}
+
+export type DiscoverTopic =
+  | "for_you"
+  | "all"
+  | "ai_llm"
+  | "systems"
+  | "security"
+  | "open_source"
+  | "arxiv";
+
+export interface DiscoverCard {
+  article_id: string;
+  title: string;
+  url: string;
+  source: string;
+  source_kind: SourceKind | null;
+  origin_type: OriginType;
+  published_at: string;
+  excerpt: string;
+  language: string | null;
+  content_kind: ContentKind | (string & {});
+  score: number | null;
+  match_tier: MatchTier | null;
+  matched_keywords: string[];
+  matched_clusters: string[];
+}
+
+export interface DiscoverResponse {
+  generated_at: string;
+  topic: DiscoverTopic | (string & {});
+  total: number;
+  items: DiscoverCard[];
+}
+
+export interface DiscoverParams {
+  topic?: DiscoverTopic;
+  days?: number;
+  limit?: number;
+  interests?: readonly string[];
+  excludes?: readonly string[];
+  sourceIds?: readonly string[];
+  languages?: readonly string[];
+  contentKinds?: readonly FilterContentKind[];
+}
+
+export interface RetrieveOptions {
+  days?: number;
+  limit?: number;
+}
+
+export interface RetrieveRequest {
+  query: string;
+  profile?: ProfileInput;
+  topic?: DiscoverTopic;
+  options?: RetrieveOptions;
+}
+
+export interface RetrieveHit extends DiscoverCard {
+  reason: string;
+  local_score: number;
+  rerank_score: number | null;
+}
+
+export interface RetrieveResponse {
+  query: string;
+  run_mode: RunMode;
+  reranked: boolean;
+  candidates_considered: number;
+  items: RetrieveHit[];
 }

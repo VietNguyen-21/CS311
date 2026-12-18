@@ -19,7 +19,7 @@ function renderSourcesView(sources: readonly FollowedSource[] = createInitialSou
       onToggleSource={vi.fn()}
       onAddCustomSource={vi.fn()}
       onRemoveCustomSource={vi.fn()}
-      onSynthesize={vi.fn()}
+      onOpenDiscover={vi.fn()}
       onOpenBrief={vi.fn()}
     />,
   );

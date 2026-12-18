@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from veribrief.core.text import STOPWORDS, tokens
@@ -159,8 +159,10 @@ _BY_VARIANT = {
     for variant in (cluster.canonical, *cluster.variants)
 }
 _LENGTHS_BY_FIRST_TOKEN: dict[str, set[int]] = {}
-for phrase in _BY_VARIANT:
+_FIRST_TOKENS_BY_CLUSTER: dict[str, set[str]] = {}
+for phrase, cluster in _BY_VARIANT.items():
     _LENGTHS_BY_FIRST_TOKEN.setdefault(phrase[0], set()).add(len(phrase))
+    _FIRST_TOKENS_BY_CLUSTER.setdefault(cluster.canonical, set()).add(phrase[0])
 _PHRASE_LENGTHS = {
     first: sorted(lengths, reverse=True) for first, lengths in _LENGTHS_BY_FIRST_TOKEN.items()
 }
@@ -168,12 +170,8 @@ _CANONICAL = frozenset(cluster.canonical for cluster in CLUSTERS)
 
 
 def _cluster_spans(
-    words: list[str], *, precise: bool
+    spellings: tuple[str, ...], folded: tuple[str, ...], *, precise: bool
 ) -> Iterator[tuple[int, int, SynonymCluster, str]]:
-    pairs = list(_token_pairs(words))
-    if not pairs:
-        return
-    spellings, folded = zip(*pairs, strict=True)
     for start, first in enumerate(folded):
         for length in _PHRASE_LENGTHS.get(first, ()):
             end = start + length
@@ -185,17 +183,49 @@ def _cluster_spans(
 
 def cluster_matches(words: list[str], *, precise: bool = False) -> Iterator[tuple[SynonymCluster, str]]:
     """Yield cluster hits and their display spellings in token order."""
-    for _, _, cluster, spelling in _cluster_spans(words, precise=precise):
-        yield cluster, spelling
+    pairs = list(_token_pairs(words))
+    if pairs:
+        spellings, folded = zip(*pairs, strict=True)
+        for _, _, cluster, spelling in _cluster_spans(spellings, folded, precise=precise):
+            yield cluster, spelling
+
+
+def document_terms_and_spellings(
+    fields: Sequence[str], clusters: set[str],
+) -> tuple[set[str], dict[str, dict[str, None]]]:
+    """Tokenize each field once and retain spellings for the requested clusters."""
+    starters = set().union(*(_FIRST_TOKENS_BY_CLUSTER.get(cluster, ()) for cluster in clusters))
+    terms: set[str] = set()
+    matched: dict[str, dict[str, None]] = {}
+    for field in fields:
+        words = tokens(field)
+        if field.isascii():
+            spellings = folded = tuple(words)
+        else:
+            pairs = list(_token_pairs(words))
+            if not pairs:
+                continue
+            spellings, folded = zip(*pairs, strict=True)
+        field_terms = set(folded)
+        terms.update(field_terms)
+        if field_terms.isdisjoint(starters):
+            continue
+        for _, _, cluster, spelling in _cluster_spans(spellings, folded, precise=True):
+            if cluster.canonical in clusters:
+                matched.setdefault(cluster.canonical, {}).setdefault(spelling, None)
+    return terms, matched
 
 
 def topic_components(words: list[str]) -> tuple[list[str], set[str]]:
     """Keep the longest cluster at each position and require remaining topic terms."""
     clusters = []
-    terms = [folded for _, folded in _token_pairs(words)]
+    pairs = list(_token_pairs(words))
+    if not pairs:
+        return [], set()
+    spellings, terms = zip(*pairs, strict=True)
     remaining = set(range(len(terms)))
     previous_end = 0
-    for start, end, cluster, _ in _cluster_spans(words, precise=True):
+    for start, end, cluster, _ in _cluster_spans(spellings, terms, precise=True):
         if start >= previous_end:
             clusters.append(cluster.canonical)
             remaining.difference_update(range(start, end))

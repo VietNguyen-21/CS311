@@ -1,32 +1,62 @@
-import { AlertCircle, AlertTriangle, Ban, Menu, Square, Zap } from "lucide-react";
+import { AlertTriangle, Menu, Search, ShieldCheck, SlidersHorizontal } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ApiError, getHealth } from "./api/client.ts";
+import {
+  ApiError,
+  getCorpusStats,
+  getDiscover,
+  getHealth,
+  postRetrieve,
+} from "./api/client.ts";
 import { isAbortError } from "./api/sse.ts";
-import type { ByokConfig, Health, OutputLanguage } from "./api/types.ts";
+import type {
+  ByokConfig,
+  CorpusStats,
+  DiscoverCard,
+  DiscoverTopic,
+  Health,
+  OutputLanguage,
+  ProfileFiltersInput,
+  RetrieveHit,
+} from "./api/types.ts";
+import { ArticleDetailView } from "./components/ArticleDetailView.tsx";
 import { AuthModal } from "./components/AuthModal.tsx";
 import { ByokModal } from "./components/ByokModal.tsx";
 import { DevStudio } from "./components/DevStudio.tsx";
-import { FirstLoadEmptyState, ZeroItemsState } from "./components/EmptyState.tsx";
-import { FilterBar } from "./components/FilterBar.tsx";
+import { DiscoverView } from "./components/DiscoverView.tsx";
+import type { DiscoverFeedState } from "./components/DiscoverView.tsx";
 import { LeftRail } from "./components/LeftRail.tsx";
 import type { UserNavTab } from "./components/LeftRail.tsx";
-import { PipelineStepper } from "./components/PipelineStepper.tsx";
+import { PersonalizationDrawer } from "./components/PersonalizationDrawer.tsx";
+import type { PersonalizationApplyPayload } from "./components/PersonalizationDrawer.tsx";
 import { ProfileHistoryView } from "./components/ProfileHistoryView.tsx";
+import { SearchRetrievePanel } from "./components/SearchRetrievePanel.tsx";
+import type { SearchState } from "./components/SearchRetrievePanel.tsx";
 import { SourcesView } from "./components/SourcesView.tsx";
-import { SplitWorkbench } from "./components/SplitWorkbench.tsx";
+import {
+  DEFAULT_DISCOVER_PROFILE,
+  DEFAULT_PROFILE_SELECTION,
+  MAX_SELECTED_ARTICLES,
+  buildActiveProfileInput,
+  buildArticleIdsBriefRequest,
+  formatShortTimeVi,
+  profileSelectionKey,
+  resolveFollowableServerSources,
+} from "./lib/discover.ts";
+import type { ProfileSelection } from "./lib/discover.ts";
 import {
   SERVER_AI_UNAVAILABLE_MESSAGE,
   USER_DEFAULT_ENGINE_LABEL,
   isServerAiAvailable,
   resolveStudioRun,
 } from "./lib/llmProviders.ts";
-import { formatErrorMessage, MISSING_SOURCES_MESSAGE, sourceOverflowMessage } from "./lib/messages.ts";
+import {
+  formatErrorMessage,
+  formatRetrieveError,
+  sourceOverflowMessage,
+} from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
-import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
-import { useSupabaseAuth } from "./lib/supabaseAuth.ts";
-import type { SupabaseAuthState } from "./lib/supabaseAuth.ts";
-import { useAccountSync } from "./lib/useAccountSync.ts";
-import { useRunSession } from "./lib/useRunSession.ts";
+import type { FollowedSource, ProfileDetails, SessionRunRecord, UserProfile } from "./lib/presets.ts";
+import { profileListIssue, profileRepairNotice } from "./lib/profileLimits.ts";
 import {
   DEFAULT_TOP_K,
   INITIAL_DEV_OPTIONS,
@@ -34,6 +64,21 @@ import {
   buildBriefRequest,
 } from "./lib/requestBuilder.ts";
 import type { DevOptionsDraft, SubmitBriefPayload } from "./lib/requestBuilder.ts";
+import { useSupabaseAuth } from "./lib/supabaseAuth.ts";
+import type { SupabaseAuthState } from "./lib/supabaseAuth.ts";
+import {
+  applyResolvedTheme,
+  getSystemTheme,
+  readThemePreference,
+  resolveTheme,
+  setThemePreference,
+  subscribeSystemTheme,
+} from "./lib/theme.ts";
+import type { ResolvedTheme, ThemePreference } from "./lib/theme.ts";
+import { useAccountSync } from "./lib/useAccountSync.ts";
+import { useRunSession } from "./lib/useRunSession.ts";
+
+type ActiveView = "discover" | "detail" | "sources" | "profile";
 
 type HealthState =
   | { kind: "loading" }
@@ -46,72 +91,112 @@ interface ToastItem {
   workspace?: SessionRunRecord["source"];
 }
 
-const NAV_HEADERS: Record<UserNavTab, { eyebrow: string; title: string }> = {
-  brief: {
-    eyebrow: "Bản tin xác minh theo hồ sơ · Đối chiếu từng câu nguồn",
-    title: "Bản tin công nghệ hôm nay",
-  },
-  sources: {
-    eyebrow: "Thu thập nguồn công khai · Chặn truy cập mạng nội bộ",
-    title: "Kho nguồn & Tin tức theo dõi",
-  },
-  profile: {
-    eyebrow: "Cá nhân hóa chủ đề quan tâm & Lưu tạm phiên đọc trong RAM",
-    title: "Hồ sơ quan tâm & Lịch sử phiên",
-  },
+interface LastVerifyRequest {
+  articleIds: string[];
+  title: string;
+}
+
+const VIEW_TITLES: Record<ActiveView, string> = {
+  discover: "Khám phá",
+  detail: "Kiểm chứng chi tiết",
+  sources: "Kho nguồn",
+  profile: "Hồ sơ & Lịch sử",
 };
 
 export function App() {
   const [healthState, setHealthState] = useState<HealthState>({ kind: "loading" });
-  const [theme, setTheme] = useState<"light" | "dark">("light");
-  const [activeNav, setActiveNav] = useState<UserNavTab>("brief");
+  const [themePreference, setThemePrefState] = useState<ThemePreference>(readThemePreference);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
+  const [activeView, setActiveView] = useState<ActiveView>("discover");
   const health = healthState.kind === "ready" ? healthState.health : null;
   const auth = useSupabaseAuth(health?.auth?.enabled !== false);
+
+  const resolvedTheme = resolveTheme(themePreference, systemTheme);
+
+  const handleSelectThemePreference = useCallback((pref: ThemePreference) => {
+    setThemePreference(pref);
+    setThemePrefState(pref);
+  }, []);
+
+  useEffect(() => {
+    return subscribeSystemTheme((next) => {
+      setSystemTheme(next);
+    });
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
     getHealth(controller.signal)
-      .then((health) => {
-        if (!controller.signal.aborted) setHealthState({ kind: "ready", health });
+      .then((nextHealth) => {
+        if (!controller.signal.aborted) setHealthState({ kind: "ready", health: nextHealth });
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted || isAbortError(error)) return;
-        const message = error instanceof ApiError
-          ? formatErrorMessage(error.code, error.message)
-          : "Không thể kết nối tới máy chủ kiểm chứng (/api/health).";
+        const message =
+          error instanceof ApiError
+            ? formatErrorMessage(error.code, error.message)
+            : "Không thể kết nối tới máy chủ kiểm chứng (/api/health).";
         setHealthState({ kind: "error", message });
       });
     return () => controller.abort();
   }, []);
 
-  return <AccountWorkspace key={auth.identityGeneration}
-    {...{ auth, healthState, theme, setTheme, activeNav, setActiveNav }} />;
+  return (
+    <AccountWorkspace
+      key={auth.identityGeneration}
+      auth={auth}
+      healthState={healthState}
+      themePreference={themePreference}
+      resolvedTheme={resolvedTheme}
+      onSelectThemePreference={handleSelectThemePreference}
+      activeView={activeView}
+      setActiveView={setActiveView}
+    />
+  );
 }
 
 function AccountWorkspace({
-  auth, healthState, theme, setTheme, activeNav, setActiveNav,
+  auth,
+  healthState,
+  themePreference,
+  resolvedTheme,
+  onSelectThemePreference,
+  activeView,
+  setActiveView,
 }: {
   auth: SupabaseAuthState;
   healthState: HealthState;
-  theme: "light" | "dark";
-  setTheme: (theme: "light" | "dark") => void;
-  activeNav: UserNavTab;
-  setActiveNav: (tab: UserNavTab) => void;
+  themePreference: ThemePreference;
+  resolvedTheme: ResolvedTheme;
+  onSelectThemePreference: (pref: ThemePreference) => void;
+  activeView: ActiveView;
+  setActiveView: (view: ActiveView) => void;
 }) {
-  const [themeAnim, setThemeAnim] = useState<"none" | "to-night" | "to-day">("none");
   const [railCollapsed, setRailCollapsed] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(max-width: 900px)").matches
       : false,
   );
+  const [isSearchOverlay, setIsSearchOverlay] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 1023px)").matches
+      : false,
+  );
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [isDevOpen, setIsDevOpen] = useState(false);
 
+  // Profiles, Discover filters & server corpus sources
   const [profiles, setProfiles] = useState<UserProfile[]>(createInitialProfiles);
-  const [activeProfileId, setActiveProfileId] = useState<string>("ai-rag");
+  const [selection, setSelection] = useState<ProfileSelection>(DEFAULT_PROFILE_SELECTION);
+  const profilesInitialized = useRef(false);
+  const [activeTopic, setActiveTopic] = useState<DiscoverTopic>("for_you");
   const [days, setDays] = useState<number>(7);
-  const [language, setLanguage] = useState<OutputLanguage>("vi");
+  const [outputLanguage, setOutputLanguage] = useState<OutputLanguage>("vi");
+  const [discoverReloadNonce, setDiscoverReloadNonce] = useState(0);
+  const [discoverFeed, setDiscoverFeed] = useState<DiscoverFeedState>({ kind: "loading" });
+
+  const [corpusStats, setCorpusStats] = useState<CorpusStats | null>(null);
   const [sources, setSources] = useState<FollowedSource[]>(createInitialSources);
   const sourcesRef = useRef(sources);
   const sourceWrites = useRef(new Map<string, boolean>());
@@ -121,6 +206,32 @@ function AccountWorkspace({
     setSources(sourcesRef.current);
   }, []);
 
+  // Shared multi-select basket (1..10) between Discover & Search
+  const [selectedArticleIds, setSelectedArticleIds] = useState<string[]>([]);
+  const [detailTitle, setDetailTitle] = useState<string>("Kiểm chứng chi tiết");
+  const [staleSelectionError, setStaleSelectionError] = useState(false);
+  const lastVerifyRef = useRef<LastVerifyRequest | null>(null);
+  const pendingArticleIdsVerifyRef = useRef(false);
+  const discoverScrollYRef = useRef(0);
+
+  // Collapsible Search/Retrieve panel (RAM-preserved query & results)
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchModalOpen = isSearchOverlay && searchOpen && !isDevOpen;
+  const [searchState, setSearchState] = useState<SearchState>({
+    query: "",
+    topic: "for_you",
+    days: 7,
+    loading: false,
+    response: null,
+    error: null,
+  });
+  const searchAbortRef = useRef<AbortController | null>(null);
+
+  // Personalization drawer
+  const [personalizeTarget, setPersonalizeTarget] = useState<ProfileSelection | null>(null);
+  const personalizeOpen = personalizeTarget !== null;
+
+  // Dev Studio BYOK + Auth modals
   const [byok, setByok] = useState<ByokConfig>({ apiKey: "" });
   const [byokModalOpen, setByokModalOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -128,13 +239,18 @@ function AccountWorkspace({
   const [devOptions, setDevOptions] = useState<DevOptionsDraft>(INITIAL_DEV_OPTIONS);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
+  // Focus refs
   const devByokTriggerRef = useRef<HTMLButtonElement>(null);
   const byokOpenerRef = useRef<HTMLElement | null>(null);
   const railAuthTriggerRef = useRef<HTMLButtonElement>(null);
   const authOpenerRef = useRef<HTMLElement | null>(null);
+  const railSearchTriggerRef = useRef<HTMLButtonElement>(null);
+  const mobileSearchTriggerRef = useRef<HTMLButtonElement>(null);
+  const searchOpenerRef = useRef<HTMLElement | null>(null);
+  const personalizeBtnRef = useRef<HTMLButtonElement>(null);
+  const personalizeOpenerRef = useRef<HTMLElement | null>(null);
   const mobileMenuBtnRef = useRef<HTMLButtonElement>(null);
   const restoreMobileFocusRef = useRef(false);
-  const themeAnimTimerRef = useRef<number | null>(null);
 
   const health = healthState.kind === "ready" ? healthState.health : null;
   const devMode = health?.dev_mode === true;
@@ -142,9 +258,12 @@ function AccountWorkspace({
   const isSignedIn = auth.status === "signed_in" && auth.user !== null;
   const accountId = isSignedIn ? auth.user?.id ?? null : null;
   const accountActive = useRef(false);
+
   useLayoutEffect(() => {
     accountActive.current = true;
-    return () => { accountActive.current = false; };
+    return () => {
+      accountActive.current = false;
+    };
   }, []);
 
   const workspace = isDevOpen && devMode ? "dev" : "user";
@@ -153,15 +272,40 @@ function AccountWorkspace({
   const quickRun = resolveStudioRun("quick", devOptions, health?.llm, byok);
   const inputRun = resolveStudioRun("input", devOptions, health?.llm, byok);
 
-  const activeProfile = useMemo(
-    () => profiles.find((p) => p.id === activeProfileId) ?? profiles[0],
-    [profiles, activeProfileId],
+  const savedProfile = selection.kind === "saved" ? profiles.find((p) => p.id === selection.id) : undefined;
+  const activeProfile = savedProfile ?? DEFAULT_DISCOVER_PROFILE;
+  const activeProfileIssue = profileListIssue(activeProfile);
+  const activeSelection = savedProfile ? selection : DEFAULT_PROFILE_SELECTION;
+  const drawerProfile = personalizeTarget?.kind === "saved"
+    ? profiles.find((profile) => profile.id === personalizeTarget.id) ?? activeProfile
+    : DEFAULT_DISCOVER_PROFILE;
+  const historyProfileKey = profileSelectionKey(activeSelection);
+  const requestProfile = useMemo(
+    () => buildActiveProfileInput(activeProfile, activeSelection), [activeProfile, activeSelection],
+  );
+  const filters = requestProfile.filters;
+  const eligibilityKey = JSON.stringify([
+    requestProfile.excluded_topics, filters?.source_ids, filters?.languages, filters?.content_kinds,
+  ].map((values) => [...new Set(values ?? [])].sort()));
+
+  useLayoutEffect(() => {
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    setSelectedArticleIds([]);
+    setSearchState((prev) => ({ ...prev, loading: false, response: null, error: null }));
+  }, [eligibilityKey, activeProfileIssue]);
+
+  const activeSources = useMemo(() => sources.filter((s) => s.active), [sources]);
+
+  const serverSourceOptions = useMemo(
+    () => resolveFollowableServerSources(corpusStats, sources),
+    [corpusStats, sources],
   );
 
-  const activeSources = useMemo(
-    () => sources.filter((s) => s.active),
-    [sources],
-  );
+  const hasCustomFilters =
+    activeSelection.kind === "saved" ||
+    filters !== undefined ||
+    days !== 7;
 
   useLayoutEffect(() => {
     workspaceRef.current = workspace;
@@ -184,16 +328,20 @@ function AccountWorkspace({
   const notifyUser = useCallback((message: string) => notify(message, "user"), [notify]);
   const notifyDev = useCallback((message: string) => notify(message, "dev"), [notify]);
 
-  const handleProfilesHydrated = useCallback((hydrated: UserProfile[]) => {
+  const handleProfilesHydrated = useCallback((hydrated: UserProfile[], firstSavedId: string | null) => {
     setProfiles(hydrated);
-    setActiveProfileId((current) =>
-      hydrated.some((item) => item.id === current) ? current : (hydrated[0]?.id ?? "ai-rag"),
-    );
+    if (!profilesInitialized.current) {
+      profilesInitialized.current = true;
+      setSelection(firstSavedId === null ? DEFAULT_PROFILE_SELECTION : { kind: "saved", id: firstSavedId });
+    }
   }, []);
 
-  const handleSourcesHydrated = useCallback((hydrated: FollowedSource[]) => {
-    updateSources(() => hydrated);
-  }, [updateSources]);
+  const handleSourcesHydrated = useCallback(
+    (hydrated: FollowedSource[]) => {
+      updateSources(() => hydrated);
+    },
+    [updateSources],
+  );
 
   const handleSourceServerIdLinked = useCallback(
     (localId: string, saved: { id: string; retention_hours: number | null; enabled: boolean }) => {
@@ -214,7 +362,7 @@ function AccountWorkspace({
   );
 
   const getAccountToken = useCallback(
-    () => accountId ? auth.getAccessToken(accountId) : Promise.resolve(null),
+    () => (accountId ? auth.getAccessToken(accountId) : Promise.resolve(null)),
     [auth.getAccessToken, accountId],
   );
 
@@ -227,6 +375,12 @@ function AccountWorkspace({
     onSourceServerIdLinked: handleSourceServerIdLinked,
     onNotify: notifyUser,
   });
+  const profileReady = auth.status !== "loading" && (!isSignedIn || accountSync.profileLoad.kind === "ready");
+  const profileCanRun = profileReady && activeProfileIssue === null;
+  const profileWritePending = useRef(false);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const profileLoadError = isSignedIn && accountSync.profileLoad.kind === "error"
+    ? accountSync.profileLoad.message : null;
 
   const accessTokenRef = useRef<string | null>(auth.accessToken);
   accessTokenRef.current = auth.accessToken;
@@ -236,32 +390,109 @@ function AccountWorkspace({
     accountId,
     getAccessToken: getCurrentAccessToken,
     onRunCompleted: () => {
+      pendingArticleIdsVerifyRef.current = false;
+      setStaleSelectionError(false);
       if (isSignedIn) {
         accountSync.refreshRuns();
       }
     },
+    onRunError: (err) => {
+      if (pendingArticleIdsVerifyRef.current && err.status === 422 && err.code === "invalid_request") {
+        setSelectedArticleIds([]);
+        setStaleSelectionError(true);
+      }
+      pendingArticleIdsVerifyRef.current = false;
+    },
   });
+
   const devSession = useRunSession("dev", notifyDev, {
     accountId,
     getAccessToken: getCurrentAccessToken,
   });
-  const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
-  const isRunning = runState.phase === "running";
 
-  // Sync html[data-theme] and html[data-mode] cleanly
+  const { runState, result: displayedResult, sessionHistory, handleCancelRun } = userSession;
+
+  // Fetch /api/corpus/stats once for server-resolved source IDs (PersonalizationDrawer B1)
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    const metaTheme = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.content = isDevOpen ? "#0A0B10" : theme === "dark" ? "#0E0E16" : "#F1F0F7";
+    const controller = new AbortController();
+    void getCorpusStats(controller.signal)
+      .then((stats) => {
+        if (!controller.signal.aborted) {
+          setCorpusStats(stats);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setCorpusStats(null);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!profileReady) {
+      if (profileLoadError) {
+        setDiscoverFeed({ kind: "error", code: "profile_unavailable", message: profileLoadError });
+      } else {
+        setDiscoverFeed({ kind: "loading" });
+      }
+      return;
     }
-  }, [theme, isDevOpen]);
+    if (activeProfileIssue) {
+      setDiscoverFeed({ kind: "error", code: "profile_needs_repair", message: profileRepairNotice(activeProfileIssue) });
+      return;
+    }
+    const controller = new AbortController();
+    setDiscoverFeed({ kind: "loading" });
+
+    const params = {
+      topic: activeTopic,
+      days,
+      interests: requestProfile.interests,
+      excludes: requestProfile.excluded_topics,
+      sourceIds: filters?.source_ids,
+      languages: filters?.languages,
+      contentKinds: filters?.content_kinds,
+    };
+
+    void getDiscover(params, accessTokenRef.current, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setDiscoverFeed({ kind: "ready", data });
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || isAbortError(error)) return;
+        const code = error instanceof ApiError ? error.code : "transport_error";
+        const message =
+          error instanceof ApiError
+            ? formatErrorMessage(error.code, error.message)
+            : "Không thể tải bản tin Khám phá từ máy chủ. Vui lòng thử lại.";
+        setDiscoverFeed({ kind: "error", code, message });
+      });
+
+    return () => controller.abort();
+  }, [
+    activeTopic,
+    days,
+    profileReady,
+    profileLoadError,
+    activeProfileIssue,
+    requestProfile,
+    filters,
+    discoverReloadNonce,
+  ]);
+
+  // Sync html[data-theme], theme-color, and html[data-mode]
+  useEffect(() => {
+    applyResolvedTheme(resolvedTheme, isDevOpen && devMode);
+  }, [resolvedTheme, isDevOpen, devMode]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-mode", isDevOpen && devMode ? "dev" : "user");
   }, [isDevOpen, devMode]);
 
-  // If health reports dev_mode=false, force-exit Dev Studio
+  // Force-exit Dev Studio if health reports dev_mode=false
   useEffect(() => {
     if (!devMode && isDevOpen) {
       setIsDevOpen(false);
@@ -282,10 +513,18 @@ function AccountWorkspace({
   }, [auth.enabled, authModalOpen]);
 
   useEffect(() => {
+    return () => {
+      searchAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
     const media = window.matchMedia("(max-width: 900px)");
+    const searchMedia = window.matchMedia("(max-width: 1023px)");
     const sync = () => {
       setIsMobileViewport(media.matches);
+      setIsSearchOverlay(searchMedia.matches);
       if (!media.matches) {
         restoreMobileFocusRef.current = false;
         setMobileRailOpen(false);
@@ -293,7 +532,11 @@ function AccountWorkspace({
     };
     sync();
     media.addEventListener("change", sync);
-    return () => media.removeEventListener("change", sync);
+    searchMedia.addEventListener("change", sync);
+    return () => {
+      media.removeEventListener("change", sync);
+      searchMedia.removeEventListener("change", sync);
+    };
   }, []);
 
   const closeMobileRail = useCallback((restoreFocus = true) => {
@@ -304,29 +547,45 @@ function AccountWorkspace({
   useEffect(() => {
     if (!mobileRailOpen && restoreMobileFocusRef.current) {
       restoreMobileFocusRef.current = false;
-      if (isMobileViewport && !byokModalOpen && !authModalOpen) {
+      if (isMobileViewport && !byokModalOpen && !authModalOpen && !personalizeOpen && !searchOpen) {
         mobileMenuBtnRef.current?.focus();
       }
     }
-  }, [mobileRailOpen, isMobileViewport, byokModalOpen, authModalOpen]);
+  }, [mobileRailOpen, isMobileViewport, byokModalOpen, authModalOpen, personalizeOpen, searchOpen]);
 
+  // Global keyboard shortcuts: Ctrl/Cmd+K & Escape hierarchy
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && mobileRailOpen) {
-        closeMobileRail(true);
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        if (isDevOpen || authModalOpen || byokModalOpen) return;
+        event.preventDefault();
+        setPersonalizeTarget(null);
+        setMobileRailOpen(false);
+        setSearchOpen((prev) => {
+          if (!prev) {
+            searchOpenerRef.current =
+              document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+                ? document.activeElement
+                : (isMobileViewport ? mobileSearchTriggerRef : railSearchTriggerRef).current;
+          }
+          return !prev;
+        });
+        return;
+      }
+
+      if (event.key === "Escape") {
+        if (authModalOpen || byokModalOpen || personalizeOpen) return;
+        if (searchOpen) {
+          event.preventDefault();
+          setSearchOpen(false);
+        } else if (mobileRailOpen) {
+          closeMobileRail(true);
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [mobileRailOpen, closeMobileRail]);
-
-  useEffect(() => {
-    return () => {
-      if (themeAnimTimerRef.current !== null) {
-        window.clearTimeout(themeAnimTimerRef.current);
-      }
-    };
-  }, []);
+  }, [isDevOpen, authModalOpen, byokModalOpen, personalizeOpen, searchOpen, mobileRailOpen, isMobileViewport, closeMobileRail]);
 
   const handleOpenByok = useCallback(
     (trigger?: HTMLElement | null) => {
@@ -358,40 +617,290 @@ function AccountWorkspace({
     [auth.enabled],
   );
 
-  const handleToggleTheme = () => {
-    if (isDevOpen) return;
-    const next = theme === "light" ? "dark" : "light";
-    const reduced =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-    if (!reduced) {
-      setThemeAnim(next === "dark" ? "to-night" : "to-day");
-      if (themeAnimTimerRef.current !== null) {
-        window.clearTimeout(themeAnimTimerRef.current);
+  const handleToggleSearch = useCallback((trigger?: HTMLElement | null) => {
+    setPersonalizeTarget(null);
+    setMobileRailOpen(false);
+    setSearchOpen((prev) => {
+      if (!prev) {
+        searchOpenerRef.current = trigger ?? railSearchTriggerRef.current;
       }
-      themeAnimTimerRef.current = window.setTimeout(() => {
-        setThemeAnim("none");
-      }, 500);
-    } else {
-      setThemeAnim("none");
-    }
-    setTheme(next);
+      return !prev;
+    });
+  }, []);
+
+  const handleOpenPersonalize = (trigger?: HTMLElement | null, target = activeSelection) => {
+    if (!profileReady) return;
+    personalizeOpenerRef.current = trigger ?? personalizeBtnRef.current;
+    setPersonalizeTarget(target);
   };
 
-  const handleUpdateProfile = (
-    profileId: string,
-    updater: (prev: UserProfile) => UserProfile,
+  const handleUpdateProfile = async (
+    target: ProfileSelection,
+    updater: (prev: ProfileDetails) => ProfileDetails,
   ) => {
-    const existing = profiles.find((p) => p.id === profileId);
-    const updated = existing ? updater(existing) : null;
-    setProfiles((prev) => prev.map((p) => (p.id === profileId ? updater(p) : p)));
-    if (isSignedIn && updated && updated !== existing) {
-      void accountSync.syncProfile(updated);
+    if (!profileReady || profileWritePending.current) return false;
+    const isDefault = target.kind === "default";
+    const existing = isDefault ? DEFAULT_DISCOVER_PROFILE : profiles.find((p) => p.id === target.id);
+    if (!existing) return false;
+    const updated = updater(existing);
+    if (updated === existing) return false;
+    const issue = profileListIssue(updated);
+    if (issue) {
+      notifyUser(issue);
+      return false;
     }
+    let saved: UserProfile = isDefault
+      ? { ...updated, id: crypto.randomUUID(), name: "Hồ sơ tùy chỉnh" }
+      : { ...updated, id: target.id };
+    if (isSignedIn) {
+      profileWritePending.current = true;
+      setSavingProfile(true);
+      try {
+        const stored = await accountSync.syncProfile({
+          id: saved.id,
+          name: saved.name,
+          interests: saved.interests,
+          excluded_topics: saved.excludes,
+          description: saved.desc,
+          // The draft list validation above rejects non-live kinds.
+          filters: saved.filters as ProfileFiltersInput | undefined,
+        });
+        if (!stored) return false;
+        saved = {
+          ...saved,
+          name: stored.name,
+          desc: stored.description,
+          interests: stored.interests,
+          excludes: stored.excluded_topics,
+          filters: stored.filters,
+        };
+      } finally {
+        profileWritePending.current = false;
+        setSavingProfile(false);
+      }
+    }
+    setProfiles((prev) => isDefault ? [...prev, saved] : prev.map((p) => p.id === saved.id ? saved : p));
+    if (isDefault && activeSelection.kind === "default") {
+      setSelection((current) => current.kind === "default" ? { kind: "saved", id: saved.id } : current);
+    }
+    return true;
   };
 
+  const handleApplyPersonalization = async (payload: PersonalizationApplyPayload) => {
+    if (!profileReady || profileWritePending.current || !personalizeTarget) return false;
+    const updatedProfile: ProfileDetails = {
+      ...drawerProfile,
+      interests: [...payload.interests],
+      excludes: [...payload.excludes],
+      filters: {
+        source_ids: payload.sourceIds,
+        languages: payload.articleLanguages,
+        content_kinds: payload.contentKinds,
+      },
+    };
+
+    const defaultUnchanged = personalizeTarget.kind === "default" &&
+      !payload.excludes.length && !payload.sourceIds.length && !payload.articleLanguages.length &&
+      payload.interests.join("\n") === drawerProfile.interests.join("\n");
+    if (!defaultUnchanged && !await handleUpdateProfile(personalizeTarget, () => updatedProfile)) return false;
+    setOutputLanguage(payload.outputLanguage);
+    setDays(payload.days);
+    notifyUser("Đã cập nhật tùy chỉnh Khám phá.");
+    return true;
+  };
+
+  const handleResetPersonalization = async () => {
+    if (!profileReady || profileWritePending.current || !personalizeTarget) return false;
+    if (isSignedIn && personalizeTarget.kind === "saved") {
+      const accepted = await handleUpdateProfile(personalizeTarget, (profile) => ({
+        ...profile,
+        interests: profile.defaultInterests,
+        excludes: profile.defaultExcludes,
+        filters: { source_ids: [], languages: [], content_kinds: [] },
+      }));
+      if (!accepted) return false;
+    } else {
+      setSelection(DEFAULT_PROFILE_SELECTION);
+    }
+    setOutputLanguage("vi");
+    setDays(7);
+    setActiveTopic("for_you");
+    setDiscoverReloadNonce((n) => n + 1);
+
+    notifyUser("Đã khôi phục thiết lập Khám phá mặc định.");
+    return true;
+  };
+
+  // Multi-select basket toggle (1..10)
+  const handleToggleSelectArticle = useCallback(
+    (articleId: string) => {
+      setSelectedArticleIds((prev) => {
+        if (prev.includes(articleId)) {
+          return prev.filter((id) => id !== articleId);
+        }
+        if (prev.length >= MAX_SELECTED_ARTICLES) {
+          notifyUser("Tối đa 10 bài mỗi lượt kiểm chứng.");
+          return prev;
+        }
+        return [...prev, articleId];
+      });
+    },
+    [notifyUser],
+  );
+
+  // Two-step Search / Retrieve (POST /api/retrieve)
+  const handleSubmitSearch = useCallback(() => {
+    const trimmed = searchState.query.trim();
+    if (!trimmed || !profileCanRun) return;
+
+    searchAbortRef.current?.abort();
+    const controller = new AbortController();
+    searchAbortRef.current = controller;
+
+    setSearchState((prev) => ({
+      ...prev,
+      loading: true,
+      error: null,
+    }));
+
+    void postRetrieve({
+      request: {
+        query: trimmed,
+        profile: requestProfile,
+        topic: searchState.topic,
+        options: {
+          days: searchState.days,
+          limit: 10,
+        },
+      },
+      accessToken: accessTokenRef.current,
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (searchAbortRef.current !== controller || controller.signal.aborted) return;
+        setSearchState((prev) => ({
+          ...prev,
+          loading: false,
+          response,
+          error: null,
+        }));
+      })
+      .catch((error: unknown) => {
+        if (searchAbortRef.current !== controller || controller.signal.aborted || isAbortError(error)) {
+          return;
+        }
+        const code = error instanceof ApiError ? error.code : "transport_error";
+        const stage = error instanceof ApiError ? error.stage : null;
+        const errorKind = error instanceof ApiError ? error.error_kind : null;
+        const message =
+          error instanceof ApiError
+            ? formatRetrieveError(error.code, error.stage, error.error_kind, error.message)
+            : "Không thể kết nối tới dịch vụ tìm kiếm (/api/retrieve). Vui lòng thử lại.";
+        setSearchState((prev) => ({
+          ...prev,
+          loading: false,
+          response: null,
+          error: { code, stage, errorKind, message },
+        }));
+      });
+  }, [
+    searchState.query,
+    searchState.topic,
+    searchState.days,
+    profileCanRun,
+    requestProfile,
+  ]);
+
+  // On-demand verify selected article IDs via POST /api/briefs/stream
+  const handleVerifyArticleIds = useCallback(
+    (articleIds: readonly string[], title: string) => {
+      if (!profileCanRun || serverAiUnavailable || articleIds.length === 0) return;
+      restoreRequest.current?.abort();
+
+      if (activeView === "discover" && typeof window !== "undefined") {
+        discoverScrollYRef.current = window.scrollY;
+      }
+
+      const request = buildArticleIdsBriefRequest({
+        articleIds,
+        profile: requestProfile,
+        days,
+        outputLanguage,
+      });
+
+      if (!request.article_ids || request.article_ids.length === 0) return;
+
+      lastVerifyRef.current = { articleIds: [...request.article_ids], title };
+      pendingArticleIdsVerifyRef.current = true;
+      setStaleSelectionError(false);
+      setDetailTitle(title);
+      setSearchOpen(false);
+      setIsDevOpen(false);
+      setActiveView("detail");
+
+      void userSession.executeStream(
+        { request },
+        {
+          profileId: historyProfileKey,
+          profileName: activeProfile.name,
+          days,
+          language: outputLanguage,
+          engineLabel: USER_DEFAULT_ENGINE_LABEL,
+        },
+      );
+    },
+    [
+      serverAiUnavailable,
+      activeView,
+      activeProfile,
+      historyProfileKey,
+      profileCanRun,
+      requestProfile,
+      days,
+      outputLanguage,
+      userSession,
+      setActiveView,
+    ],
+  );
+
+  const handleVerifySingleCard = useCallback(
+    (card: DiscoverCard | RetrieveHit) => {
+      handleVerifyArticleIds([card.article_id], card.title);
+    },
+    [handleVerifyArticleIds],
+  );
+
+  const handleVerifySelected = useCallback(() => {
+    if (selectedArticleIds.length === 0) return;
+    const count = selectedArticleIds.length;
+    handleVerifyArticleIds(
+      selectedArticleIds,
+      count === 1 ? "Kiểm chứng bài viết đã chọn" : `Kiểm chứng bản tin (${count} bài nguồn)`,
+    );
+  }, [selectedArticleIds, handleVerifyArticleIds]);
+
+  const handleBackToDiscover = useCallback(() => {
+    setActiveView("discover");
+    const targetScrollY = discoverScrollYRef.current;
+    if (targetScrollY > 0 && typeof window !== "undefined") {
+      requestAnimationFrame(() => {
+        window.scrollTo(0, targetScrollY);
+      });
+    }
+  }, [setActiveView]);
+
+  const handleBackAndRefreshDiscover = useCallback(() => {
+    setStaleSelectionError(false);
+    setActiveView("discover");
+    setDiscoverReloadNonce((n) => n + 1);
+  }, [setActiveView]);
+
+  const handleRetryVerify = useCallback(() => {
+    if (!lastVerifyRef.current) return;
+    handleVerifyArticleIds(lastVerifyRef.current.articleIds, lastVerifyRef.current.title);
+  }, [handleVerifyArticleIds]);
+
+  // Sources CRUD (for SourcesView & Dev Studio quick run)
   const hasFreeSourceSlot = () => {
     const activeCount = sourcesRef.current.filter((source) => source.active).length;
     const reservedCount = [...sourceWrites.current.values()].filter(Boolean).length;
@@ -402,7 +911,7 @@ function AccountWorkspace({
     sourceWrites.current.set(id, activation);
     setPendingSources(new Set(sourceWrites.current.keys()));
     try {
-      return await save() && accountActive.current;
+      return (await save()) && accountActive.current;
     } finally {
       sourceWrites.current.delete(id);
       if (accountActive.current) {
@@ -416,47 +925,59 @@ function AccountWorkspace({
     if (!target || sourceWrites.current.has(id)) return;
     const enabled = !target.active;
     if (enabled && !hasFreeSourceSlot()) {
-      notifyUser(`Chỉ có thể bật tối đa ${MAX_WEB_SOURCES} nguồn tin. Hãy tắt bớt nguồn hoặc chờ nguồn đang lưu.`);
+      notifyUser(
+        `Chỉ có thể bật tối đa ${MAX_WEB_SOURCES} nguồn tin. Hãy tắt bớt nguồn hoặc chờ nguồn đang lưu.`,
+      );
       return;
     }
     if (isSignedIn) {
       await changeSource(id, enabled, () => accountSync.syncSourceUpsert(target, enabled));
       return;
     }
-    updateSources((current) => current.map((source) => source.id === id ? { ...source, active: enabled } : source));
+    updateSources((current) =>
+      current.map((source) => (source.id === id ? { ...source, active: enabled } : source)),
+    );
   };
 
   const addCustomSource = async (draft: Omit<FollowedSource, "active">) => {
     const enabled = hasFreeSourceSlot();
     const source = { ...draft, active: enabled && !isSignedIn };
     updateSources((current) => [source, ...current]);
-    if (isSignedIn && !await changeSource(source.id, enabled, () => accountSync.syncSourceUpsert(source, enabled))) {
-      if (accountActive.current) updateSources((current) => current.filter((item) => item.id !== source.id));
+    if (
+      isSignedIn &&
+      !(await changeSource(source.id, enabled, () => accountSync.syncSourceUpsert(source, enabled)))
+    ) {
+      if (accountActive.current) {
+        updateSources((current) => current.filter((item) => item.id !== source.id));
+      }
       return;
     }
-    notifyUser(enabled
-      ? `Đã thêm nguồn “${source.name}” vào danh sách theo dõi.`
-      : `Đã thêm nguồn “${source.name}” ở trạng thái tắt. Bạn có thể bật khi còn chỗ.`);
+    notifyUser(
+      enabled
+        ? `Đã thêm nguồn “${source.name}” vào danh sách theo dõi.`
+        : `Đã thêm nguồn “${source.name}” ở trạng thái tắt. Bạn có thể bật khi còn chỗ.`,
+    );
   };
 
   const removeCustomSource = async (id: string) => {
     const target = sourcesRef.current.find((source) => source.id === id);
     if (!target || sourceWrites.current.has(id)) return;
-    if (isSignedIn && !await changeSource(id, false, () => accountSync.syncSourceDelete(target))) return;
+    if (isSignedIn && !(await changeSource(id, false, () => accountSync.syncSourceDelete(target)))) {
+      return;
+    }
     updateSources((current) => current.filter((source) => source.id !== id));
     notifyUser("Đã xóa nguồn tin tùy chỉnh.");
   };
 
-  const handleSynthesizeUserBrief = (includeDevOverrides = false) => {
-    if (!includeDevOverrides && serverAiUnavailable) {
+  // Dev Studio quick run (legacy web.sources path kept for Dev Studio only)
+  const handleDevQuickRunFollowedSources = () => {
+    if (!devMode) return;
+    if (activeProfileIssue) {
+      notifyDev(profileRepairNotice(activeProfileIssue));
       return;
     }
-    if (!includeDevOverrides) restoreRequest.current?.abort();
-
-    const session = includeDevOverrides ? devSession : userSession;
-    const studioRun = includeDevOverrides && devMode ? quickRun : undefined;
     if (activeSources.length > MAX_WEB_SOURCES) {
-      (includeDevOverrides ? notifyDev : notifyUser)(sourceOverflowMessage(MAX_WEB_SOURCES));
+      notifyDev(sourceOverflowMessage(MAX_WEB_SOURCES));
     }
     const built = buildBriefRequest({
       source: {
@@ -471,48 +992,55 @@ function AccountWorkspace({
       interests: activeProfile.interests,
       excluded: activeProfile.excludes,
       description: activeProfile.desc,
-      profileFilters: activeProfile.filters,
+      profileFilters: activeProfile.filters as ProfileFiltersInput | undefined,
       contentKinds: [],
       languagesText: "",
       topK: DEFAULT_TOP_K,
       days,
-      outputLanguage: language,
-      devOptions: studioRun?.options,
+      outputLanguage,
+      devOptions: quickRun.options,
     });
 
-    if (!includeDevOverrides && activeNav !== "brief") {
-      setActiveNav("brief");
-    }
-
     if ("error" in built) {
-      session.reportInvalidRequest(built.error);
+      devSession.reportInvalidRequest(built.error);
       return;
     }
 
-    void session.executeStream(built, {
-      profileId: activeProfile.id,
-      profileName: activeProfile.name,
-      days,
-      language,
-      engineLabel: studioRun?.engineLabel ?? USER_DEFAULT_ENGINE_LABEL,
-    }, studioRun?.byok);
+    void devSession.executeStream(
+      built,
+      {
+        profileId: historyProfileKey,
+        profileName: activeProfile.name,
+        days,
+        language: outputLanguage,
+        engineLabel: quickRun.engineLabel,
+      },
+      quickRun.byok,
+    );
   };
 
   const handleRunDevInputs = (payload: SubmitBriefPayload) => {
-    void devSession.executeStream(payload, {
-      profileId: activeProfile.id,
-      profileName: "Dev Input Run",
-      days: payload.request.options?.days ?? 7,
-      language: payload.request.options?.language ?? "vi",
-      engineLabel: inputRun.engineLabel,
-    }, inputRun.byok);
+    void devSession.executeStream(
+      payload,
+      {
+        profileId: historyProfileKey,
+        profileName: "Dev Input Run",
+        days: payload.request.options?.days ?? 7,
+        language: payload.request.options?.language ?? "vi",
+        engineLabel: inputRun.engineLabel,
+      },
+      inputRun.byok,
+    );
   };
 
   const handleRestoreHistoryRun = (record: SessionRunRecord) => {
     restoreRequest.current?.abort();
+    pendingArticleIdsVerifyRef.current = false;
+    setStaleSelectionError(false);
     userSession.restoreRun(record);
+    setDetailTitle(`${record.profileName} (${record.runId})`);
     setIsDevOpen(false);
-    setActiveNav("brief");
+    setActiveView("detail");
   };
 
   const handleRestoreServerRun = async (runId: string) => {
@@ -522,43 +1050,40 @@ function AccountWorkspace({
     try {
       const detail = await accountSync.openServerRun(runId, controller.signal);
       if (!detail || controller.signal.aborted || !accountActive.current) return;
+      pendingArticleIdsVerifyRef.current = false;
+      setStaleSelectionError(false);
       userSession.restoreBriefResult(detail, USER_DEFAULT_ENGINE_LABEL);
-      setActiveNav("brief");
+      setDetailTitle(`${detail.profile.name} (${detail.run_id})`);
+      setActiveView("detail");
     } finally {
       if (restoreRequest.current === controller) restoreRequest.current = null;
     }
   };
 
-  const headerCopy =
-    isDevOpen && devMode
-      ? {
-          eyebrow: "BẢNG ĐIỀU KHIỂN KỸ SƯ · VERIBRIEF_DEV_MODE=true",
-          title: "Dev Studio & Đánh giá ADLC",
-        }
-      : activeNav === "profile" && isSignedIn
-        ? {
-            eyebrow: "Cá nhân hóa chủ đề quan tâm & Lịch sử bản tin đồng bộ theo tài khoản",
-            title: "Hồ sơ quan tâm & Lịch sử phiên",
-          }
-        : NAV_HEADERS[activeNav];
+  const railNav: UserNavTab = activeView === "detail" ? "discover" : activeView;
+
+  const freshnessLabel =
+    discoverFeed.kind === "ready"
+      ? [
+          formatShortTimeVi(discoverFeed.data.generated_at)
+            ? `Cập nhật ${formatShortTimeVi(discoverFeed.data.generated_at)}`
+            : null,
+          `${discoverFeed.data.total} bài`,
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : null;
 
   return (
     <>
-      <a href="#main-workbench" className="skip-link">
+      <a href="#main-workbench" className="skip-link" inert={searchModalOpen}>
         Chuyển đến nội dung chính
       </a>
 
-      {/* 60 FPS Ambient Background: Static Dots + 2 Pre-feathered Orbs (ZERO filter: blur) */}
-      <div className="ambient-bg" aria-hidden="true">
-        <div className="ambient-dots" />
-        <div className="ambient-orb orb-1" />
-        <div className="ambient-orb orb-2" />
-      </div>
-
       <div
-        className={`app-shell${railCollapsed ? " rail-collapsed" : ""}${mobileRailOpen ? " mobile-rail-open" : ""}`}
+        className={`app-shell${railCollapsed ? " rail-collapsed" : ""}${mobileRailOpen ? " mobile-rail-open" : ""}${searchOpen && !isDevOpen ? " search-panel-open" : ""}`}
         data-testid="app-shell"
-        inert={authModalOpen || (isDevOpen && devMode && byokModalOpen)}
+        inert={authModalOpen || personalizeOpen || (isDevOpen && devMode && byokModalOpen)}
       >
         <div
           className={`mobile-backdrop${mobileRailOpen ? " open" : ""}`}
@@ -568,40 +1093,68 @@ function AccountWorkspace({
         />
 
         <LeftRail
-          activeNav={activeNav}
+          activeNav={railNav}
           isDevOpen={isDevOpen && devMode}
           devMode={devMode}
           railCollapsed={railCollapsed}
-          inert={isMobileViewport && !mobileRailOpen}
+          searchOpen={searchOpen && !isDevOpen}
+          inert={(isMobileViewport && !mobileRailOpen) || searchModalOpen}
           isMobileDrawerOpen={isMobileViewport && mobileRailOpen}
-          theme={theme}
-          themeAnim={themeAnim}
+          themePreference={themePreference}
+          resolvedTheme={resolvedTheme}
           serverAiUnavailable={serverAiUnavailable}
           authEnabled={auth.enabled}
           authLoading={auth.status === "loading"}
           authUser={auth.user}
           authTriggerRef={railAuthTriggerRef}
-          briefCount={displayedResult?.items.length ?? 0}
+          searchTriggerRef={railSearchTriggerRef}
           activeFeedCount={activeSources.length}
           historyCount={isSignedIn ? accountSync.serverRuns.length : sessionHistory.length}
           onSelectNav={(nav) => {
             setIsDevOpen(false);
-            setActiveNav(nav);
+            setActiveView(nav);
             closeMobileRail(isMobileViewport && mobileRailOpen);
           }}
+          onToggleSearch={handleToggleSearch}
           onToggleCollapse={setRailCollapsed}
-          onToggleTheme={handleToggleTheme}
+          onSelectThemePreference={onSelectThemePreference}
           onOpenAuth={handleOpenAuth}
           onToggleDevStudio={() => {
             if (!devMode) return;
+            setSearchOpen(false);
+            setPersonalizeTarget(null);
             setIsDevOpen((prev) => !prev);
             closeMobileRail(isMobileViewport && mobileRailOpen);
           }}
         />
 
-        <div className="main-column" inert={isMobileViewport && mobileRailOpen}>
-          <div className="content-frame">
-            <header className="topbar">
+        {!isDevOpen && (
+          <SearchRetrievePanel
+            open={searchOpen}
+            modal={isSearchOverlay}
+            profileReady={profileCanRun}
+            profileNotice={activeProfileIssue ? profileRepairNotice(activeProfileIssue) : null}
+            state={searchState}
+            selectedArticleIds={selectedArticleIds}
+            serverAiUnavailable={serverAiUnavailable}
+            devMode={devMode}
+            returnFocusRef={searchOpenerRef}
+            fallbackFocusRef={isMobileViewport ? mobileSearchTriggerRef : railSearchTriggerRef}
+            onQueryChange={(query) => setSearchState((prev) => ({ ...prev, query }))}
+            onTopicChange={(topic) => setSearchState((prev) => ({ ...prev, topic }))}
+            onDaysChange={(nextDays) => setSearchState((prev) => ({ ...prev, days: nextDays }))}
+            onSubmitSearch={handleSubmitSearch}
+            onToggleSelectArticle={handleToggleSelectArticle}
+            onClearSelection={() => setSelectedArticleIds([])}
+            onVerifySingle={handleVerifySingleCard}
+            onVerifySelected={handleVerifySelected}
+            onClose={() => setSearchOpen(false)}
+          />
+        )}
+
+        <div className="main-column" inert={(isMobileViewport && mobileRailOpen) || searchModalOpen}>
+          <header className="topbar">
+            <div className="topbar-inner">
               <div className="topbar-left">
                 <button
                   ref={mobileMenuBtnRef}
@@ -621,16 +1174,18 @@ function AccountWorkspace({
                   <Menu size={20} aria-hidden="true" />
                 </button>
 
-                <div>
-                  <div className="topbar-eyebrow" data-testid="topbar-eyebrow">
-                    <span>{headerCopy.eyebrow}</span>
-                    {healthState.kind === "error" && (
-                      <span className="meta-badge contradicted">Máy chủ không phản hồi</span>
-                    )}
-                  </div>
-                  <h1 className="topbar-title" data-testid="topbar-title">
-                    {headerCopy.title}
+                <div style={{ minWidth: 0 }}>
+                  <h1 className="topbar-title" data-testid="topbar-title" style={{ margin: 0 }}>
+                    {isDevOpen && devMode ? "Dev Studio & Đánh giá ADLC" : VIEW_TITLES[activeView]}
                   </h1>
+                  {!isDevOpen && activeView === "discover" && freshnessLabel && (
+                    <div className="topbar-meta" data-testid="discover-freshness">
+                      {freshnessLabel}
+                    </div>
+                  )}
+                  {healthState.kind === "error" && (
+                    <span className="meta-badge contradicted">Máy chủ không phản hồi</span>
+                  )}
                 </div>
               </div>
 
@@ -647,39 +1202,54 @@ function AccountWorkspace({
                       Thoát Dev
                     </button>
                   </div>
-                ) : isRunning ? (
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    data-testid="cancel-run-btn"
-                    onClick={handleCancelRun}
-                  >
-                    <Square size={15} aria-hidden="true" />
-                    <span>Hủy tiến trình</span>
-                  </button>
                 ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    data-testid="synthesize-btn"
-                    disabled={activeSources.length === 0 || serverAiUnavailable}
-                    aria-describedby={
-                      [
-                        activeSources.length === 0 ? "missing-sources-notice" : null,
-                        serverAiUnavailable ? "server-ai-unavailable-notice" : null,
-                      ]
-                        .filter(Boolean)
-                        .join(" ") || undefined
-                    }
-                    onClick={() => handleSynthesizeUserBrief(false)}
-                  >
-                    <Zap size={16} aria-hidden="true" />
-                    <span>Tổng hợp bản tin</span>
-                  </button>
+                  <>
+                    <button
+                      ref={mobileSearchTriggerRef}
+                      type="button"
+                      className="mobile-icon-btn"
+                      data-testid="mobile-search-btn"
+                      aria-label="Mở Tìm kiếm và Truy xuất"
+                      aria-expanded={searchOpen}
+                      onClick={(event) => handleToggleSearch(event.currentTarget)}
+                    >
+                      <Search size={18} aria-hidden="true" />
+                    </button>
+
+                    {activeView === "discover" && selectedArticleIds.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        data-testid="topbar-basket-btn"
+                        disabled={serverAiUnavailable}
+                        aria-describedby={
+                          serverAiUnavailable ? "server-ai-unavailable-notice" : undefined
+                        }
+                        onClick={handleVerifySelected}
+                      >
+                        <ShieldCheck size={14} aria-hidden="true" />
+                        <span>Đã chọn {selectedArticleIds.length} bài · Kiểm chứng</span>
+                      </button>
+                    )}
+
+                    {activeView === "discover" && (
+                      <button
+                        type="button"
+                        className="mobile-icon-btn"
+                        data-testid="mobile-personalize-btn"
+                        aria-label="Mở bảng tùy chỉnh"
+                        onClick={(event) => handleOpenPersonalize(event.currentTarget)}
+                      >
+                        <SlidersHorizontal size={18} aria-hidden="true" />
+                      </button>
+                    )}
+                  </>
                 )}
               </div>
-            </header>
+            </div>
+          </header>
 
+          <div className="content-frame">
             <main id="main-workbench">
               {isDevOpen && devMode ? (
                 <DevStudio
@@ -699,7 +1269,7 @@ function AccountWorkspace({
                   onOpenByok={handleOpenByok}
                   onRunWithDevInputs={handleRunDevInputs}
                   onInvalidDevInputs={devSession.reportInvalidRequest}
-                  onQuickRunFollowedSources={() => handleSynthesizeUserBrief(true)}
+                  onQuickRunFollowedSources={handleDevQuickRunFollowedSources}
                   onCancelRun={devSession.handleCancelRun}
                   onNotify={devSession.notifyResult}
                 />
@@ -711,6 +1281,7 @@ function AccountWorkspace({
                       data-testid="server-ai-unavailable-notice"
                       role="status"
                       className="status-banner warning"
+                      style={{ marginBottom: "16px" }}
                     >
                       <AlertTriangle
                         size={18}
@@ -720,131 +1291,53 @@ function AccountWorkspace({
                       <span>{SERVER_AI_UNAVAILABLE_MESSAGE}</span>
                     </div>
                   )}
-                  {activeSources.length === 0 && (
-                    <p
-                      id="missing-sources-notice"
-                      data-testid="missing-sources-notice"
-                      role="status"
-                      className="status-banner neutral"
-                    >
-                      {MISSING_SOURCES_MESSAGE}
-                    </p>
-                  )}
-                  {activeNav === "brief" && (
-                    <section
-                      className="view-section"
-                      data-testid="brief-view"
-                      aria-label="Bản tin công nghệ đã kiểm chứng"
-                    >
-                      <FilterBar
-                        profiles={profiles}
-                        activeProfile={activeProfile}
-                        days={days}
-                        language={language}
-                        activeSourcesCount={activeSources.length}
-                        onSelectProfile={(id) => {
-                          setActiveProfileId(id);
-                          const nextProf = profiles.find((p) => p.id === id);
-                          if (nextProf) {
-                            notify(`Đã chuyển sang hồ sơ “${nextProf.name}”.`);
-                          }
-                        }}
-                        onDaysChange={setDays}
-                        onLanguageChange={setLanguage}
-                        onJumpToSources={() => setActiveNav("sources")}
-                        onUpdateProfile={handleUpdateProfile}
-                        onNotify={notify}
-                      />
 
-                      <PipelineStepper
-                        state={runState}
-                        idleEngineLabel={USER_DEFAULT_ENGINE_LABEL}
-                      />
-
-                      {runState.error && (
-                        <div
-                          role="alert"
-                          data-testid="error-banner"
-                          className="status-banner error"
-                        >
-                          <AlertCircle
-                            size={18}
-                            style={{ flexShrink: 0, marginTop: "2px" }}
-                            aria-hidden="true"
-                          />
-                          <div>
-                            <div className="source-tag-group" style={{ marginBottom: "4px" }}>
-                              <strong>Không thể hoàn tất bản tin</strong>
-                              <span className="meta-badge contradicted" translate="no">
-                                {runState.error.code}
-                              </span>
-                              {runState.error.stage && (
-                                <span className="meta-badge ttl" translate="no">
-                                  giai đoạn: {runState.error.stage}
-                                </span>
-                              )}
-                            </div>
-                            <p style={{ margin: 0 }}>
-                              {runState.localValidationMessage
-                                ?? formatErrorMessage(
-                                  runState.error.code,
-                                  runState.error.message,
-                                  false,
-                                  runState.error.error_kind,
-                                )}
-                            </p>
-                          </div>
-                        </div>
-                      )}
-
-                      {runState.phase === "cancelled" && (
-                        <div
-                          role="status"
-                          aria-live="polite"
-                          data-testid="cancelled-banner"
-                          className="status-banner neutral"
-                        >
-                          <Ban
-                            size={18}
-                            style={{ flexShrink: 0, marginTop: "2px" }}
-                            aria-hidden="true"
-                          />
-                          <span>
-                            Đã hủy tiến trình kiểm chứng theo yêu cầu. Bạn có thể điều chỉnh bộ lọc
-                            hoặc nguồn theo dõi rồi tổng hợp lại bất cứ lúc nào.
-                          </span>
-                        </div>
-                      )}
-
-                      {!displayedResult && runState.phase === "idle" && (
-                        <FirstLoadEmptyState
-                          profileName={activeProfile.name}
-                          activeSourcesCount={activeSources.length}
-                          isRunning={isRunning}
-                          serverAiUnavailable={serverAiUnavailable}
-                          onSynthesize={() => handleSynthesizeUserBrief(false)}
-                          onOpenSources={() => setActiveNav("sources")}
-                        />
-                      )}
-
-                      {displayedResult &&
-                        (displayedResult.items.length === 0 ? (
-                          <ZeroItemsState onAdjustFilters={() => setActiveNav("sources")} />
-                        ) : (
-                          <SplitWorkbench
-                            key={displayedResult.run_id}
-                            result={displayedResult}
-                            onNotify={userSession.notifyResult}
-                          />
-                        ))}
-                    </section>
+                  {activeView === "discover" && (
+                    <DiscoverView
+                      feedState={discoverFeed}
+                      activeTopic={activeTopic}
+                      days={days}
+                      excludedCount={activeProfile.excludes.length}
+                      hasCustomFilters={hasCustomFilters}
+                      selectedArticleIds={selectedArticleIds}
+                      serverAiUnavailable={serverAiUnavailable}
+                      personalizeBtnRef={personalizeBtnRef}
+                      onSelectTopic={(nextTopic) => {
+                        setActiveTopic(nextTopic);
+                        setSearchState((prev) => ({ ...prev, topic: nextTopic }));
+                      }}
+                      onOpenPersonalize={handleOpenPersonalize}
+                      onRetryDiscover={(trigger) => {
+                        if (activeProfileIssue) handleOpenPersonalize(trigger);
+                        else if (profileReady) setDiscoverReloadNonce((n) => n + 1);
+                        else accountSync.refreshAll();
+                      }}
+                      onToggleSelectArticle={handleToggleSelectArticle}
+                      onClearSelection={() => setSelectedArticleIds([])}
+                      onVerifySingle={handleVerifySingleCard}
+                      onVerifySelected={handleVerifySelected}
+                    />
                   )}
 
-                  {activeNav === "sources" && (
+                  {activeView === "detail" && (
+                    <ArticleDetailView
+                      title={detailTitle}
+                      runState={runState}
+                      displayedResult={displayedResult}
+                      staleSelectionError={staleSelectionError}
+                      canRetry={lastVerifyRef.current !== null && !serverAiUnavailable}
+                      onBackToDiscover={handleBackToDiscover}
+                      onBackAndRefreshDiscover={handleBackAndRefreshDiscover}
+                      onRetryVerify={handleRetryVerify}
+                      onCancelRun={handleCancelRun}
+                      onNotify={userSession.notifyResult}
+                    />
+                  )}
+
+                  {activeView === "sources" && (
                     <SourcesView
                       sources={sources}
                       latestResult={displayedResult}
-                      serverAiUnavailable={serverAiUnavailable}
                       isSignedIn={isSignedIn}
                       syncing={accountSync.syncing}
                       pendingSources={pendingSources}
@@ -853,19 +1346,20 @@ function AccountWorkspace({
                       onToggleSource={toggleSource}
                       onAddCustomSource={addCustomSource}
                       onRemoveCustomSource={removeCustomSource}
-                      onSynthesize={() => handleSynthesizeUserBrief(false)}
-                      onOpenBrief={() => setActiveNav("brief")}
+                      onOpenDiscover={() => setActiveView("discover")}
+                      onOpenBrief={() => setActiveView("detail")}
                     />
                   )}
 
-                  {activeNav === "profile" && (
+                  {activeView === "profile" && (
                     <ProfileHistoryView
                       profiles={profiles}
-                      activeProfileId={activeProfile.id}
+                      activeSelection={activeSelection}
+                      profileReady={profileReady && !savingProfile}
                       history={sessionHistory}
                       isSignedIn={isSignedIn}
                       syncing={accountSync.syncing}
-                      syncError={accountSync.syncError}
+                      syncError={profileLoadError ?? accountSync.syncError}
                       serverRuns={accountSync.serverRuns}
                       nextCursor={accountSync.nextCursor}
                       loadingRuns={accountSync.loadingRuns}
@@ -876,7 +1370,14 @@ function AccountWorkspace({
                       onRefreshRuns={accountSync.refreshRuns}
                       onLoadMoreRuns={() => void accountSync.loadMoreRuns()}
                       onRestoreServerRun={(runId) => void handleRestoreServerRun(runId)}
-                      onSelectProfile={setActiveProfileId}
+                      onSelectProfile={(target) => {
+                        if (!profileReady || profileWritePending.current) return;
+                        setSelection(target);
+                      }}
+                      onRepairProfile={(target, trigger) => {
+                        if (!profileReady || profileWritePending.current) return;
+                        handleOpenPersonalize(trigger, target);
+                      }}
                       onUpdateProfile={handleUpdateProfile}
                       onRestoreHistoryRun={handleRestoreHistoryRun}
                       onNotify={notify}
@@ -889,12 +1390,31 @@ function AccountWorkspace({
         </div>
       </div>
 
+      {!isDevOpen && (
+        <PersonalizationDrawer
+          open={personalizeOpen}
+          isSignedIn={isSignedIn}
+          activeProfile={drawerProfile}
+          saving={savingProfile}
+          serverSources={serverSourceOptions}
+          outputLanguage={outputLanguage}
+          days={days}
+          returnFocusRef={personalizeOpenerRef}
+          onApply={handleApplyPersonalization}
+          onResetDefaults={handleResetPersonalization}
+          onOpenSourcesView={() => setActiveView("sources")}
+          onClose={() => setPersonalizeTarget(null)}
+        />
+      )}
+
       {auth.enabled && (
         <AuthModal
           open={authModalOpen}
           user={auth.user}
           onSendMagicLink={auth.sendMagicLink}
-          onSignOut={async () => { await auth.signOut(); }}
+          onSignOut={async () => {
+            await auth.signOut();
+          }}
           onClose={() => setAuthModalOpen(false)}
           returnFocusRef={authOpenerRef}
           fallbackFocusRef={isMobileViewport ? mobileMenuBtnRef : railAuthTriggerRef}
@@ -922,11 +1442,13 @@ function AccountWorkspace({
 
       <div className="toast-host" aria-live="polite" data-testid="toast-host">
         {auth.signOutNotice && <div className="toast-pill">{auth.signOutNotice}</div>}
-        {toasts.filter((toast) => !toast.workspace || toast.workspace === workspace).map((toast) => (
-          <div key={toast.id} className="toast-pill">
-            {toast.message}
-          </div>
-        ))}
+        {toasts
+          .filter((toast) => !toast.workspace || toast.workspace === workspace)
+          .map((toast) => (
+            <div key={toast.id} className="toast-pill">
+              {toast.message}
+            </div>
+          ))}
       </div>
     </>
   );
