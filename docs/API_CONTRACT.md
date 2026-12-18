@@ -199,6 +199,7 @@ stream with the chosen IDs. The stream has no `query` field.
   through `Repository.articles("live")`. Each ID must be visible to the caller, `dataset = "live"`, not `is_demo`,
   not expired, `published_at <= now`, and pass `allowed_for_profile(article, profile)` for the request `profile`
   after source-ID normalisation (§13.1). Exclusions and filters still apply (out-of-circle invariant, §5).
+  An explicit Dev `options.as_of` moves the future-date cutoff to the earlier of `as_of` and the request time.
 - **`options.days` is not applied to `article_ids`:** TTL already bounds stored articles, and a Search hit may be
   older than the Discover window. Because the pipeline's `load` node drops articles older than `RunOptions.days`,
   `services` sets the run's `days` to `min(90, max(options.days, ceil(age of the oldest selected article in days)))`.
