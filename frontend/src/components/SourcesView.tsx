@@ -1,4 +1,4 @@
-import { AlertCircle, Cloud, Loader2, Plus, Trash2, Zap } from "lucide-react";
+import { AlertCircle, Cloud, Compass, Loader2, Plus, Trash2 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { getCorpusStats } from "../api/client.ts";
@@ -14,7 +14,6 @@ type FeedCatFilter = "all" | "ai" | "infra";
 interface SourcesViewProps {
   sources: readonly FollowedSource[];
   latestResult: BriefResult | null;
-  serverAiUnavailable?: boolean;
   isSignedIn?: boolean;
   syncing?: boolean;
   pendingSources?: ReadonlySet<string>;
@@ -23,7 +22,7 @@ interface SourcesViewProps {
   onToggleSource: (sourceId: string) => void;
   onAddCustomSource: (source: Omit<FollowedSource, "active">) => void;
   onRemoveCustomSource: (sourceId: string) => void;
-  onSynthesize: () => void;
+  onOpenDiscover?: () => void;
   onOpenBrief: () => void;
 }
 
@@ -37,7 +36,6 @@ function coverageKey(kind: string, locator: string): string {
 export function SourcesView({
   sources,
   latestResult,
-  serverAiUnavailable = false,
   isSignedIn = false,
   syncing = false,
   pendingSources,
@@ -46,7 +44,7 @@ export function SourcesView({
   onToggleSource,
   onAddCustomSource,
   onRemoveCustomSource,
-  onSynthesize,
+  onOpenDiscover,
   onOpenBrief,
 }: SourcesViewProps) {
   const [category, setCategory] = useState<FeedCatFilter>("all");
@@ -313,19 +311,20 @@ export function SourcesView({
         {!latestResult || latestResult.sources.length === 0 ? (
           <div className="glass-subtle collected-row" data-testid="collected-empty">
             <p className="feed-desc">
-              Chưa có bài viết nào được thu thập trong phiên này. Nhấn “Tổng hợp bản tin” để tải dữ
-              liệu trực tiếp từ {activeCount} nguồn đang bật.
+              Chưa có bài viết nào được kiểm chứng trong phiên này. Mở trang Khám phá để duyệt bài
+              từ kho dữ liệu và kiểm chứng theo yêu cầu.
             </p>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={activeCount === 0 || serverAiUnavailable}
-              aria-describedby={serverAiUnavailable ? "server-ai-unavailable-notice" : undefined}
-              onClick={onSynthesize}
-            >
-              <Zap size={14} aria-hidden="true" />
-              <span>Tổng hợp ngay</span>
-            </button>
+            {onOpenDiscover && (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                data-testid="sources-open-discover-btn"
+                onClick={onOpenDiscover}
+              >
+                <Compass size={14} aria-hidden="true" />
+                <span>Mở Khám phá</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="collected-list" data-testid="collected-list">

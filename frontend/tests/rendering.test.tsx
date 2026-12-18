@@ -1,16 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { DigestItemCard } from "../src/components/DigestItemCard.tsx";
+import { DiscoverCard } from "../src/components/DiscoverCard.tsx";
 import { ExportToolbar } from "../src/components/ExportToolbar.tsx";
-import { FilterBar } from "../src/components/FilterBar.tsx";
+import { FilterChips } from "../src/components/FilterChips.tsx";
 import { InputComposer } from "../src/components/InputComposer.tsx";
 import { PipelineStepper } from "../src/components/PipelineStepper.tsx";
 import { SourcePane } from "../src/components/SourcePane.tsx";
 import { SplitWorkbench } from "../src/components/SplitWorkbench.tsx";
+import { TopicPillsBar } from "../src/components/TopicPillsBar.tsx";
 import { createInitialRunState } from "../src/lib/pipelineState.ts";
-import { createInitialProfiles } from "../src/lib/presets.ts";
 import type { PipelineRunState } from "../src/lib/pipelineState.ts";
-import { makeManySourcesResult, makeResult } from "./fixtures.ts";
+import { makeDiscoverCards, makeManySourcesResult, makeResult } from "./fixtures.ts";
 
 afterEach(() => {
   cleanup();
@@ -21,8 +22,6 @@ afterEach(() => {
 const noop = () => {};
 
 it("shows the first chip row and makes the remaining chips available on expansion", () => {
-  const [profile] = createInitialProfiles();
-  const activeProfile = { ...profile, interests: ["RAG", "LLM"], excludes: ["quảng cáo"] };
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.matches(".active-chips-flow")) return new DOMRect(0, 0, 250, 71);
     if (this.matches(".topic-chip")) {
@@ -30,11 +29,16 @@ it("shows the first chip row and makes the remaining chips available on expansio
     }
     return new DOMRect();
   });
-  render(<FilterBar
-    profiles={[activeProfile]} activeProfile={activeProfile} days={7} language="vi"
-    activeSourcesCount={1} onSelectProfile={noop} onDaysChange={noop} onLanguageChange={noop}
-    onJumpToSources={noop} onUpdateProfile={noop} onNotify={noop}
-  />);
+  render(
+    <FilterChips
+      interests={["RAG", "LLM"]}
+      excludes={["quảng cáo"]}
+      onRemoveInterest={noop}
+      onRemoveExclude={noop}
+    >
+      <span>Thẻ đang áp dụng</span>
+    </FilterChips>,
+  );
   const chips = screen.getByTestId("filter-chips-box");
   const toggle = screen.getByTestId("toggle-filter-chips-btn");
   const first = screen.getByText("RAG").closest(".topic-chip")!;
@@ -57,8 +61,6 @@ it("shows the first chip row and makes the remaining chips available on expansio
 });
 
 it("re-measures chip row after document.fonts.ready resolves (FE-29)", async () => {
-  const [profile] = createInitialProfiles();
-  const activeProfile = { ...profile, interests: ["RAG", "LLM"], excludes: ["quảng cáo"] };
   let fontsLoaded = false;
   let resolveFonts!: () => void;
   const ready = new Promise<void>((resolve) => { resolveFonts = resolve; });
@@ -76,11 +78,16 @@ it("re-measures chip row after document.fonts.ready resolves (FE-29)", async () 
     return new DOMRect();
   });
 
-  render(<FilterBar
-    profiles={[activeProfile]} activeProfile={activeProfile} days={7} language="vi"
-    activeSourcesCount={1} onSelectProfile={noop} onDaysChange={noop} onLanguageChange={noop}
-    onJumpToSources={noop} onUpdateProfile={noop} onNotify={noop}
-  />);
+  render(
+    <FilterChips
+      interests={["RAG", "LLM"]}
+      excludes={["quảng cáo"]}
+      onRemoveInterest={noop}
+      onRemoveExclude={noop}
+    >
+      <span>Thẻ đang áp dụng</span>
+    </FilterChips>,
+  );
 
   const second = screen.getByText("LLM").closest(".topic-chip")!;
   expect(screen.getByTestId("toggle-filter-chips-btn").textContent).toBe("+1");
@@ -96,8 +103,6 @@ it("re-measures chip row after document.fonts.ready resolves (FE-29)", async () 
 });
 
 it("measures chip rows using untransformed layout offsets when available width grows (FE-43)", () => {
-  const [profile] = createInitialProfiles();
-  const activeProfile = { ...profile, interests: ["RAG", "LLM"], excludes: ["quảng cáo"] };
   let wide = false;
   const callbacks: ResizeObserverCallback[] = [];
   class MockResizeObserver {
@@ -125,24 +130,27 @@ it("measures chip rows using untransformed layout offsets when available width g
     if (this.matches(".active-chips-flow")) return new DOMRect(0, 0, wide ? 420 : 250, wide ? 32 : 71);
     if (this.matches(".topic-chip")) {
       const layoutTop = !wide && this.matches(":nth-child(3)") ? 39 : 0;
-      // Simulate `.topic-chip[inert] { transform: translate3d(0, 6px, 0); }` shifting rect.top by 6px
       const transformOffset = this.hasAttribute("inert") ? 6 : 0;
       return new DOMRect(0, layoutTop + transformOffset, 100, 32);
     }
     return new DOMRect();
   });
 
-  render(<FilterBar
-    profiles={[activeProfile]} activeProfile={activeProfile} days={7} language="vi"
-    activeSourcesCount={1} onSelectProfile={noop} onDaysChange={noop} onLanguageChange={noop}
-    onJumpToSources={noop} onUpdateProfile={noop} onNotify={noop}
-  />);
+  render(
+    <FilterChips
+      interests={["RAG", "LLM"]}
+      excludes={["quảng cáo"]}
+      onRemoveInterest={noop}
+      onRemoveExclude={noop}
+    >
+      <span>Thẻ đang áp dụng</span>
+    </FilterChips>,
+  );
 
   const third = screen.getByText("− quảng cáo").closest(".topic-chip")!;
   expect(screen.getByTestId("toggle-filter-chips-btn").textContent).toBe("+1");
   expect(third.hasAttribute("inert")).toBe(true);
 
-  // Widening puts the 3rd chip onto layout row 1, even while [inert] still shifts its bounding rect +6px
   wide = true;
   act(() => {
     for (const cb of callbacks) cb([], {} as ResizeObserver);
@@ -154,6 +162,60 @@ it("measures chip rows using untransformed layout offsets when available width g
 
   offsetTopSpy.mockRestore();
   offsetHeightSpy.mockRestore();
+});
+
+it("renders DiscoverCard featured fallback metadata when keywords are empty and safely highlights titles", () => {
+  const allCard = {
+    ...makeDiscoverCards("all")[0],
+    title: "<script>alert(1)</script> Đánh giá RAG",
+    matched_keywords: ["RAG"],
+    matched_clusters: [],
+  };
+  const { container } = render(
+    <DiscoverCard
+      card={allCard}
+      variant="featured"
+      selected={false}
+      onToggleSelect={noop}
+      onVerifySingle={noop}
+    />,
+  );
+  expect(container.querySelectorAll("script")).toHaveLength(0);
+  expect(container.querySelector("mark")?.textContent).toBe("RAG");
+
+  cleanup();
+  const emptyKwCard = makeDiscoverCards("all")[0];
+  render(
+    <DiscoverCard
+      card={emptyKwCard}
+      variant="featured"
+      selected={false}
+      onToggleSelect={noop}
+      onVerifySingle={noop}
+    />,
+  );
+  expect(screen.getByTestId("discover-featured-fallback-meta")).toBeTruthy();
+  expect(screen.queryByText("Cụm chủ đề khớp")).toBeNull();
+});
+
+it("supports roving tabindex keyboard navigation on TopicPillsBar", () => {
+  const onSelectTopic = vi.fn();
+  render(
+    <TopicPillsBar
+      activeTopic="for_you"
+      hasCustomFilters={false}
+      onSelectTopic={onSelectTopic}
+      onOpenPersonalize={noop}
+    />,
+  );
+  const pills = within(screen.getByTestId("topic-pills-bar")).getAllByRole("tab");
+  expect(pills).toHaveLength(7);
+  expect(pills.map((el) => el.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1]);
+  pills[0].focus();
+  fireEvent.keyDown(pills[0], { key: "ArrowRight" });
+  expect(onSelectTopic).toHaveBeenCalledWith("all");
+  fireEvent.keyDown(pills[0], { key: "End" });
+  expect(onSelectTopic).toHaveBeenCalledWith("arxiv");
 });
 
 it("renders markup in titles, summaries and keywords as text and marks literal Unicode matches", () => {

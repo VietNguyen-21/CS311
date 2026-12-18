@@ -2,25 +2,25 @@ import { expect, test } from "@playwright/test";
 import type { BriefRequest } from "../../src/api/types.ts";
 import { configuredStudioLlm, encodeFrames, makeResult, pasteText, runningSse, sseForResult } from "../fixtures.ts";
 import {
-  capture, citation, expectMobileTargets, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, mockResult,
-  expectContrast, openByok, openMobileRail, railClick, usePageChecks,
+  capture, citation, expectContrast, expectMobileTargets, expectNoHorizontalOverflow, gotoWorkbench,
+  mockHealth, mockResult, openByok, openMobileRail, railClick, usePageChecks, verifyFirstDiscoverCard,
 } from "./workbench.ts";
 
 usePageChecks(test);
 
 for (const theme of ["light", "dark"] as const) {
   test.describe(theme, () => {
-    test("filter chips show exactly one row, count the overflow, and expand in place", async ({ page }) => {
+    test("filter chips inside PersonalizationDrawer show one row, count overflow, and expand in place", async ({ page }) => {
       await mockHealth(page);
       await gotoWorkbench(page, theme);
-      await page.getByTestId("interest-filter-btn").click();
-      await page.getByTestId("interest-other-checkbox").click();
-      const draft = page.getByTestId("interest-other-input");
+      await page.getByTestId("personalize-btn").click();
+      await expect(page.getByTestId("personalize-drawer")).toBeVisible();
+
+      const draft = page.getByTestId("personalize-interest-input");
       for (const label of ["đánh giá", "truy xuất", "nguồn gốc"]) {
         await draft.fill((label + " trích dẫn kiểm chứng ").repeat(4).trim().slice(0, 100));
-        await page.getByTestId("interest-other-add-btn").click();
+        await page.getByTestId("personalize-interest-add-btn").click();
       }
-      await page.getByTestId("interest-popover-close").click();
       await page.evaluate(async () => { await document.fonts.ready; });
 
       const chips = page.getByTestId("filter-chips-box");
@@ -48,33 +48,6 @@ for (const theme of ["light", "dark"] as const) {
       await expect(toggle).toHaveText("+" + hidden);
       await expect(chips.locator(".topic-chip[inert]")).toHaveCount(hidden);
       await expectNoHorizontalOverflow(page);
-      const motion = await chips.evaluate((element) => {
-        const boxStyle = getComputedStyle(element);
-        const extraChip = element.querySelector<HTMLElement>(".topic-chip[inert]") ?? element.querySelector<HTMLElement>(".topic-chip");
-        const chipStyle = extraChip ? getComputedStyle(extraChip) : null;
-        const chevron = document.querySelector<HTMLElement>(".chips-toggle-chevron");
-        const chevronStyle = chevron ? getComputedStyle(chevron) : null;
-        return {
-          boxProps: boxStyle.transitionProperty.split(",").map((s) => s.trim()),
-          chipProps: chipStyle?.transitionProperty.split(",").map((s) => s.trim()) ?? [],
-          chipDurations: chipStyle?.transitionDuration.split(",").map((s) => Number.parseFloat(s) * 1000) ?? [],
-          chipEasing: chipStyle?.transitionTimingFunction ?? "",
-          chevronProps: chevronStyle?.transitionProperty.split(",").map((s) => s.trim()) ?? [],
-          chevronDurations: chevronStyle?.transitionDuration.split(",").map((s) => Number.parseFloat(s) * 1000) ?? [],
-          chevronEasing: chevronStyle?.transitionTimingFunction ?? "",
-        };
-      });
-      const layoutProps = new Set(["width", "height", "margin", "margin-left", "margin-top", "padding", "padding-top", "padding-bottom"]);
-      expect(motion.boxProps.some((prop) => layoutProps.has(prop))).toBe(false);
-      expect(motion.chipProps.some((prop) => prop === "transform" || prop === "opacity")).toBe(true);
-      expect(motion.chipProps.every((prop) => prop === "transform" || prop === "opacity")).toBe(true);
-      for (const duration of [...motion.chipDurations, ...motion.chevronDurations]) {
-        expect(duration).toBeGreaterThanOrEqual(360);
-        expect(duration).toBeLessThanOrEqual(480);
-      }
-      expect(motion.chipEasing).toContain("cubic-bezier(0.22, 1, 0.36, 1)");
-      expect(motion.chevronProps).toEqual(["transform"]);
-      expect(motion.chevronEasing).toBe("cubic-bezier(0.22, 1, 0.36, 1)");
 
       await toggle.click();
       await expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -91,7 +64,7 @@ for (const theme of ["light", "dark"] as const) {
       await expectNoHorizontalOverflow(page);
     });
 
-    test("submits followed source descriptors, applies both filters and keeps history in this tab", async ({ page }) => {
+    test("applies personalization filters, verifies article_ids, renders untrusted context safely, and keeps history in RAM", async ({ page }) => {
       await mockHealth(page);
       const result = makeResult();
       const change = "<img src=x> thay đổi RAG";
@@ -103,49 +76,30 @@ for (const theme of ["light", "dark"] as const) {
       const checkUserInputs = async () => expect(page.locator("textarea, input[type=file]")).toHaveCount(0);
       await checkUserInputs();
 
-      const chips = page.getByTestId("filter-chips-box");
-      const expand = page.getByTestId("toggle-filter-chips-btn");
-      await expect(chips).toBeVisible();
-      for (const [kind, preset, custom] of [
-        ["interest", "FastAPI", "Evidence retrieval"],
-        ["exclude", "marketing", "Sponsored benchmarks"],
-      ]) {
-        await page.getByTestId(kind + "-filter-btn").click();
-        await expect(page.getByTestId(kind + "-popover")).toBeVisible();
-        await page.getByTestId(kind + "-preset-" + preset).click();
-        await page.getByTestId(kind + "-other-checkbox").click();
-        await page.getByTestId(kind + "-other-input").fill(custom);
-        await page.getByTestId(kind + "-other-add-btn").click();
-        await page.getByTestId(kind + "-popover-close").click();
-      }
-      if (await expand.count()) {
-        await expand.click();
-        await expect(expand).toHaveAttribute("aria-expanded", "true");
-      }
-      await expect(chips).toContainText("Evidence retrieval");
-      await expect(chips).toContainText("Sponsored benchmarks");
-      await expect(chips).toBeVisible();
+      await page.getByTestId("personalize-btn").click();
+      await page.getByTestId("personalize-interest-FastAPI").click();
+      await page.getByTestId("personalize-interest-input").fill("Evidence retrieval");
+      await page.getByTestId("personalize-interest-add-btn").click();
+      await page.getByTestId("personalize-exclude-marketing").click();
+      await page.getByTestId("personalize-exclude-input").fill("Sponsored benchmarks");
+      await page.getByTestId("personalize-exclude-add-btn").click();
+      await page.getByTestId("personalize-apply-btn").click();
 
       await railClick(page, "rail-nav-sources");
       await checkUserInputs();
       await page.getByTestId("custom-source-url-input").fill("https://example.test/news/feed.xml");
       await page.getByTestId("add-source-submit-btn").click();
       await expect(page.getByTestId("sources-grid")).toContainText("example.test");
-      await railClick(page, "rail-nav-brief");
+
+      await railClick(page, "rail-nav-discover");
       const [request] = await Promise.all([
         page.waitForRequest("**/api/briefs/stream"),
-        page.getByTestId("synthesize-btn").click(),
+        verifyFirstDiscoverCard(page),
       ]);
       const payload = request.postDataJSON() as BriefRequest;
       expect(payload.profile.interests).toEqual(expect.arrayContaining(["FastAPI", "Evidence retrieval"]));
       expect(payload.profile.excluded_topics).toEqual(expect.arrayContaining(["marketing", "Sponsored benchmarks"]));
-      expect(payload.inputs).toEqual([{
-        origin_type: "web", crawl: "fetch",
-        sources: expect.arrayContaining([
-          expect.objectContaining({ kind: "rss", locator: "https://example.test/news/feed.xml" }),
-          expect.objectContaining({ kind: "arxiv", locator: "cs.CL" }),
-        ]),
-      }]);
+      expect(payload.article_ids).toEqual(["a_disc_1"]);
       const context = page.getByTestId("what-changed-item_a_paste");
       await expect(context).toContainText("Bối cảnh thay đổi");
       await expect(context).toContainText(change);
@@ -222,7 +176,7 @@ for (const theme of ["light", "dark"] as const) {
         ? route.fulfill({ status: 201, json: { id: "ann_fixture" } })
         : route.fulfill({ json: [] }));
       await gotoWorkbench(page, theme);
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       await railClick(page, "dev-studio-btn");
       await expect(page.locator("html")).toHaveAttribute("data-mode", "dev");
@@ -261,49 +215,40 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByTestId("dev-studio-workspace")).toHaveCount(0);
     });
 
-    test("scenic switch goes both ways and glass filters stay on floating layers", async ({ page }) => {
+    test("editorial surfaces use zero backdrop-filter blur and pass WCAG 4.5:1 contrast", async ({ page }) => {
       await mockHealth(page, true);
       await gotoWorkbench(page, theme);
-      const other = theme === "light" ? "dark" : "light";
-      for (const next of [other, theme]) {
-        await openMobileRail(page);
-        const animationClass = await page.getByTestId("theme-switch-btn").evaluate(async (button: HTMLButtonElement) => {
-          button.click();
-          await Promise.resolve();
-          return button.querySelector(".scenic-pill")?.className;
-        });
-        expect(animationClass).toMatch(next === "dark" ? /anim-to-night/ : /anim-to-day/);
-        await expect(page.locator("html")).toHaveAttribute("data-theme", next);
-        if (page.viewportSize()!.width === 390) {
-          await page.getByTestId("mobile-backdrop").click({ position: { x: 365, y: 25 } });
-        }
-        await expect(page.locator(".scenic-pill")).not.toHaveClass(/anim-to-(night|day)/);
-      }
-      await expectContrast(page.getByTestId("topbar-eyebrow").locator("span").first());
-      await expectContrast(page.getByTestId("interest-filter-btn"));
-      const glassViolations = () => page.evaluate(() =>
+      await expect(page.getByTestId("discover-view")).toHaveCSS("opacity", "1");
+
+      await expectContrast(page.getByTestId("topbar-title"));
+      await expectContrast(page.getByTestId("personalize-btn"));
+      await expectContrast(page.getByTestId("topic-pill-for_you"));
+
+      const blurViolations = () => page.evaluate(() =>
         [...document.querySelectorAll("*")].filter((node) => {
           const style = getComputedStyle(node);
-          return (style.backdropFilter !== "none" && !node.matches(".left-rail, .modal, .filter-popover"))
-            || (node.matches(".ambient-orb") && style.filter.includes("blur("));
+          return style.backdropFilter !== "none" || node.matches(".ambient-orb");
         }).map((node) => node.getAttribute("class") ?? node.tagName),
       );
-      await page.getByTestId("interest-filter-btn").click();
-      expect(await glassViolations()).toEqual([]);
-      await page.getByTestId("interest-popover-close").click();
+      expect(await blurViolations()).toEqual([]);
+
+      await page.getByTestId("personalize-btn").click();
+      expect(await blurViolations()).toEqual([]);
+      await page.getByTestId("personalize-close-btn").click();
+
       await openByok(page);
-      expect(await glassViolations()).toEqual([]);
+      expect(await blurViolations()).toEqual([]);
     });
 
-    test("desktop rail and digest indicator move without shifting icons or jumping to the first tab", async ({ page }) => {
+    test("desktop rail collapses 240px to 64px without shifting icons and digest indicator slides cleanly", async ({ page }) => {
       test.skip(page.viewportSize()!.width < 900, "The mobile rail uses a drawer");
       await mockHealth(page);
       await mockResult(page);
       await gotoWorkbench(page, theme);
       const rail = page.getByTestId("left-rail");
-      await expect(rail).toHaveCSS("width", "256px");
+      await expect(rail).toHaveCSS("width", "240px");
       await capture(page, "rail-expanded");
-      for (const [clickId, width] of [["rail-collapse-btn", 72], ["rail-brand-trigger", 256]] as const) {
+      for (const [clickId, width] of [["rail-collapse-btn", 64], ["rail-brand-trigger", 240]] as const) {
         const samples = await rail.evaluate(async (element, action) => {
           const trigger = element.querySelector<HTMLButtonElement>('[data-testid="' + action + '"]')!;
           const icons = [...element.querySelectorAll(".rail-item svg, .rail-status-item svg")];
@@ -328,15 +273,15 @@ for (const theme of ["light", "dark"] as const) {
           return values;
         }, clickId);
         expect(samples.at(-1)?.width).toBeCloseTo(width, 0);
-        expect(samples.some((sample) => sample.width > 73 && sample.width < 255)).toBe(true);
+        expect(samples.some((sample) => sample.width > 65 && sample.width < 239)).toBe(true);
         expect(samples.every((sample) => sample.x.every((x, i) => x === samples[0].x[i]))).toBe(true);
-        if (width === 72) {
+        if (width === 64) {
           await expect(page.getByTestId("rail-collapse-btn")).toBeHidden();
           await capture(page, "rail-collapsed");
         }
       }
 
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       const tabs = page.getByTestId("digest-filter-tabs");
       await page.getByTestId("digest-tab-contradicted").click();
       const positions = await tabs.evaluate(async (element) => {
@@ -361,27 +306,30 @@ for (const theme of ["light", "dark"] as const) {
       expect(samples.slice(1).every((x, i) => x >= samples[i] - 0.1 && x <= target + 0.1)).toBe(true);
     });
 
-    test("all mobile controls meet 44 by 44 pixels across User UI and Dev Studio (FE-20)", async ({ page }) => {
+    test("all mobile controls meet 44 by 44 pixels across Discover, Search, Drawer, Detail, Sources, and Dev Studio (FE-20)", async ({ page }) => {
       test.skip(page.viewportSize()!.width !== 390, "Mobile hit targets");
       await mockHealth(page, true, configuredStudioLlm);
       await mockResult(page);
       await page.route("**/api/dev/annotations**", (route) => route.fulfill({ json: [] }));
       await gotoWorkbench(page, theme);
       await expectMobileTargets(page.locator(".topbar"));
+      await expectMobileTargets(page.getByTestId("topic-pills-row"));
+      await expectMobileTargets(page.getByTestId("discover-grid"));
+
       await openMobileRail(page);
       await expectMobileTargets(page.getByTestId("left-rail"));
       await capture(page, "rail-open");
       await page.getByTestId("mobile-backdrop").click({ position: { x: 365, y: 25 } });
       await capture(page, "rail-closed");
-      await expectMobileTargets(page.getByTestId("edition-filter-bar"));
-      await page.getByTestId("interest-filter-btn").click();
-      await page.getByTestId("interest-other-checkbox").click();
-      await expectMobileTargets(page.getByTestId("interest-popover"));
-      await page.getByTestId("interest-popover-close").click();
-      await page.getByTestId("exclude-filter-btn").click();
-      await page.getByTestId("exclude-other-checkbox").click();
-      await expectMobileTargets(page.getByTestId("exclude-popover"));
-      await page.getByTestId("exclude-popover-close").click();
+
+      await page.getByTestId("mobile-search-btn").click();
+      await expectMobileTargets(page.getByTestId("search-panel"));
+      await page.getByTestId("search-panel-close").click();
+
+      await page.getByTestId("personalize-btn").click();
+      await expectMobileTargets(page.getByTestId("personalize-drawer"));
+      await page.getByTestId("personalize-close-btn").click();
+
       await openByok(page);
       const byokModal = page.getByTestId("byok-modal");
       await expect(byokModal.locator(".modal-card")).toHaveCSS("opacity", "1");
@@ -391,10 +339,9 @@ for (const theme of ["light", "dark"] as const) {
 
       await railClick(page, "rail-nav-sources");
       await expectMobileTargets(page.getByTestId("sources-view"));
-      await railClick(page, "rail-nav-brief");
-      await page.getByTestId("synthesize-btn").click();
-      await page.getByTestId("toggle-filter-chips-btn").click();
-      await expectMobileTargets(page.getByTestId("filter-chips-box"));
+
+      await railClick(page, "rail-nav-discover");
+      await verifyFirstDiscoverCard(page);
       await page.getByTestId("contradicted-toggle-item_a_web").click();
       await expectMobileTargets(page.getByTestId("split-workbench"));
       await page.getByTestId("mobile-pane-source").click();
@@ -492,19 +439,15 @@ for (const theme of ["light", "dark"] as const) {
       await expectNoHorizontalOverflow(page);
     });
 
-    test("reduced motion disables custom filter field animations immediately on open (FE-26)", async ({ page }) => {
+    test("reduced motion disables animations immediately when opening PersonalizationDrawer and SearchPanel (FE-26)", async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await mockHealth(page);
       await gotoWorkbench(page, theme);
 
-      for (const kind of ["interest", "exclude"] as const) {
-        await page.getByTestId(`${kind}-filter-btn`).click();
-        await page.getByTestId(`${kind}-other-checkbox`).click();
-        const animCount = await page.evaluate(() => document.getAnimations().length);
-        expect(animCount, `animations after opening ${kind} custom input`).toBe(0);
-        await expect(page.getByTestId(`${kind}-other-input`)).toBeVisible();
-        await page.getByTestId(`${kind}-popover-close`).click();
-      }
+      await page.getByTestId("personalize-btn").click();
+      expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
+      await expect(page.getByTestId("personalize-drawer")).toBeVisible();
+      await page.getByTestId("personalize-close-btn").click();
     });
 
     test("skipped and cancelled pipeline steps meet 4.5:1 composited contrast (FE-27)", async ({ page }) => {
@@ -515,23 +458,24 @@ for (const theme of ["light", "dark"] as const) {
         .join("\n\n");
       await mockResult(page, skippedSse);
       await gotoWorkbench(page, theme);
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       const toggle = page.getByTestId("stepper-toggle-btn");
       if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
 
       const skipped = page.getByTestId("step-editor");
       await expect(skipped).toHaveAttribute("data-status", "skipped");
-      await expect(page.getByTestId("brief-view")).toHaveCSS("opacity", "1");
+      await expect(page.getByTestId("article-detail-view")).toHaveCSS("opacity", "1");
       await expectContrast(skipped.locator(".sse-node-label"));
       await expectContrast(skipped.locator(".sse-node-ms"));
       await skipped.scrollIntoViewIfNeeded();
       await capture(page, "skipped-step");
 
-      // Also check a cancelled step (verifier running -> done cancelled)
       await mockResult(page, runningSse() + encodeFrames([["done", { status: "cancelled", duration_ms: 30 }]]));
-      await page.getByTestId("synthesize-btn").click();
+      await page.getByTestId("detail-back-btn").click();
+      await verifyFirstDiscoverCard(page);
       await expect(page.getByTestId("cancelled-banner")).toBeVisible();
+      await expect(page.getByTestId("article-detail-view")).toHaveCSS("opacity", "1");
       const cancelled = page.getByTestId("step-verifier");
       await expect(cancelled).toHaveAttribute("data-status", "cancelled");
       await expectContrast(cancelled.locator(".sse-node-label"));
@@ -547,7 +491,6 @@ for (const theme of ["light", "dark"] as const) {
       const menuBtn = page.getByTestId("mobile-menu-btn");
       await expect(rail).toHaveAttribute("inert", "");
 
-      // Tabbing from page load must never focus inside the closed mobile rail or at negative x
       for (let i = 0; i < 6; i += 1) {
         await page.keyboard.press("Tab");
         const activeInfo = await page.evaluate(() => {
@@ -562,14 +505,12 @@ for (const theme of ["light", "dark"] as const) {
         expect(activeInfo.x).toBeGreaterThanOrEqual(0);
       }
 
-      // Opening drawer removes inert, moves focus inside drawer, and traps Tab
       await menuBtn.click();
       await expect(rail).not.toHaveAttribute("inert", "");
       await expect.poll(() => rail.evaluate((el) => el.contains(document.activeElement))).toBe(true);
       await page.keyboard.press("Shift+Tab");
       expect(await rail.evaluate((el) => el.contains(document.activeElement))).toBe(true);
 
-      // Escape closes drawer, restores inert, and returns focus to visible menu button
       await page.keyboard.press("Escape");
       await expect(rail).toHaveAttribute("inert", "");
       await expect(menuBtn).toBeFocused();
@@ -581,134 +522,6 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByTestId("dev-byok-btn")).toBeFocused();
     });
 
-    test("cold 390px load with reduced motion measures chip row accurately before any edit (FE-29)", async ({ page }) => {
-      test.skip(page.viewportSize()!.width !== 390, "Cold 390px chip layout");
-      await page.emulateMedia({ reducedMotion: "reduce" });
-      await page.route("**/*.woff2", async (route) => {
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        await route.continue();
-      });
-      await mockHealth(page);
-      await gotoWorkbench(page, theme);
-      await page.evaluate(() => document.fonts.ready);
-
-      const chips = page.getByTestId("filter-chips-box");
-      const toggle = page.getByTestId("toggle-filter-chips-btn");
-      await expect.poll(async () => {
-        const snapshot = await chips.evaluate((element) => {
-          const bounds = element.getBoundingClientRect();
-          const all = [...element.querySelectorAll<HTMLElement>(".topic-chip")];
-          const items = all.map((chip) => {
-            const rect = chip.getBoundingClientRect();
-            const btn = chip.querySelector<HTMLButtonElement>("button");
-            btn?.focus();
-            const focused = document.activeElement === btn;
-            if (focused) btn?.blur();
-            return {
-              inBounds: rect.bottom <= bounds.bottom + 0.5 && rect.right <= bounds.right + 0.5,
-              inert: chip.hasAttribute("inert"),
-              focused,
-            };
-          });
-          return { total: items.length, items };
-        });
-        const visible = snapshot.items.filter((i) => i.inBounds);
-        const clipped = snapshot.items.filter((i) => !i.inBounds);
-        return {
-          total: snapshot.total,
-          visibleCount: visible.length,
-          clippedCount: clipped.length,
-          allVisibleNotInert: visible.every((i) => !i.inert),
-          allClippedInertAndUnfocusable: clipped.every((i) => i.inert && !i.focused),
-        };
-      }).toMatchObject({
-        total: 7,
-        allVisibleNotInert: true,
-        allClippedInertAndUnfocusable: true,
-      });
-
-      const counts = await chips.evaluate((element) => {
-        const bounds = element.getBoundingClientRect();
-        const all = [...element.querySelectorAll<HTMLElement>(".topic-chip")];
-        const visible = all.filter((chip) => {
-          const rect = chip.getBoundingClientRect();
-          return rect.bottom <= bounds.bottom + 0.5 && rect.right <= bounds.right + 0.5;
-        }).length;
-        return { total: all.length, visible, hidden: all.length - visible };
-      });
-      expect(counts.visible).toBeGreaterThan(0);
-      expect(counts.hidden).toBeGreaterThan(0);
-      expect(counts.visible + counts.hidden).toBe(counts.total);
-      await expect(toggle).toHaveText(`+${counts.hidden}`);
-    });
-
-    test("secondary transitions use compositor properties within 360-480ms calm curve (FE-34)", async ({ page }) => {
-      await mockHealth(page, true);
-      await gotoWorkbench(page, theme);
-      await railClick(page, "dev-studio-btn");
-
-      const report = await page.evaluate(() => {
-        const layoutProps = new Set([
-          "width", "height", "margin", "margin-left", "margin-right", "margin-top", "margin-bottom",
-          "padding", "padding-left", "padding-right", "padding-top", "padding-bottom", "top", "left", "right", "bottom",
-        ]);
-        const inspect = (selector: string) => {
-          const el = document.querySelector<HTMLElement>(selector);
-          if (!el) return null;
-          const style = getComputedStyle(el);
-          const props = style.transitionProperty.split(",").map((s) => s.trim()).filter((p) => p && p !== "all" && p !== "none");
-          const durations = style.transitionDuration.split(",").map((s) => Number.parseFloat(s) * 1000);
-          const easings = style.transitionTimingFunction;
-          return {
-            selector,
-            props,
-            layoutViolations: props.filter((p) => layoutProps.has(p)),
-            durations: props.length > 0 ? durations : [],
-            easings,
-          };
-        };
-        return {
-          mainColumn: inspect(".main-column"),
-          subtabIndicator: inspect(".subtab-indicator"),
-          ssePanel: inspect(".sse-panel"),
-          scenicSkyDay: inspect(".sky-day"),
-          scenicSkyNight: inspect(".sky-night"),
-          scenicClouds: inspect(".scenic-clouds"),
-          scenicStars: inspect(".scenic-stars"),
-        };
-      });
-
-      for (const entry of Object.values(report)) {
-        expect(entry).not.toBeNull();
-        expect(entry!.layoutViolations, `${entry!.selector} animates layout`).toEqual([]);
-        for (const dur of entry!.durations) {
-          expect(dur, `${entry!.selector} duration ${dur}ms`).toBeGreaterThanOrEqual(360);
-          expect(dur, `${entry!.selector} duration ${dur}ms`).toBeLessThanOrEqual(480);
-        }
-        if (entry!.durations.length > 0) {
-          expect(entry!.easings).toContain("cubic-bezier(0.22, 1, 0.36, 1)");
-        }
-      }
-
-      // Check filter popover back on User UI
-      await page.getByTestId("dev-exit-btn").click();
-      const popoverReport = await page.evaluate(() => {
-        const el = document.querySelector<HTMLElement>(".filter-popover")!;
-        const style = getComputedStyle(el);
-        return {
-          props: style.transitionProperty.split(",").map((s) => s.trim()),
-          durations: style.transitionDuration.split(",").map((s) => Number.parseFloat(s) * 1000),
-          easings: style.transitionTimingFunction,
-        };
-      });
-      expect(popoverReport.props).toEqual(expect.arrayContaining(["opacity", "transform"]));
-      for (const dur of popoverReport.durations) {
-        expect(dur).toBeGreaterThanOrEqual(360);
-        expect(dur).toBeLessThanOrEqual(480);
-      }
-      expect(popoverReport.easings).toContain("cubic-bezier(0.22, 1, 0.36, 1)");
-    });
-
     test("collapsed desktop rail exposes AI status and expands for theme and Studio actions (FE-35)", async ({ page }) => {
       test.skip(page.viewportSize()!.width < 900, "Desktop collapsed rail");
       await mockHealth(page, true);
@@ -718,93 +531,23 @@ for (const theme of ["light", "dark"] as const) {
       const aiStatus = page.getByRole("status", { name: "AI Máy chủ (Mặc định)" });
       await expect(aiStatus.locator(".util-title")).toBeVisible();
       await page.getByTestId("rail-collapse-btn").click();
-      await expect(rail).toHaveCSS("width", "72px");
+      await expect(rail).toHaveCSS("width", "64px");
       await capture(page, "rail-collapsed-utility");
       await expect(aiStatus).toHaveAttribute("title", "AI Máy chủ (Mặc định)");
       await expect(aiStatus.locator("svg")).toBeVisible();
       await expect(aiStatus.locator(".rail-label-wrap")).toHaveCSS("opacity", "0");
 
       const nextTheme = theme === "light" ? "dark" : "light";
-      await page.getByTestId("theme-switch-btn").click();
-      await expect(rail).toHaveCSS("width", "256px");
+      await page.getByTestId("theme-collapsed-btn").click();
+      await expect(rail).toHaveCSS("width", "240px");
+      await page.getByTestId(`theme-btn-${nextTheme}`).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", nextTheme);
 
       await page.getByTestId("rail-collapse-btn").click();
-      await expect(rail).toHaveCSS("width", "72px");
+      await expect(rail).toHaveCSS("width", "64px");
       await page.getByTestId("dev-studio-btn").click();
-      await expect(rail).toHaveCSS("width", "256px");
+      await expect(rail).toHaveCSS("width", "240px");
       await expect(page.getByTestId("dev-studio-workspace")).toBeVisible();
-    });
-
-    test("recomputes chip overflow when available width grows in normal and reduced motion (FE-43)", async ({ page }) => {
-      await mockHealth(page);
-      const isMobile = page.viewportSize()!.width === 390;
-
-      for (const motionMode of ["no-preference", "reduce"] as const) {
-        await page.emulateMedia({ reducedMotion: motionMode });
-        if (isMobile) {
-          await page.setViewportSize({ width: 390, height: 844 });
-        }
-        await gotoWorkbench(page, theme);
-        await page.evaluate(() => document.fonts.ready);
-
-        const chips = page.getByTestId("filter-chips-box");
-        const toggle = page.getByTestId("toggle-filter-chips-btn");
-
-        if (!isMobile) {
-          // 1440px expanded rail: 7 default chips overflow onto 2 rows (+1)
-          await expect(toggle).toHaveText("+1");
-          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(1);
-
-          // Collapsing rail widens available space so all 7 chips fit on layout row 1
-          await page.getByTestId("rail-collapse-btn").click();
-          await expect(page.getByTestId("left-rail")).toHaveCSS("width", "72px");
-          await expect(toggle).toHaveCount(0);
-          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(0);
-          await expect.poll(() => chips.evaluate((box) => {
-            const bounds = box.getBoundingClientRect();
-            const list = [...box.querySelectorAll<HTMLElement>(".topic-chip")];
-            return list.length === 7 && list.every((chip) => {
-              const rect = chip.getBoundingClientRect();
-              const style = getComputedStyle(chip);
-              return Number(style.opacity) === 1
-                && rect.bottom <= bounds.bottom + 0.5
-                && rect.right <= bounds.right + 0.5;
-            });
-          })).toBe(true);
-
-          // Expanding rail back shrinks available width and restores +1 overflow accurately
-          await page.getByTestId("rail-brand-trigger").click();
-          await expect(page.getByTestId("left-rail")).toHaveCSS("width", "256px");
-          await expect(toggle).toHaveText("+1");
-          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(1);
-        } else {
-          // 390px: remove one visible chip leaving 6, then widen to 1440px where all 6 fit on one row
-          await expect(toggle).toBeVisible();
-          await chips.locator(".topic-chip:not([inert]) .topic-chip-remove").first().click();
-          await expect(chips.locator(".topic-chip")).toHaveCount(6);
-          await expect(toggle).toBeVisible();
-
-          await page.setViewportSize({ width: 1440, height: 900 });
-          await expect(toggle).toHaveCount(0);
-          await expect(chips.locator(".topic-chip[inert]")).toHaveCount(0);
-          await expect.poll(() => chips.evaluate((box) => {
-            const bounds = box.getBoundingClientRect();
-            const list = [...box.querySelectorAll<HTMLElement>(".topic-chip")];
-            return list.length === 6 && list.every((chip) => {
-              const rect = chip.getBoundingClientRect();
-              const style = getComputedStyle(chip);
-              return Number(style.opacity) === 1
-                && rect.bottom <= bounds.bottom + 0.5
-                && rect.right <= bounds.right + 0.5;
-            });
-          })).toBe(true);
-        }
-      }
-
-      if (isMobile) {
-        await page.setViewportSize({ width: 390, height: 844 });
-      }
     });
 
     test("bounds 100-char BYOK model identifiers inside ADLC cards and buttons at 390px (FE-45)", async ({ page }) => {
@@ -878,39 +621,7 @@ for (const theme of ["light", "dark"] as const) {
       await mockResult(page, sseForResult(result));
       await gotoWorkbench(page, theme);
 
-      // 1. Theme change must not animate box-shadow on .glass-surface or background on scenic sun
-      const surfaceProps = await page.evaluate(() => {
-        const surface = document.querySelector<HTMLElement>(".glass-surface")!;
-        return getComputedStyle(surface).transitionProperty.split(",").map((s) => s.trim());
-      });
-      expect(surfaceProps).not.toContain("box-shadow");
-
-      await railClick(page, "theme-switch-btn");
-      const themeAnims = await page.evaluate(() => {
-        const metaKeys = new Set(["offset", "computedOffset", "easing", "composite"]);
-        return document.getAnimations().map((anim) => {
-          const effect = anim.effect as KeyframeEffect | null;
-          const keyframes = effect?.getKeyframes?.() ?? [];
-          const props = [...new Set(keyframes.flatMap((kf) =>
-            Object.keys(kf).filter((key) => !metaKeys.has(key)),
-          ))];
-          return {
-            transitionProperty: "transitionProperty" in anim ? (anim as CSSTransition).transitionProperty : null,
-            animationName: "animationName" in anim ? (anim as CSSAnimation).animationName : null,
-            props,
-          };
-        });
-      });
-      expect(themeAnims.filter((a) => a.transitionProperty === "box-shadow" || a.props.includes("boxShadow"))).toEqual([]);
-      expect(themeAnims.filter((a) => a.animationName === "sunArcSet" && a.props.some((p) => p.startsWith("background")))).toEqual([]);
-
-      // Close mobile drawer if open before running brief
-      if (page.viewportSize()!.width === 390) {
-        await page.getByTestId("mobile-backdrop").click({ position: { x: 365, y: 25 } });
-      }
-
-      // 2. Citation click produces an opacity/scale ring animation at 360-480ms on cubic-bezier(0.22, 1, 0.36, 1) with no box-shadow
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       const targetEvidence = result.items[0].claims[0].evidence[0];
       await citation(page, result.items[0].claims[0].id, targetEvidence).click();

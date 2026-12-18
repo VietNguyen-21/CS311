@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import type { AdlcMetricPoint, PersonalSource, RunSummary } from "../../src/api/types.ts";
 import { health, makeResult, sseForResult } from "../fixtures.ts";
-import { defaultCorpusStats, expectNoHorizontalOverflow, gotoWorkbench, mockHealth, openByok, railClick, usePageChecks } from "./workbench.ts";
+import { defaultCorpusStats, expectNoHorizontalOverflow, gotoWorkbench, mockDiscover, mockHealth, openByok, railClick, usePageChecks, verifyFirstDiscoverCard } from "./workbench.ts";
 
 const email = "account@example.invalid";
 const accessToken = "wave2-access-token-fixture";
@@ -71,6 +71,7 @@ async function mockAuth(page: Page, appURL: string, account = {
     route.fulfill({ json: { ...health(dev), auth: { enabled: true } } }));
   await page.route("**/api/corpus/stats", (route) =>
     route.fulfill({ json: defaultCorpusStats }));
+  await mockDiscover(page);
 }
 
 function magicLink(token = accessToken) {
@@ -171,7 +172,7 @@ for (const status of [204, 503] as const) {
       await railClick(page, "rail-account-btn");
       await page.getByTestId("auth-signout-btn").click();
       await expect(page.getByTestId("rail-auth-btn")).toBeAttached();
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       const claim = page.getByTestId("claim-cl_supported");
       await expect(claim).toBeVisible();
       await railClick(page, "rail-nav-profile");
@@ -185,7 +186,7 @@ for (const status of [204, 503] as const) {
       await expect(draft).toHaveValue("Chủ đề của phiên ẩn danh");
       await page.getByRole("tab", { name: /Lịch sử phiên/ }).click();
       await expect(page.getByTestId(`history-item-${result.run_id}`)).toBeVisible();
-      await railClick(page, "rail-nav-brief");
+      await page.getByTestId(`history-restore-${result.run_id}`).click();
       await expect(claim).toBeVisible();
     } finally {
       release();
@@ -263,7 +264,7 @@ for (const firstStatus of [201, 503] as const) {
   });
 }
 
-test("an over-limit account can synthesize after reload and turn off extra sources", async ({ page, baseURL }) => {
+test("an over-limit account can verify after reload and turn off extra sources", async ({ page, baseURL }) => {
   const sources = followedSources(6);
   await mockAuth(page, baseURL!);
   await mockAccount(page);
@@ -275,7 +276,7 @@ test("an over-limit account can synthesize after reload and turn off extra sourc
     return route.fulfill({ json: source, status: 201 });
   });
   await page.route("**/api/briefs/stream", (route) => {
-    expect(route.request().postDataJSON().inputs[0].sources).toHaveLength(10);
+    expect(route.request().postDataJSON().article_ids).toEqual(["a_disc_1"]);
     return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
   });
   await page.goto(magicLink());
@@ -284,11 +285,10 @@ test("an over-limit account can synthesize after reload and turn off extra sourc
   await expect(page.getByTestId("rail-account-btn")).toBeAttached();
   await railClick(page, "rail-nav-sources");
   await expect(page.getByText(/Đang bật 11\/10 nguồn/)).toBeVisible();
-  await railClick(page, "rail-nav-brief");
+  await railClick(page, "rail-nav-discover");
   const stream = page.waitForResponse("**/api/briefs/stream");
-  await page.getByTestId("synthesize-btn").click();
+  await verifyFirstDiscoverCard(page);
   expect((await stream).ok()).toBe(true);
-  await expect(page.getByTestId("toast-host")).toContainText("Tắt bớt");
   await railClick(page, "rail-nav-sources");
   await page.getByRole("switch", { name: "Tắt theo dõi Nguồn riêng 6" }).click();
   await expect(page.getByText(/Đang bật 10\/10 nguồn/)).toBeVisible();
@@ -349,8 +349,8 @@ test("a pending history restore cannot replace a newer brief after a workspace s
     const finished = request.response().then((response) => response?.finished());
     await railClick(page, "dev-studio-btn");
     await page.getByTestId("dev-exit-btn").click();
-    await railClick(page, "rail-nav-brief");
-    await page.getByTestId("synthesize-btn").click();
+    await railClick(page, "rail-nav-discover");
+    await verifyFirstDiscoverCard(page);
     await expect(page.getByText("Bản tin mới hơn", { exact: true })).toBeVisible();
     release();
     await finished;
@@ -361,21 +361,19 @@ test("a pending history restore cannot replace a newer brief after a workspace s
   }
 });
 
-test("switching profiles clears the previous profile's filter draft", async ({ page }) => {
+test("closing personalization drawer resets unsaved draft when switching profiles", async ({ page }) => {
   await mockHealth(page);
   await page.goto("/");
-  const open = page.getByTestId("interest-filter-btn");
-  const other = page.getByTestId("interest-other-checkbox");
-  const draft = page.getByTestId("interest-other-input");
-  await open.click();
-  await other.check();
+  await page.getByTestId("personalize-btn").click();
+  const draft = page.getByTestId("personalize-interest-input");
   await draft.fill("Chủ đề của hồ sơ trước");
-  await open.click();
-  await expect(page.getByTestId("interest-popover")).toBeHidden();
-  await page.getByTestId("brief-profile-select").selectOption({ index: 1 });
-  await open.click();
-  await other.check();
-  await expect(draft).toHaveValue("");
+  await page.getByTestId("personalize-close-btn").click();
+  await expect(page.getByTestId("personalize-drawer")).toHaveCount(0);
+  await railClick(page, "rail-nav-profile");
+  await page.getByTestId("profile-card-infra-sec").getByRole("button", { name: "Chọn hồ sơ này" }).click();
+  await railClick(page, "rail-nav-discover");
+  await page.getByTestId("personalize-btn").click();
+  await expect(page.getByTestId("personalize-interest-input")).toHaveValue("");
 });
 
 async function mockAccount(page: Page) {
@@ -583,19 +581,16 @@ for (const theme of ["light", "dark"] as const) {
       });
       await page.goto(`/?callback=1#${fragment}`);
       await expect.poll(() => new URL(page.url()).hash).toBe("");
-      if (theme === "dark") {
-        await railClick(page, "theme-switch-btn");
-        await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-      }
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
       await railClick(page, "rail-nav-profile");
       const profile = page.getByTestId(`profile-card-${personalProfile.id}`);
       await expect(profile).toContainText(personalProfile.name);
       const interest = profile.getByRole("textbox", { name: /Thêm chủ đề quan tâm/ });
       await profile.getByRole("button", { name: "Chọn hồ sơ này" }).click();
-      await railClick(page, "rail-nav-brief");
+      await railClick(page, "rail-nav-discover");
       const beforeEdit = page.waitForResponse("**/api/briefs/stream");
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       expect((await beforeEdit).ok()).toBe(true);
       await railClick(page, "rail-nav-profile");
       await interest.fill("RAG");
@@ -623,9 +618,9 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByTestId(`remove-source-${sourceId}`).click();
       await expect(source).toHaveCount(0);
 
-      await railClick(page, "rail-nav-brief");
+      await railClick(page, "rail-nav-discover");
       const stream = page.waitForResponse("**/api/briefs/stream");
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       expect((await stream).ok()).toBe(true);
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       await expectSessionPrivacy(page, consoleMessages);
@@ -663,7 +658,7 @@ for (const theme of ["light", "dark"] as const) {
         route.fulfill({ contentType: "text/event-stream", body: sseForResult(digest) }));
 
       await gotoWorkbench(page, theme);
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
       const cluster = page.getByTestId(`matched-cluster-${bilingual.id}-0`);
       await expect(cluster).toHaveText("ml");
       await expect(page.getByTestId(`matched-clusters-${legacy.id}`)).toHaveCount(0);

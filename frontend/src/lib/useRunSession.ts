@@ -21,6 +21,7 @@ export function useRunSession(
     accountId?: string | null;
     getAccessToken?: () => string | null;
     onRunCompleted?: (result: BriefResult) => void;
+    onRunError?: (error: { code: string; status: number | null; stage: string | null }) => void;
   },
 ) {
   const [runState, setRunState] = useState<PipelineRunState>(createInitialRunState);
@@ -30,8 +31,10 @@ export function useRunSession(
   const previousAccountId = useRef(accountId);
   const getAccessTokenRef = useRef(options?.getAccessToken);
   const onRunCompletedRef = useRef(options?.onRunCompleted);
+  const onRunErrorRef = useRef(options?.onRunError);
   getAccessTokenRef.current = options?.getAccessToken;
   onRunCompletedRef.current = options?.onRunCompleted;
+  onRunErrorRef.current = options?.onRunError;
   const result = getCompletedResult(runState);
   const selectedResultRef = useRef(result);
 
@@ -187,6 +190,11 @@ export function useRunSession(
             };
 
       setRunState((prev) => finishRun(prev, "failed", detail));
+      onRunErrorRef.current?.({
+        code: detail.code,
+        status: error instanceof ApiError ? error.status : null,
+        stage: detail.stage ?? null,
+      });
     } finally {
       if (runAbortRef.current === controller) {
         runAbortRef.current = null;

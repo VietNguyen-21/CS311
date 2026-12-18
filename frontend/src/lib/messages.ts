@@ -49,6 +49,35 @@ export const CONTENT_KIND_LABELS: Record<FilterContentKind, string> = {
 
 export const MISSING_SOURCES_MESSAGE = "Vui lòng bật ít nhất 1 nguồn tin công nghệ để tổng hợp bản tin.";
 
+export const ARTICLE_IDS_STALE_MESSAGE =
+  "Một hoặc nhiều bài viết đã chọn không còn hợp lệ hoặc đã hết hạn lưu trữ. Vui lòng làm mới danh sách Khám phá và chọn lại.";
+
+export function formatRetrieveError(
+  code: string,
+  stage?: string | null,
+  errorKind?: string | null,
+  serverMessage?: string,
+): string {
+  if (code === "provider_error" && stage === "rerank") {
+    const kindLabels: Record<string, string> = {
+      rate_limit: "giới hạn tốc độ (429)",
+      timeout: "quá thời gian chờ",
+      schema_error: "phản hồi không đúng cấu trúc",
+      http_error: "lỗi kết nối HTTP",
+      budget: "vượt giới hạn lượt gọi",
+    };
+    const kindText = errorKind && kindLabels[errorKind] ? ` (${kindLabels[errorKind]})` : "";
+    return `Không thể xếp hạng lại kết quả tìm kiếm do lỗi nhà cung cấp AI${kindText}. Vui lòng thử lại sau ít phút.`;
+  }
+  if (code === "option_unavailable") {
+    return "Nhà cung cấp AI mặc định của máy chủ chưa được cấu hình. Không thể xếp hạng lại kết quả tìm kiếm lúc này.";
+  }
+  if (code === "storage_unavailable") {
+    return "Kho dữ liệu bài viết hiện không khả dụng. Vui lòng thử lại sau ít phút.";
+  }
+  return formatErrorMessage(code, serverMessage, false, errorKind);
+}
+
 export function sourceOverflowMessage(limit: number): string {
   return `Bản tin sẽ dùng ${limit} nguồn đang bật đầu tiên. Tắt bớt nguồn trong kho nguồn để chọn đúng những nguồn bạn muốn dùng.`;
 }

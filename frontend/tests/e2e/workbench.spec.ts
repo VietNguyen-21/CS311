@@ -17,7 +17,7 @@ import {
 import {
   capture, citation, expandStepper, expectActiveSentence, expectMobileTargets,
   expectContrast, expectNoHorizontalOverflow, gotoWorkbench, insideSourceViewport, mockHealth, mockResult,
-  openByok, openDevInputs, railClick, sourceSentence, usePageChecks,
+  openByok, openDevInputs, railClick, sourceSentence, usePageChecks, verifyFirstDiscoverCard,
 } from "./workbench.ts";
 
 import type { Theme } from "./workbench.ts";
@@ -26,17 +26,17 @@ usePageChecks(test);
 
 for (const theme of ["light", "dark"] as const) {
   test.describe(theme, () => {
-    test("synthesize followed sources, follow supported and contradicted citations, and export the verified brief", async ({ page, context }) => {
+    test("verify Discover card, follow supported and contradicted citations, and export the verified brief", async ({ page, context }) => {
       await mockHealth(page);
       await mockResult(page);
       await context.grantPermissions(["clipboard-read", "clipboard-write"]);
       await gotoWorkbench(page, theme);
-      const empty = page.getByTestId("empty-state");
-      await expect(empty).toBeVisible();
-      await empty.scrollIntoViewIfNeeded();
+      const grid = page.getByTestId("discover-grid");
+      await expect(grid).toBeVisible();
+      await grid.scrollIntoViewIfNeeded();
       await expectNoHorizontalOverflow(page);
-      await capture(page, "empty");
-      await page.getByTestId("synthesize-btn").click();
+      await capture(page, "discover");
+      await verifyFirstDiscoverCard(page);
 
       await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
       await expandStepper(page);
@@ -127,7 +127,7 @@ for (const theme of ["light", "dark"] as const) {
         headers: { "Content-Type": contentType },
       }).formData();
       const payload = JSON.parse(String(form.get("request"))) as BriefRequest;
-      const fields = payload.inputs.map((input) => {
+      const fields = (payload.inputs ?? []).map((input) => {
         if (input.origin_type !== "upload") throw new Error("Expected an upload input");
         return input.file_field;
       });
@@ -170,13 +170,13 @@ for (const theme of ["light", "dark"] as const) {
           await mockResult(page, failedSse());
         }
         await gotoWorkbench(page, theme);
-        await page.getByTestId("synthesize-btn").click();
+        await verifyFirstDiscoverCard(page);
         const banner = page.getByTestId("error-banner");
         await expect(banner).toContainText("Không thể hoàn tất bản tin");
         await expect(banner).toContainText(error);
         await expect(banner).toContainText(error === "byok_required" ? /liên hệ quản trị viên/i : /kiểm chứng/i);
         await expect(page.getByTestId("split-workbench")).toHaveCount(0);
-        await expect(page.getByTestId("synthesize-btn")).toBeEnabled();
+        await expect(page.getByTestId("detail-retry-btn")).toBeEnabled();
         await expectNoHorizontalOverflow(page);
         if (error === "byok_required") {
           await expect(banner).not.toContainText(/khóa API|Base URL|mã mô hình/i);
@@ -203,7 +203,7 @@ for (const theme of ["light", "dark"] as const) {
           url: `http://127.0.0.1:${address.port}/api/briefs/stream`,
         }));
         await gotoWorkbench(page, theme);
-        await page.getByTestId("synthesize-btn").click();
+        await verifyFirstDiscoverCard(page);
         await expect(page.getByTestId("step-verifier")).toHaveAttribute("data-status", "running");
         await check(() => disconnected);
       } finally {
@@ -221,7 +221,7 @@ for (const theme of ["light", "dark"] as const) {
     test("Hủy closes an open SSE connection and shows a neutral state", async ({ page }) => {
       await withOpenStream(page, theme, async (isDisconnected) => {
         if ((page.viewportSize()?.width ?? 1440) < 640) {
-          await expectMobileTargets(page.getByTestId("edition-filter-bar"));
+          await expectMobileTargets(page.getByTestId("article-detail-view"));
         }
         await page.getByTestId("step-verifier").scrollIntoViewIfNeeded();
         await capture(page, "running");
@@ -231,7 +231,7 @@ for (const theme of ["light", "dark"] as const) {
         await expect(stepper).not.toContainText(/đang chạy/i);
         await expect(page.getByTestId("error-banner")).toHaveCount(0);
         await expect(page.getByTestId("export-copy-md")).toHaveCount(0);
-        await expect(page.getByTestId("synthesize-btn")).toBeEnabled();
+        await expect(page.getByTestId("detail-retry-after-cancel-btn")).toBeEnabled();
         await expect.poll(isDisconnected).toBe(true);
       });
     });
@@ -244,7 +244,7 @@ for (const theme of ["light", "dark"] as const) {
       });
 
       await mockResult(page);
-      await page.getByTestId("synthesize-btn").click();
+      await page.getByTestId("detail-retry-after-cancel-btn").click();
       const supported = makeResult().items[0].claims[0];
       await citation(page, supported.id, supported.evidence[0]).click();
       await expectActiveSentence(page, supported.evidence[0]);
@@ -257,7 +257,7 @@ for (const theme of ["light", "dark"] as const) {
         await mockResult(page);
         await page.route("**/api/dev/annotations?*", (route) => route.fulfill({ json: [] }));
         await gotoWorkbench(page, theme);
-        await page.getByTestId("synthesize-btn").click();
+        await verifyFirstDiscoverCard(page);
         await expect(page.getByTestId("claim-cl_supported")).toBeVisible();
         if (devMode) {
           await railClick(page, "dev-studio-btn");
@@ -278,7 +278,7 @@ for (const theme of ["light", "dark"] as const) {
       await mockHealth(page);
       await mockResult(page, sseForResult(many));
       await gotoWorkbench(page, theme);
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
 
       const targetItem = many.items[17];
       const targetClaim = targetItem.claims[0];
@@ -372,7 +372,7 @@ for (const theme of ["light", "dark"] as const) {
       await mockHealth(page);
       await mockResult(page, sseForResult(longResult));
       await gotoWorkbench(page, theme);
-      await page.getByTestId("synthesize-btn").click();
+      await verifyFirstDiscoverCard(page);
 
       const itemCard = page.getByTestId(`digest-item-${longResult.items[0].id}`);
       await expect(itemCard).toBeVisible();

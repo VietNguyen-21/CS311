@@ -2,8 +2,8 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect } from "@playwright/test";
 import type { Locator, Page, test as playwrightTest } from "@playwright/test";
-import type { Evidence, HealthLlm } from "../../src/api/types.ts";
-import { health, pasteText, successfulSse } from "../fixtures.ts";
+import type { DiscoverTopic, Evidence, HealthLlm } from "../../src/api/types.ts";
+import { health, makeDiscoverResponse, makeRetrieveResponse, pasteText, sampleCorpusStats, successfulSse } from "../fixtures.ts";
 
 export async function fillPaste(page: Page) {
   await openDevInputs(page);
@@ -53,7 +53,7 @@ export async function expectNoHorizontalOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() => {
     const root = document.documentElement;
     const boxes = [root, ...document.querySelectorAll<HTMLElement>(
-      ".glass-surface, .source-doc, .modal, .filter-popover",
+      ".glass-surface, .editorial-surface, .discover-card, .source-doc, .modal, .filter-popover, .search-panel, .personalize-drawer",
     )];
     return boxes.filter((box) => box.clientWidth > 0 && box.scrollWidth > box.clientWidth + (box === root ? 0 : 1))
       .map((box) => ({ box: box.dataset.testid ?? box.className ?? box.tagName,
@@ -105,22 +105,18 @@ export async function openByok(page: Page) {
 export type Theme = "light" | "dark";
 
 export async function gotoWorkbench(page: Page, theme: Theme) {
+  await page.emulateMedia({ colorScheme: theme });
   await page.goto("/");
-  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  if (theme === "dark") {
-    await railClick(page, "theme-switch-btn");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-    if (await page.getByTestId("mobile-menu-btn").isVisible()) {
-      await page.getByTestId("mobile-backdrop").click({ position: { x: 365, y: 25 } });
-    }
-  }
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 }
 
-export const defaultCorpusStats = {
-  storage_backend: "memory",
-  generated_at: "2026-12-17T10:00:00Z",
-  sources: [],
-};
+export async function verifyFirstDiscoverCard(page: Page) {
+  const cardBtn = page.getByTestId("discover-verify-a_disc_1");
+  await expect(cardBtn).toBeVisible();
+  await cardBtn.click();
+}
+
+export const defaultCorpusStats = sampleCorpusStats;
 
 const defaultStorageStatus = {
   coverage: defaultCorpusStats,
@@ -143,11 +139,24 @@ const defaultStorageStatus = {
   },
 };
 
+export async function mockDiscover(page: Page) {
+  await page.route("**/api/discover*", (route) => {
+    const url = new URL(route.request().url());
+    const topic = (url.searchParams.get("topic") ?? "for_you") as DiscoverTopic;
+    return route.fulfill({ json: makeDiscoverResponse(topic) });
+  });
+  await page.route("**/api/retrieve", (route) => {
+    const body = route.request().postDataJSON() as { query?: string } | null;
+    return route.fulfill({ json: makeRetrieveResponse(body?.query ?? "rag") });
+  });
+}
+
 export async function mockHealth(page: Page, devMode = false, llm?: HealthLlm) {
   await page.route("**/api/health", (route) =>
     route.fulfill({ json: { ...health(devMode, llm), auth: { enabled: false } } }));
   await page.route("**/api/corpus/stats", (route) =>
     route.fulfill({ json: defaultCorpusStats }));
+  await mockDiscover(page);
   if (devMode) {
     await page.route("**/api/dev/metrics/adlc?*", (route) => route.fulfill({ json: { series: [] } }));
     await page.route("**/api/dev/storage/status", (route) => route.fulfill({ json: defaultStorageStatus }));
