@@ -28,6 +28,7 @@ interface SearchRetrievePanelProps {
   open: boolean;
   modal: boolean;
   profileReady: boolean;
+  profileNotice?: string | null;
   state: SearchState;
   selectedArticleIds: readonly string[];
   serverAiUnavailable: boolean;
@@ -49,6 +50,7 @@ export function SearchRetrievePanel({
   open,
   modal,
   profileReady,
+  profileNotice,
   state,
   selectedArticleIds,
   serverAiUnavailable,
@@ -178,6 +180,8 @@ export function SearchRetrievePanel({
             <span>Tìm kiếm</span>
           </button>
         </div>
+
+        {profileNotice && <p role="status" className="probe-result err">{profileNotice}</p>}
 
         <div className="search-filters-row">
           <select

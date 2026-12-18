@@ -15,6 +15,7 @@ import type {
   DiscoverTopic,
   Health,
   OutputLanguage,
+  ProfileFiltersInput,
   RetrieveHit,
 } from "./api/types.ts";
 import { ArticleDetailView } from "./components/ArticleDetailView.tsx";
@@ -55,6 +56,7 @@ import {
 } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
 import type { FollowedSource, ProfileDetails, SessionRunRecord, UserProfile } from "./lib/presets.ts";
+import { profileListIssue, profileRepairNotice } from "./lib/profileLimits.ts";
 import {
   DEFAULT_TOP_K,
   INITIAL_DEV_OPTIONS,
@@ -226,7 +228,8 @@ function AccountWorkspace({
   const searchAbortRef = useRef<AbortController | null>(null);
 
   // Personalization drawer
-  const [personalizeOpen, setPersonalizeOpen] = useState(false);
+  const [personalizeTarget, setPersonalizeTarget] = useState<ProfileSelection | null>(null);
+  const personalizeOpen = personalizeTarget !== null;
 
   // Dev Studio BYOK + Auth modals
   const [byok, setByok] = useState<ByokConfig>({ apiKey: "" });
@@ -271,7 +274,11 @@ function AccountWorkspace({
 
   const savedProfile = selection.kind === "saved" ? profiles.find((p) => p.id === selection.id) : undefined;
   const activeProfile = savedProfile ?? DEFAULT_DISCOVER_PROFILE;
+  const activeProfileIssue = profileListIssue(activeProfile);
   const activeSelection = savedProfile ? selection : DEFAULT_PROFILE_SELECTION;
+  const drawerProfile = personalizeTarget?.kind === "saved"
+    ? profiles.find((profile) => profile.id === personalizeTarget.id) ?? activeProfile
+    : DEFAULT_DISCOVER_PROFILE;
   const historyProfileKey = profileSelectionKey(activeSelection);
   const requestProfile = useMemo(
     () => buildActiveProfileInput(activeProfile, activeSelection), [activeProfile, activeSelection],
@@ -286,7 +293,7 @@ function AccountWorkspace({
     searchAbortRef.current = null;
     setSelectedArticleIds([]);
     setSearchState((prev) => ({ ...prev, loading: false, response: null, error: null }));
-  }, [eligibilityKey]);
+  }, [eligibilityKey, activeProfileIssue]);
 
   const activeSources = useMemo(() => sources.filter((s) => s.active), [sources]);
 
@@ -369,6 +376,9 @@ function AccountWorkspace({
     onNotify: notifyUser,
   });
   const profileReady = auth.status !== "loading" && (!isSignedIn || accountSync.profileLoad.kind === "ready");
+  const profileCanRun = profileReady && activeProfileIssue === null;
+  const profileWritePending = useRef(false);
+  const [savingProfile, setSavingProfile] = useState(false);
   const profileLoadError = isSignedIn && accountSync.profileLoad.kind === "error"
     ? accountSync.profileLoad.message : null;
 
@@ -428,6 +438,10 @@ function AccountWorkspace({
       }
       return;
     }
+    if (activeProfileIssue) {
+      setDiscoverFeed({ kind: "error", code: "profile_needs_repair", message: profileRepairNotice(activeProfileIssue) });
+      return;
+    }
     const controller = new AbortController();
     setDiscoverFeed({ kind: "loading" });
 
@@ -463,6 +477,7 @@ function AccountWorkspace({
     days,
     profileReady,
     profileLoadError,
+    activeProfileIssue,
     requestProfile,
     filters,
     discoverReloadNonce,
@@ -544,7 +559,7 @@ function AccountWorkspace({
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         if (isDevOpen || authModalOpen || byokModalOpen) return;
         event.preventDefault();
-        setPersonalizeOpen(false);
+        setPersonalizeTarget(null);
         setMobileRailOpen(false);
         setSearchOpen((prev) => {
           if (!prev) {
@@ -603,7 +618,7 @@ function AccountWorkspace({
   );
 
   const handleToggleSearch = useCallback((trigger?: HTMLElement | null) => {
-    setPersonalizeOpen(false);
+    setPersonalizeTarget(null);
     setMobileRailOpen(false);
     setSearchOpen((prev) => {
       if (!prev) {
@@ -613,62 +628,91 @@ function AccountWorkspace({
     });
   }, []);
 
-  const handleOpenPersonalize = useCallback((trigger?: HTMLElement | null) => {
+  const handleOpenPersonalize = (trigger?: HTMLElement | null, target = activeSelection) => {
     if (!profileReady) return;
     personalizeOpenerRef.current = trigger ?? personalizeBtnRef.current;
-    setPersonalizeOpen(true);
-  }, [profileReady]);
+    setPersonalizeTarget(target);
+  };
 
-  const handleUpdateProfile = (
+  const handleUpdateProfile = async (
     target: ProfileSelection,
     updater: (prev: ProfileDetails) => ProfileDetails,
   ) => {
-    if (!profileReady) return false;
+    if (!profileReady || profileWritePending.current) return false;
     const isDefault = target.kind === "default";
     const existing = isDefault ? DEFAULT_DISCOVER_PROFILE : profiles.find((p) => p.id === target.id);
     if (!existing) return false;
     const updated = updater(existing);
     if (updated === existing) return false;
-    if (!updated.interests.length) {
-      notifyUser("Cần giữ ít nhất một chủ đề quan tâm trong hồ sơ.");
+    const issue = profileListIssue(updated);
+    if (issue) {
+      notifyUser(issue);
       return false;
     }
-    const saved: UserProfile = isDefault
+    let saved: UserProfile = isDefault
       ? { ...updated, id: crypto.randomUUID(), name: "Hồ sơ tùy chỉnh" }
       : { ...updated, id: target.id };
+    if (isSignedIn) {
+      profileWritePending.current = true;
+      setSavingProfile(true);
+      try {
+        const stored = await accountSync.syncProfile({
+          id: saved.id,
+          name: saved.name,
+          interests: saved.interests,
+          excluded_topics: saved.excludes,
+          description: saved.desc,
+          // The draft list validation above rejects non-live kinds.
+          filters: saved.filters as ProfileFiltersInput | undefined,
+        });
+        if (!stored) return false;
+        saved = {
+          ...saved,
+          name: stored.name,
+          desc: stored.description,
+          interests: stored.interests,
+          excludes: stored.excluded_topics,
+          filters: stored.filters,
+        };
+      } finally {
+        profileWritePending.current = false;
+        setSavingProfile(false);
+      }
+    }
     setProfiles((prev) => isDefault ? [...prev, saved] : prev.map((p) => p.id === saved.id ? saved : p));
-    if (isDefault && activeSelection.kind === "default") setSelection({ kind: "saved", id: saved.id });
-    if (isSignedIn) void accountSync.syncProfile(saved);
+    if (isDefault && activeSelection.kind === "default") {
+      setSelection((current) => current.kind === "default" ? { kind: "saved", id: saved.id } : current);
+    }
     return true;
   };
 
-  const handleApplyPersonalization = (payload: PersonalizationApplyPayload) => {
-    if (!profileReady) return false;
+  const handleApplyPersonalization = async (payload: PersonalizationApplyPayload) => {
+    if (!profileReady || profileWritePending.current || !personalizeTarget) return false;
     const updatedProfile: ProfileDetails = {
-      ...activeProfile,
+      ...drawerProfile,
       interests: [...payload.interests],
       excludes: [...payload.excludes],
       filters: {
         source_ids: payload.sourceIds,
         languages: payload.articleLanguages,
-        content_kinds: filters?.content_kinds ?? [],
+        content_kinds: payload.contentKinds,
       },
     };
 
-    const defaultUnchanged = activeSelection.kind === "default" &&
+    const defaultUnchanged = personalizeTarget.kind === "default" &&
       !payload.excludes.length && !payload.sourceIds.length && !payload.articleLanguages.length &&
-      payload.interests.join("\n") === activeProfile.interests.join("\n");
-    if (!defaultUnchanged && !handleUpdateProfile(activeSelection, () => updatedProfile)) return false;
+      payload.interests.join("\n") === drawerProfile.interests.join("\n");
+    if (!defaultUnchanged && !await handleUpdateProfile(personalizeTarget, () => updatedProfile)) return false;
     setOutputLanguage(payload.outputLanguage);
     setDays(payload.days);
     notifyUser("Đã cập nhật tùy chỉnh Khám phá.");
     return true;
   };
 
-  const handleResetPersonalization = () => {
-    if (!profileReady) return false;
-    if (isSignedIn && activeSelection.kind === "saved") {
-      const accepted = handleUpdateProfile(activeSelection, (profile) => ({
+  const handleResetPersonalization = async () => {
+    if (!profileReady || profileWritePending.current || !personalizeTarget) return false;
+    if (isSignedIn && personalizeTarget.kind === "saved") {
+      const accepted = await handleUpdateProfile(personalizeTarget, (profile) => ({
         ...profile,
         interests: profile.defaultInterests,
         excludes: profile.defaultExcludes,
@@ -707,7 +751,7 @@ function AccountWorkspace({
   // Two-step Search / Retrieve (POST /api/retrieve)
   const handleSubmitSearch = useCallback(() => {
     const trimmed = searchState.query.trim();
-    if (!trimmed || !profileReady) return;
+    if (!trimmed || !profileCanRun) return;
 
     searchAbortRef.current?.abort();
     const controller = new AbortController();
@@ -763,14 +807,14 @@ function AccountWorkspace({
     searchState.query,
     searchState.topic,
     searchState.days,
-    profileReady,
+    profileCanRun,
     requestProfile,
   ]);
 
   // On-demand verify selected article IDs via POST /api/briefs/stream
   const handleVerifyArticleIds = useCallback(
     (articleIds: readonly string[], title: string) => {
-      if (!profileReady || serverAiUnavailable || articleIds.length === 0) return;
+      if (!profileCanRun || serverAiUnavailable || articleIds.length === 0) return;
       restoreRequest.current?.abort();
 
       if (activeView === "discover" && typeof window !== "undefined") {
@@ -810,7 +854,7 @@ function AccountWorkspace({
       activeView,
       activeProfile,
       historyProfileKey,
-      profileReady,
+      profileCanRun,
       requestProfile,
       days,
       outputLanguage,
@@ -928,6 +972,10 @@ function AccountWorkspace({
   // Dev Studio quick run (legacy web.sources path kept for Dev Studio only)
   const handleDevQuickRunFollowedSources = () => {
     if (!devMode) return;
+    if (activeProfileIssue) {
+      notifyDev(profileRepairNotice(activeProfileIssue));
+      return;
+    }
     if (activeSources.length > MAX_WEB_SOURCES) {
       notifyDev(sourceOverflowMessage(MAX_WEB_SOURCES));
     }
@@ -944,7 +992,7 @@ function AccountWorkspace({
       interests: activeProfile.interests,
       excluded: activeProfile.excludes,
       description: activeProfile.desc,
-      profileFilters: activeProfile.filters,
+      profileFilters: activeProfile.filters as ProfileFiltersInput | undefined,
       contentKinds: [],
       languagesText: "",
       topK: DEFAULT_TOP_K,
@@ -1074,7 +1122,7 @@ function AccountWorkspace({
           onToggleDevStudio={() => {
             if (!devMode) return;
             setSearchOpen(false);
-            setPersonalizeOpen(false);
+            setPersonalizeTarget(null);
             setIsDevOpen((prev) => !prev);
             closeMobileRail(isMobileViewport && mobileRailOpen);
           }}
@@ -1084,7 +1132,8 @@ function AccountWorkspace({
           <SearchRetrievePanel
             open={searchOpen}
             modal={isSearchOverlay}
-            profileReady={profileReady}
+            profileReady={profileCanRun}
+            profileNotice={activeProfileIssue ? profileRepairNotice(activeProfileIssue) : null}
             state={searchState}
             selectedArticleIds={selectedArticleIds}
             serverAiUnavailable={serverAiUnavailable}
@@ -1258,8 +1307,11 @@ function AccountWorkspace({
                         setSearchState((prev) => ({ ...prev, topic: nextTopic }));
                       }}
                       onOpenPersonalize={handleOpenPersonalize}
-                      onRetryDiscover={() => profileReady
-                        ? setDiscoverReloadNonce((n) => n + 1) : accountSync.refreshAll()}
+                      onRetryDiscover={(trigger) => {
+                        if (activeProfileIssue) handleOpenPersonalize(trigger);
+                        else if (profileReady) setDiscoverReloadNonce((n) => n + 1);
+                        else accountSync.refreshAll();
+                      }}
                       onToggleSelectArticle={handleToggleSelectArticle}
                       onClearSelection={() => setSelectedArticleIds([])}
                       onVerifySingle={handleVerifySingleCard}
@@ -1303,7 +1355,7 @@ function AccountWorkspace({
                     <ProfileHistoryView
                       profiles={profiles}
                       activeSelection={activeSelection}
-                      profileReady={profileReady}
+                      profileReady={profileReady && !savingProfile}
                       history={sessionHistory}
                       isSignedIn={isSignedIn}
                       syncing={accountSync.syncing}
@@ -1319,8 +1371,12 @@ function AccountWorkspace({
                       onLoadMoreRuns={() => void accountSync.loadMoreRuns()}
                       onRestoreServerRun={(runId) => void handleRestoreServerRun(runId)}
                       onSelectProfile={(target) => {
-                        if (!profileReady) return;
+                        if (!profileReady || profileWritePending.current) return;
                         setSelection(target);
+                      }}
+                      onRepairProfile={(target, trigger) => {
+                        if (!profileReady || profileWritePending.current) return;
+                        handleOpenPersonalize(trigger, target);
                       }}
                       onUpdateProfile={handleUpdateProfile}
                       onRestoreHistoryRun={handleRestoreHistoryRun}
@@ -1338,7 +1394,8 @@ function AccountWorkspace({
         <PersonalizationDrawer
           open={personalizeOpen}
           isSignedIn={isSignedIn}
-          activeProfile={activeProfile}
+          activeProfile={drawerProfile}
+          saving={savingProfile}
           serverSources={serverSourceOptions}
           outputLanguage={outputLanguage}
           days={days}
@@ -1346,8 +1403,7 @@ function AccountWorkspace({
           onApply={handleApplyPersonalization}
           onResetDefaults={handleResetPersonalization}
           onOpenSourcesView={() => setActiveView("sources")}
-          onClose={() => setPersonalizeOpen(false)}
-          onNotify={notifyUser}
+          onClose={() => setPersonalizeTarget(null)}
         />
       )}
 

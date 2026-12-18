@@ -25,7 +25,7 @@ from starlette.types import Receive, Scope, Send
 
 import veribrief.services as services
 from veribrief.core.body import BodyLimitError, check_content_length
-from veribrief.core.models import Feedback, Profile, Source
+from veribrief.core.models import Feedback, Profile, ProfileSnapshot, Source
 from veribrief.services import WorkbenchError, runtime
 from veribrief.services.accounts import (
     PersonalProfileInput,
@@ -348,7 +348,7 @@ async def _account_json(request: Request) -> str:
 
 
 @app.get("/api/me/profile")
-def get_profile(user: _AccountUser) -> list[Profile]:
+def get_profile(user: _AccountUser) -> list[ProfileSnapshot]:
     with account_session(user) as repository:
         return read_profiles(repository)
 

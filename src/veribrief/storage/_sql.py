@@ -15,6 +15,7 @@ from veribrief.core.models import (
     DigestRun,
     Feedback,
     Profile,
+    ProfileSnapshot,
     RunWorkspace,
     Source,
     is_source_id,
@@ -216,7 +217,7 @@ class _SQLRepository(ABC):
             execute(f"delete from main.crawl_cache where expires_at <= ? {owned}", params)
             return deleted
 
-    def list_profiles(self) -> list[Profile]:
+    def list_profiles(self) -> list[ProfileSnapshot]:
         with self._transaction() as execute:
             rows = execute(
                 f"""select id, name, interests, excluded_topics, description, filters
@@ -224,7 +225,7 @@ class _SQLRepository(ABC):
                 self._owner_params,
             ).fetchall()
             return [
-                Profile(
+                ProfileSnapshot(
                     id=id_,
                     name=name,
                     interests=self._decode_array(interests),

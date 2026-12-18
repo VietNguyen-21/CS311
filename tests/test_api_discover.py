@@ -29,7 +29,17 @@ from test_api_accounts import signing_keys as signing_keys
 from test_supabase_auth import USER_ID
 
 from veribrief.core import net
-from veribrief.core.models import Article, DigestRun, Profile, ProfileFilters, RunOptions, Source
+from veribrief.core.models import (
+    PROFILE_LANGUAGE_LIMIT,
+    PROFILE_SOURCE_LIMIT,
+    PROFILE_TOPIC_LENGTH,
+    PROFILE_TOPIC_LIMIT,
+    Article,
+    DigestRun,
+    Profile,
+    RunOptions,
+    Source,
+)
 from veribrief.rag.retrieval import CorpusIndex
 from veribrief.services import BriefRequest, RetrieveRequest, Workbench, runtime, workbench
 from veribrief.services.discover import DISCOVER_DEFAULT_INTERESTS, normalized_scores
@@ -153,8 +163,19 @@ def test_frontend_default_interests_match_the_server():
     assert tuple(re.findall(r'"([^"]+)"', declaration.split(";", 1)[0])) == DISCOVER_DEFAULT_INTERESTS
 
 
+def test_frontend_profile_limits_match_the_server():
+    frontend = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib" / "profileLimits.ts"
+    limits = dict(re.findall(r"export const (PROFILE_\w+) = (\d+);", frontend.read_text(encoding="utf-8")))
+    assert {name: int(value) for name, value in limits.items()} == {
+        "PROFILE_LANGUAGE_LIMIT": PROFILE_LANGUAGE_LIMIT,
+        "PROFILE_SOURCE_LIMIT": PROFILE_SOURCE_LIMIT,
+        "PROFILE_TOPIC_LENGTH": PROFILE_TOPIC_LENGTH,
+        "PROFILE_TOPIC_LIMIT": PROFILE_TOPIC_LIMIT,
+    }
+
+
 def test_signed_in_discover_round_trips_profile_limits_and_recovers_from_legacy_row(client, accounts):
-    database, user, _ = accounts
+    database, user, other = accounts
     with SQLiteRepository(database, clock=lambda: NOW) as repo:
         source = repo.upsert_source(RSS)
         repo.upsert_articles([
@@ -198,32 +219,68 @@ def test_signed_in_discover_round_trips_profile_limits_and_recovers_from_legacy_
         assert_error(client.put("/api/me/profile", headers=user, json=overflow), 422, "invalid_request")
     assert client.get("/api/me/profile", headers=user).json() == [profile]
 
-    # Seed a row that the former unbounded ProfileFilters could persist.
-    oversized = profile["filters"] | {"languages": [*profile["filters"]["languages"], "legacy-extra"]}
+    # Simulate older storage bypassing the current write model.
+    legacy = profile | {"id": "legacy-profile", "filters": profile["filters"] | {
+        "languages": [*profile["filters"]["languages"], "legacy-language"],
+        "source_ids": [*profile["filters"]["source_ids"], "legacy-source"],
+    }}
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            """insert into profiles
+                  (uid, owner_id, id, name, interests, excluded_topics, description, filters, created_at)
+               select ?, owner_id, ?, name, interests, excluded_topics, description, ?, '2999-01-01'
+               from profiles where owner_id = ? and id = ?""",
+            ("fixture-legacy", legacy["id"], json.dumps(legacy["filters"]), str(USER_ID), profile["id"]),
+        )
+    assert client.get("/api/me/profile", headers=user).json() == [profile, legacy]
+    assert client.get("/api/me/profile", headers=other).json() == []
+    assert ids(client.get(DISCOVER, headers=user).json()) == ["kept"]
+    assert ids(client.post(RETRIEVE, headers=user, json={"query": "RAG"}).json()) == ["kept"]
+
+    with sqlite3.connect(database) as connection:
+        connection.execute("update profiles set created_at = '2000-01-01' where id = ?", (legacy["id"],))
+    for response in (client.get(DISCOVER, headers=user), client.post(RETRIEVE, headers=user, json={"query": "RAG"})):
+        message = assert_error(response, 422, "invalid_request")["message"]
+        assert "filters.languages" in message and "filters.source_ids" in message
+        assert "legacy-language" not in message and "legacy-source" not in message
+    assert client.get("/api/me/profile", headers=user).json() == [legacy, profile]
+    discover_for(profile)
+
+    repaired = legacy | {"filters": profile["filters"]}
+    assert client.put("/api/me/profile", json=repaired, headers=user).json() == repaired
+    retry = client.get("/api/me/profile", headers=user)
+    assert retry.json() == [repaired, profile]
+    discover_for(retry.json()[0])
+    assert ids(client.get(DISCOVER, headers=user).json()) == ["kept"]
+    assert ids(client.post(RETRIEVE, headers=user, json={"query": "RAG"}).json()) == ["kept"]
+
+
+def test_history_returns_the_exact_profile_from_legacy_json(client, accounts):
+    database, user, _ = accounts
     with SQLiteRepository(database, owner_id=USER_ID, clock=lambda: NOW) as repo:
-        legacy_filters = ProfileFilters.model_construct(**oversized)
-        repo.upsert_profile(Profile(**(profile | {"filters": legacy_filters})))
         repo.save_run(DigestRun(
-            run_id="run_legacy_filters", profile=profile | {"filters": oversized}, created_at=NOW,
+            run_id="run_legacy_filters",
+            profile=Profile(id="legacy", name="Hồ sơ cũ", interests=["RAG"]), created_at=NOW,
             options=RunOptions(dataset="live"), status="completed", workspace="user", mode="demo",
             backend="local", verification_backend="local", prompt_version="test", pipeline_version="test",
         ))
-    for response in (
-        client.get("/api/me/profile", headers=user),
-        client.get(DISCOVER, headers=user),
-        client.post(RETRIEVE, headers=user, json={"query": "RAG"}),
-    ):
-        assert "legacy-extra" not in assert_error(response, 422, "invalid_request")["message"]
     with sqlite3.connect(database) as connection:
-        raw_filters, = connection.execute("select filters from profiles where id = ?", (profile["id"],)).fetchone()
-    assert json.loads(raw_filters)["languages"][-1] == "legacy-extra"
+        raw, = connection.execute("select payload from runs where run_id = 'run_legacy_filters'").fetchone()
+        payload = json.loads(raw)
+        payload["profile"]["filters"] = {
+            "source_ids": ["shared-feed", "owned-feed", "shared-feed"],
+            "languages": ["vi", "en", "vi"],
+            "content_kinds": ["abstract", "full_text", "abstract", "release_notes", "feed_summary"] * 2,
+        }
+        historical_json = json.dumps(payload)
+        connection.execute("update runs set payload = ? where run_id = 'run_legacy_filters'", (historical_json,))
+    history = client.get("/api/me/runs", headers=user)
+    assert history.status_code == 200 and history.json()["items"][0]["run_id"] == "run_legacy_filters"
     archived = client.get("/api/me/runs/run_legacy_filters", headers=user)
-    assert archived.status_code == 200 and archived.json()["profile"]["filters"] == oversized
-
-    assert client.put("/api/me/profile", json=profile, headers=user).status_code == 200
-    retry = client.get("/api/me/profile", headers=user)
-    assert retry.json() == [profile]
-    discover_for(retry.json()[0])
+    assert archived.status_code == 200 and archived.json()["profile"] == json.loads(historical_json)["profile"]
+    with sqlite3.connect(database) as connection:
+        persisted, = connection.execute("select payload from runs where run_id = 'run_legacy_filters'").fetchone()
+    assert persisted == historical_json
 
 
 def test_saved_profile_and_owned_source_expansion_in_all_three_paths(client, accounts):

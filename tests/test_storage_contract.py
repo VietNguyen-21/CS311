@@ -727,7 +727,7 @@ def test_profile_source_and_crawl_crud(repo_factory):
     )
     repo.upsert_profile(PROFILE)
     repo.upsert_profile(profile)
-    assert repo.list_profiles() == [profile]
+    assert [saved.model_dump() for saved in repo.list_profiles()] == [profile.model_dump()]
     assert repo.delete_profile(profile.id)
     assert not repo.delete_profile(profile.id)
 

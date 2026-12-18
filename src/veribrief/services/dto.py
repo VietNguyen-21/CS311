@@ -401,7 +401,7 @@ class BriefResult(Record):
     run_mode: RunMode
     backend: str
     verification_backend: str
-    profile: Profile | ProfileSnapshot
+    profile: ProfileSnapshot
     items: list[DigestItemView]
     sources: list[SourceView]
     warnings: list[str]

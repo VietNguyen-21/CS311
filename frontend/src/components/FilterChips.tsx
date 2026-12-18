@@ -6,8 +6,8 @@ interface FilterChipsProps {
   children: ReactNode;
   interests: readonly string[];
   excludes: readonly string[];
-  onRemoveInterest: (tag: string) => void;
-  onRemoveExclude: (tag: string) => void;
+  onRemoveInterest: (index: number) => void;
+  onRemoveExclude: (index: number) => void;
 }
 
 interface ChipLayout {
@@ -106,7 +106,7 @@ export function FilterChips({
 
   const renderChip = (tag: string, excluded: boolean, index: number) => (
     <span
-      key={(excluded ? "exclude-" : "interest-") + tag}
+      key={`${index}-${tag}`}
       className={excluded ? "topic-chip exclude" : "topic-chip"}
       inert={!showAll && index >= firstRowCount}
     >
@@ -115,7 +115,7 @@ export function FilterChips({
         type="button"
         className="topic-chip-remove"
         aria-label={(excluded ? "Gỡ từ khóa loại trừ " : "Gỡ chủ đề quan tâm ") + tag}
-        onClick={() => (excluded ? onRemoveExclude : onRemoveInterest)(tag)}
+        onClick={() => excluded ? onRemoveExclude(index - interests.length) : onRemoveInterest(index)}
       >
         <X size={13} aria-hidden="true" />
       </button>

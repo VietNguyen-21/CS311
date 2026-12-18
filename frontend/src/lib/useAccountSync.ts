@@ -14,6 +14,7 @@ import type {
   BriefResult,
   PersonalSource,
   Profile,
+  ProfileInput,
   RunSummary,
 } from "../api/types.ts";
 import { formatErrorMessage } from "./messages.ts";
@@ -44,7 +45,7 @@ export interface AccountSyncState {
   refreshRuns: () => void;
   loadMoreRuns: () => Promise<void>;
   openServerRun: (runId: string, cancel: AbortSignal) => Promise<BriefResult | null>;
-  syncProfile: (profile: UserProfile) => Promise<void>;
+  syncProfile: (profile: ProfileInput) => Promise<Profile | null>;
   syncSourceUpsert: (source: FollowedSource, enabled: boolean) => Promise<boolean>;
   syncSourceDelete: (source: FollowedSource) => Promise<boolean>;
 }
@@ -385,33 +386,27 @@ export function useAccountSync({
   );
 
   const syncProfile = useCallback(
-    async (profile: UserProfile): Promise<void> => {
+    async (profile: ProfileInput): Promise<Profile | null> => {
       const signal = scopeRef.current?.signal;
-      if (!signal || !signedIn) return;
-      if (profile.interests.length === 0) {
-        callbacksRef.current.onNotify(
-          "Cần ít nhất 1 chủ đề quan tâm để đồng bộ hồ sơ lên tài khoản.",
-        );
-        return;
-      }
+      if (!signal || !signedIn) return null;
       try {
         const token = await callbacksRef.current.getAccessToken();
-        if (!token || signal.aborted) return;
-        await putMyProfile(token, {
-          id: profile.id,
-          name: profile.name,
-          interests: profile.interests,
-          excluded_topics: profile.excludes,
-          description: profile.desc,
-          filters: profile.filters,
-        }, signal);
-        if (!signal.aborted) setSyncError(null);
+        if (signal.aborted) return null;
+        if (!token) {
+          callbacksRef.current.onNotify("Phiên đăng nhập không khả dụng. Hãy đăng nhập lại rồi lưu hồ sơ.");
+          return null;
+        }
+        const saved = await putMyProfile(token, profile, signal);
+        if (signal.aborted) return null;
+        setSyncError(null);
+        return saved;
       } catch (error: unknown) {
         if (!signal.aborted && !isAbortError(error)) {
           const message = formatAccountError(error, "Không thể đồng bộ hồ sơ lên máy chủ.");
           setSyncError(message);
           callbacksRef.current.onNotify(message);
         }
+        return null;
       }
     },
     [signedIn],

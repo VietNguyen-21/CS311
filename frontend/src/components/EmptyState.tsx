@@ -82,10 +82,11 @@ export function DiscoverEmptyState({
 interface DiscoverErrorStateProps {
   code: string;
   message: string;
-  onRetry: () => void;
+  onRetry: (trigger: HTMLElement) => void;
 }
 
 export function DiscoverErrorState({ code, message, onRetry }: DiscoverErrorStateProps) {
+  const needsRepair = code === "profile_needs_repair";
   return (
     <section
       role="alert"
@@ -106,10 +107,10 @@ export function DiscoverErrorState({ code, message, onRetry }: DiscoverErrorStat
           type="button"
           className="btn btn-sm"
           data-testid="discover-retry-btn"
-          onClick={onRetry}
+          onClick={(event) => onRetry(event.currentTarget)}
         >
           <RefreshCw size={14} aria-hidden="true" />
-          <span>Thử lại</span>
+          <span>{needsRepair ? "Chỉnh sửa bộ lọc" : "Thử lại"}</span>
         </button>
       </div>
     </section>

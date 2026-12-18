@@ -26,7 +26,7 @@ interface DiscoverViewProps {
   personalizeBtnRef?: RefObject<HTMLButtonElement | null>;
   onSelectTopic: (topic: DiscoverTopic) => void;
   onOpenPersonalize: (trigger?: HTMLElement | null) => void;
-  onRetryDiscover: () => void;
+  onRetryDiscover: (trigger: HTMLElement) => void;
   onToggleSelectArticle: (articleId: string) => void;
   onClearSelection: () => void;
   onVerifySingle: (card: DiscoverCardDto) => void;

@@ -1,10 +1,20 @@
 import { ChevronRight, RotateCcw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
-import type { OutputLanguage } from "../api/types.ts";
+import type { ContentKind, OutputLanguage } from "../api/types.ts";
 import type { ServerSourceOption } from "../lib/discover.ts";
 import { EXCLUDE_PRESETS, INTEREST_PRESETS } from "../lib/presets.ts";
 import type { ProfileDetails } from "../lib/presets.ts";
+import {
+  EXCLUDE_LIMIT_MESSAGE,
+  INTEREST_LIMIT_MESSAGE,
+  PROFILE_SOURCE_LIMIT,
+  PROFILE_TOPIC_LENGTH,
+  PROFILE_TOPIC_LIMIT,
+  SOURCE_LIMIT_MESSAGE,
+  profileListIssue,
+  profileRepairNotice,
+} from "../lib/profileLimits.ts";
 import { FilterChips } from "./FilterChips.tsx";
 
 const FOCUSABLE_SELECTOR =
@@ -15,6 +25,7 @@ export interface PersonalizationApplyPayload {
   excludes: string[];
   sourceIds: string[];
   articleLanguages: string[];
+  contentKinds: ContentKind[];
   outputLanguage: OutputLanguage;
   days: number;
 }
@@ -23,21 +34,44 @@ interface PersonalizationDrawerProps {
   open: boolean;
   isSignedIn: boolean;
   activeProfile: ProfileDetails;
+  saving: boolean;
   serverSources: readonly ServerSourceOption[];
   outputLanguage: OutputLanguage;
   days: number;
   returnFocusRef: RefObject<HTMLElement | null>;
-  onApply: (payload: PersonalizationApplyPayload) => boolean;
-  onResetDefaults: () => boolean;
+  onApply: (payload: PersonalizationApplyPayload) => Promise<boolean>;
+  onResetDefaults: () => Promise<boolean>;
   onOpenSourcesView: () => void;
   onClose: () => void;
-  onNotify: (message: string) => void;
+}
+
+function RemovableEntries({ entries, label, visible = () => true, onRemove }: {
+  entries: readonly string[];
+  label: string;
+  visible?: (entry: string) => boolean;
+  onRemove: (index: number) => void;
+}) {
+  if (!entries.some(visible)) return null;
+  return (
+    <div className="source-tag-group" role="group" aria-label={label}>
+      {entries.map((entry, index) => visible(entry) && (
+        <span key={`${index}-${entry}`} className="topic-chip wrap-anywhere">
+          <span>{entry}</span>
+          <button type="button" className="topic-chip-remove" aria-label={`Gỡ ${entry}`}
+            onClick={() => onRemove(index)}>
+            <X size={13} aria-hidden="true" />
+          </button>
+        </span>
+      ))}
+    </div>
+  );
 }
 
 export function PersonalizationDrawer({
   open,
   isSignedIn,
   activeProfile,
+  saving,
   serverSources,
   outputLanguage,
   days,
@@ -46,12 +80,12 @@ export function PersonalizationDrawer({
   onResetDefaults,
   onOpenSourcesView,
   onClose,
-  onNotify,
 }: PersonalizationDrawerProps) {
   const [draftInterests, setDraftInterests] = useState<string[]>(activeProfile.interests);
   const [draftExcludes, setDraftExcludes] = useState<string[]>(activeProfile.excludes);
   const [draftSourceIds, setDraftSourceIds] = useState<string[]>(activeProfile.filters?.source_ids ?? []);
   const [draftArticleLanguages, setDraftArticleLanguages] = useState<string[]>(activeProfile.filters?.languages ?? []);
+  const [draftContentKinds, setDraftContentKinds] = useState<ContentKind[]>(activeProfile.filters?.content_kinds ?? []);
   const [draftOutputLang, setDraftOutputLang] = useState<OutputLanguage>(outputLanguage);
   const [draftDays, setDraftDays] = useState<number>(days);
   const [interestInput, setInterestInput] = useState("");
@@ -68,6 +102,7 @@ export function PersonalizationDrawer({
       setDraftExcludes([...activeProfile.excludes]);
       setDraftSourceIds(activeProfile.filters?.source_ids ?? []);
       setDraftArticleLanguages(activeProfile.filters?.languages ?? []);
+      setDraftContentKinds(activeProfile.filters?.content_kinds ?? []);
       setDraftOutputLang(outputLanguage);
       setDraftDays(days);
       setInterestInput("");
@@ -94,16 +129,20 @@ export function PersonalizationDrawer({
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      if (event.key === "Escape" && !saving) {
         event.preventDefault();
         onClose();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, onClose]);
+  }, [open, onClose, saving]);
 
   if (!open) return null;
+
+  const savedIssue = profileListIssue(activeProfile);
+  const showSavedSourceId = (id: string) => Boolean(savedIssue) || !serverSources.some((src) => src.aliasIds.includes(id));
+  const draftFilters = { source_ids: draftSourceIds, languages: draftArticleLanguages, content_kinds: draftContentKinds };
 
   const handleDrawerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Tab") return;
@@ -132,87 +171,69 @@ export function PersonalizationDrawer({
 
   const toggleInterest = (label: string) => {
     setValidationError(null);
-    setDraftInterests((prev) => {
-      if (prev.includes(label)) {
-        return prev.filter((item) => item !== label);
-      }
-      if (prev.length >= 30) {
-        onNotify("Tối đa 30 chủ đề quan tâm.");
-        return prev;
-      }
-      return [...prev, label];
-    });
+    if (draftInterests.includes(label)) {
+      setDraftInterests((prev) => prev.filter((item) => item !== label));
+    } else if (draftInterests.length >= PROFILE_TOPIC_LIMIT) {
+      setValidationError(INTEREST_LIMIT_MESSAGE);
+    } else {
+      setDraftInterests((prev) => [...prev, label]);
+    }
   };
 
   const addCustomInterest = () => {
     const clean = interestInput.trim();
     if (!clean) return;
-    if (clean.length > 100) {
-      onNotify("Chủ đề quan tâm không vượt quá 100 ký tự.");
-      return;
-    }
     if (draftInterests.includes(clean)) {
       setInterestInput("");
       return;
     }
-    if (draftInterests.length >= 30) {
-      onNotify("Tối đa 30 chủ đề quan tâm.");
-      return;
-    }
-    setValidationError(null);
-    setDraftInterests((prev) => [...prev, clean]);
-    setInterestInput("");
+    toggleInterest(clean);
+    if (draftInterests.length < PROFILE_TOPIC_LIMIT) setInterestInput("");
   };
 
   const toggleExclude = (label: string) => {
-    setDraftExcludes((prev) => {
-      if (prev.includes(label)) {
-        return prev.filter((item) => item !== label);
-      }
-      if (prev.length >= 30) {
-        onNotify("Tối đa 30 chủ đề loại trừ.");
-        return prev;
-      }
-      return [...prev, label];
-    });
+    setValidationError(null);
+    if (draftExcludes.includes(label)) {
+      setDraftExcludes((prev) => prev.filter((item) => item !== label));
+    } else if (draftExcludes.length >= PROFILE_TOPIC_LIMIT) {
+      setValidationError(EXCLUDE_LIMIT_MESSAGE);
+    } else {
+      setDraftExcludes((prev) => [...prev, label]);
+    }
   };
 
   const addCustomExclude = () => {
     const clean = excludeInput.trim();
     if (!clean) return;
-    if (clean.length > 100) {
-      onNotify("Chủ đề loại trừ không vượt quá 100 ký tự.");
-      return;
-    }
     if (draftExcludes.includes(clean)) {
       setExcludeInput("");
       return;
     }
-    if (draftExcludes.length >= 30) {
-      onNotify("Tối đa 30 chủ đề loại trừ.");
-      return;
-    }
-    setDraftExcludes((prev) => [...prev, clean]);
-    setExcludeInput("");
+    toggleExclude(clean);
+    if (draftExcludes.length < PROFILE_TOPIC_LIMIT) setExcludeInput("");
   };
 
   const toggleServerSource = ({ sourceId, aliasIds }: ServerSourceOption) => {
-    setDraftSourceIds((prev) =>
-      prev.some((id) => aliasIds.includes(id)) ? prev.filter((id) => !aliasIds.includes(id)) : [...prev, sourceId],
-    );
+    setValidationError(null);
+    if (draftSourceIds.some((id) => aliasIds.includes(id))) {
+      setDraftSourceIds((prev) => prev.filter((id) => !aliasIds.includes(id)));
+    } else if (draftSourceIds.length >= PROFILE_SOURCE_LIMIT) {
+      setValidationError(SOURCE_LIMIT_MESSAGE);
+    } else {
+      setDraftSourceIds((prev) => [...prev, sourceId]);
+    }
   };
 
-  const handleApply = () => {
-    if (draftInterests.length === 0) {
-      setValidationError("Cần chọn ít nhất 1 chủ đề quan tâm để lưu hồ sơ.");
-      return;
-    }
-    setValidationError(null);
-    const accepted = onApply({
+  const handleApply = async () => {
+    const issue = profileListIssue({ interests: draftInterests, excludes: draftExcludes, filters: draftFilters });
+    setValidationError(issue);
+    if (issue) return;
+    const accepted = await onApply({
       interests: draftInterests,
       excludes: draftExcludes,
       sourceIds: draftSourceIds,
       articleLanguages: draftArticleLanguages,
+      contentKinds: draftContentKinds,
       outputLanguage: draftOutputLang,
       days: draftDays,
     });
@@ -225,7 +246,7 @@ export function PersonalizationDrawer({
         className="drawer-backdrop"
         data-testid="personalize-backdrop"
         aria-hidden="true"
-        onClick={onClose}
+        onClick={saving ? undefined : onClose}
       />
 
       <div
@@ -254,6 +275,7 @@ export function PersonalizationDrawer({
             className="btn btn-sm btn-ghost"
             data-testid="personalize-close-btn"
             aria-label="Đóng bảng tùy chỉnh"
+            disabled={saving}
             onClick={onClose}
           >
             <X size={16} aria-hidden="true" />
@@ -261,14 +283,21 @@ export function PersonalizationDrawer({
           </button>
         </div>
 
-        <div className="drawer-body">
+        <div className="drawer-body" inert={saving}>
+          {savedIssue && <p className="status-banner error" role="status">{profileRepairNotice(savedIssue)}</p>}
           {/* Active Chips Summary (reusing FilterChips) */}
           <div className="drawer-section">
             <FilterChips
               interests={draftInterests}
               excludes={draftExcludes}
-              onRemoveInterest={(tag) => toggleInterest(tag)}
-              onRemoveExclude={(tag) => toggleExclude(tag)}
+              onRemoveInterest={(index) => {
+                setValidationError(null);
+                setDraftInterests((prev) => prev.filter((_, i) => i !== index));
+              }}
+              onRemoveExclude={(index) => {
+                setValidationError(null);
+                setDraftExcludes((prev) => prev.filter((_, i) => i !== index));
+              }}
             >
               <span className="field-label">Thẻ đang áp dụng</span>
             </FilterChips>
@@ -278,7 +307,7 @@ export function PersonalizationDrawer({
           <section className="drawer-section" aria-label="Chủ đề quan tâm">
             <div className="drawer-section-head">
               <h3 className="drawer-section-title">Chủ đề quan tâm</h3>
-              <span className="feed-domain">{draftInterests.length}/30</span>
+              <span className="feed-domain">{draftInterests.length}/{PROFILE_TOPIC_LIMIT}</span>
             </div>
 
             <div className="preset-pills-grid">
@@ -305,7 +334,7 @@ export function PersonalizationDrawer({
                 className="glass-input"
                 data-testid="personalize-interest-input"
                 value={interestInput}
-                maxLength={100}
+                maxLength={PROFILE_TOPIC_LENGTH}
                 onChange={(event) => setInterestInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -326,18 +355,13 @@ export function PersonalizationDrawer({
               </button>
             </div>
 
-            {validationError && (
-              <p role="alert" data-testid="personalize-validation-error" className="probe-result err">
-                {validationError}
-              </p>
-            )}
           </section>
 
           {/* 2. Excluded topics */}
           <section className="drawer-section" aria-label="Chủ đề loại trừ">
             <div className="drawer-section-head">
               <h3 className="drawer-section-title">Chủ đề loại trừ</h3>
-              <span className="feed-domain">{draftExcludes.length}/30</span>
+              <span className="feed-domain">{draftExcludes.length}/{PROFILE_TOPIC_LIMIT}</span>
             </div>
 
             <div className="preset-pills-grid">
@@ -364,7 +388,7 @@ export function PersonalizationDrawer({
                 className="glass-input"
                 data-testid="personalize-exclude-input"
                 value={excludeInput}
-                maxLength={100}
+                maxLength={PROFILE_TOPIC_LENGTH}
                 onChange={(event) => setExcludeInput(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") {
@@ -391,7 +415,7 @@ export function PersonalizationDrawer({
             <div className="drawer-section-head">
               <h3 className="drawer-section-title">Nguồn tin theo dõi</h3>
               <span className="feed-domain">
-                {draftSourceIds.length === 0 ? "Tất cả nguồn" : `${draftSourceIds.length} nguồn`}
+                {draftSourceIds.length === 0 ? "Tất cả nguồn" : `${draftSourceIds.length}/${PROFILE_SOURCE_LIMIT} nguồn`}
               </span>
             </div>
 
@@ -434,6 +458,13 @@ export function PersonalizationDrawer({
               </div>
             )}
 
+            <RemovableEntries entries={draftSourceIds} visible={showSavedSourceId} label="Mã nguồn đã lưu"
+              onRemove={(index) => {
+                setValidationError(null);
+                setDraftSourceIds((prev) => prev.filter((_, i) => i !== index));
+              }}
+            />
+
             <p className="feed-domain" style={{ margin: 0 }}>
               Nguồn tin tùy chỉnh chỉ hiển thị bài viết trong Khám phá sau khi được thu thập vào kho
               dữ liệu.
@@ -459,7 +490,14 @@ export function PersonalizationDrawer({
           <section className="drawer-section" aria-label="Ngôn ngữ bài viết">
             <h3 className="drawer-section-title">Ngôn ngữ bài viết</h3>
             {draftArticleLanguages.length > 0 && (
-              <p className="feed-domain" data-testid="article-lang-selection">{draftArticleLanguages.join(", ")}</p>
+              <div data-testid="article-lang-selection">
+                <RemovableEntries entries={draftArticleLanguages} label="Ngôn ngữ đã lưu"
+                  onRemove={(index) => {
+                    setValidationError(null);
+                    setDraftArticleLanguages((prev) => prev.filter((_, i) => i !== index));
+                  }}
+                />
+              </div>
             )}
             <div className="drawer-segmented" role="group" aria-label="Lọc ngôn ngữ bài viết trong kho">
               {(
@@ -477,7 +515,10 @@ export function PersonalizationDrawer({
                     className={`drawer-seg-btn${pressed ? " active" : ""}`}
                     data-testid={opt.testId}
                     aria-pressed={pressed}
-                    onClick={() => setDraftArticleLanguages(opt.id ? [opt.id] : [])}
+                    onClick={() => {
+                      setValidationError(null);
+                      setDraftArticleLanguages(opt.id ? [opt.id] : []);
+                    }}
                   >
                     {opt.label}
                   </button>
@@ -485,6 +526,18 @@ export function PersonalizationDrawer({
               })}
             </div>
           </section>
+
+          {draftContentKinds.length > 0 && (
+            <section className="drawer-section" aria-label="Loại nội dung">
+              <h3 className="drawer-section-title">Loại nội dung</h3>
+              <RemovableEntries entries={draftContentKinds} label="Loại nội dung đã lưu"
+                onRemove={(index) => {
+                  setValidationError(null);
+                  setDraftContentKinds((prev) => prev.filter((_, i) => i !== index));
+                }}
+              />
+            </section>
+          )}
 
           <section className="drawer-section" aria-label="Ngôn ngữ tóm tắt và kiểm chứng">
             <h3 className="drawer-section-title">Ngôn ngữ tóm tắt &amp; kiểm chứng</h3>
@@ -534,12 +587,18 @@ export function PersonalizationDrawer({
           </section>
         </div>
 
+        {validationError && (
+          <p role="alert" data-testid="personalize-validation-error" className="probe-result err">
+            {validationError}
+          </p>
+        )}
         <div className="drawer-footer">
           <button
             type="button"
             className="btn btn-sm btn-ghost"
             data-testid="personalize-reset-btn"
-            onClick={() => { if (onResetDefaults()) onClose(); }}
+            disabled={saving}
+            onClick={async () => { if (await onResetDefaults()) onClose(); }}
           >
             <RotateCcw size={14} aria-hidden="true" />
             <span>Khôi phục mặc định</span>
@@ -549,6 +608,7 @@ export function PersonalizationDrawer({
             type="button"
             className="btn btn-primary btn-sm"
             data-testid="personalize-apply-btn"
+            disabled={saving}
             onClick={handleApply}
           >
             Áp dụng

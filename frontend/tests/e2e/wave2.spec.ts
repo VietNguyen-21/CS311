@@ -196,10 +196,12 @@ test("editing Mặc định activates a copy only when Mặc định was selecte
   await expect(page.locator(".profile-card.is-active")).toHaveCount(1);
 });
 
-test("sign-in blocks a legacy profile above the Discover limit until Retry loads its corrected row", async ({ page, baseURL }) => {
+test("a mixed account can read both profiles and repair the oversized row by its saved ID", async ({ page, baseURL }) => {
   await mockAuth(page, baseURL!);
-  const profile: Profile = {
+  const repaired: Profile = {
     ...personalProfile,
+    id: "legacy-remote",
+    name: "Hồ sơ cũ",
     interests: ["RAG", ...Array.from({ length: 29 }, (_, index) => `topic-${index}`)],
     excluded_topics: Array.from({ length: 30 }, (_, index) => `blocked-${index}`),
     filters: {
@@ -208,13 +210,24 @@ test("sign-in blocks a legacy profile above the Discover limit until Retry loads
       content_kinds: ["full_text", "abstract", "feed_summary", "release_notes"],
     },
   };
-  let repaired = false;
-  let profileReads = 0;
+  let savedLegacy = {
+    ...repaired,
+    filters: {
+      ...repaired.filters,
+      source_ids: [...repaired.filters.source_ids, "legacy-unlisted"],
+      languages: [...repaired.filters.languages, "legacy-code"],
+    },
+  };
+  const writes: ProfileInput[] = [];
   await page.route("**/api/me/profile", (route) => {
-    profileReads++;
-    return repaired
-      ? route.fulfill({ json: [profile] })
-      : route.fulfill({ status: 422, json: { error: { code: "invalid_request", message: "Hồ sơ đã lưu không hợp lệ." } } });
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      expect(body).toEqual(repaired);
+      savedLegacy = body;
+      return route.fulfill({ json: body });
+    }
+    return route.fulfill({ json: [personalProfile, savedLegacy] });
   });
   await page.route("**/api/me/sources", (route) => route.fulfill({ json: [personalSource] }));
   await page.route("**/api/me/runs?*", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
@@ -223,19 +236,154 @@ test("sign-in blocks a legacy profile above the Discover limit until Retry loads
     if (route.request().headers().authorization === authorization) authenticatedFeeds.push(route.request().url());
     return route.fulfill({ json: makeDiscoverResponse() });
   });
+  const searches: ProfileInput[] = [];
+  const verified: ProfileInput[] = [];
+  await page.route("**/api/retrieve", (route) => {
+    const { profile, query } = route.request().postDataJSON();
+    searches.push(profile);
+    return route.fulfill({ json: makeRetrieveResponse(query) });
+  });
+  await page.route("**/api/briefs/stream", (route) => {
+    verified.push(route.request().postDataJSON().profile);
+    return route.fulfill({ contentType: "text/event-stream", body: sseForResult(result) });
+  });
   await page.goto(magicLink());
-  const error = page.getByTestId("discover-error");
-  await expect(error).toBeVisible();
-  expect(profileReads).toBe(1);
-  expect(authenticatedFeeds).toEqual([]);
-  repaired = true;
-  const timeOrigin = await page.evaluate(() => performance.timeOrigin);
-  await error.getByRole("button", { name: "Thử lại" }).click();
   await expect(page.getByTestId("discover-grid")).toBeVisible();
-  expect(profileReads).toBe(2);
   expect(authenticatedFeeds).toHaveLength(1);
-  expectDiscoverProfile(authenticatedFeeds[0], profile);
-  expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+  expectDiscoverProfile(authenticatedFeeds[0], personalProfile);
+  await railClick(page, "rail-nav-profile");
+  const validCard = page.getByTestId(`profile-card-${personalProfile.id}`);
+  const legacyCard = page.getByTestId(`profile-card-${repaired.id}`);
+  await expect(validCard).toHaveClass(/\bis-active\b/);
+  await expect(legacyCard.getByRole("status")).toContainText("cần chỉnh sửa");
+  await expect(legacyCard).toContainText(savedLegacy.filters.source_ids.join(", "));
+  await expect(legacyCard).toContainText(savedLegacy.filters.languages.join(", "));
+  await legacyCard.getByRole("button", { name: "Chọn hồ sơ này" }).click();
+  await expect(legacyCard).toHaveClass(/\bis-active\b/);
+  const openSearch = async () => {
+    const mobile = page.getByTestId("mobile-search-btn");
+    await (await mobile.isVisible() ? mobile : page.getByTestId("rail-search-trigger")).click();
+  };
+  await openSearch();
+  await page.getByTestId("search-query-input").fill("RAG");
+  await expect(page.getByTestId("search-submit-btn")).toBeDisabled();
+  await page.getByTestId("search-query-input").press("Enter");
+  await page.getByTestId("search-panel-close").click();
+  expect(searches).toEqual([]);
+  expect(verified).toEqual([]);
+  expect(authenticatedFeeds).toHaveLength(1);
+
+  await legacyCard.getByRole("button", { name: "Chỉnh sửa bộ lọc" }).click();
+  const drawer = page.getByTestId("personalize-drawer");
+  await drawer.getByRole("button", { name: "Gỡ legacy-unlisted" }).click();
+  await page.getByTestId("personalize-apply-btn").click();
+  await expect(page.getByTestId("personalize-validation-error")).toContainText("50 ngôn ngữ");
+  expect(writes).toEqual([]);
+  expect(authenticatedFeeds).toHaveLength(1);
+  await drawer.getByRole("button", { name: "Gỡ legacy-code" }).click();
+  await page.getByTestId("personalize-apply-btn").click();
+  await expect(drawer).toBeHidden();
+  await expect(legacyCard.getByRole("status")).toHaveCount(0);
+  expect(writes).toEqual([repaired]);
+  const rows = await page.evaluate(async (token) =>
+    (await fetch("/api/me/profile", { headers: { Authorization: token } })).json(), authorization);
+  expect(rows).toEqual([personalProfile, repaired]);
+  await expect.poll(() => authenticatedFeeds.length).toBe(2);
+  expectDiscoverProfile(authenticatedFeeds[1], repaired);
+  await openSearch();
+  await page.getByTestId("search-submit-btn").click();
+  await page.getByTestId("search-select-a_disc_1").check();
+  expect(searches).toEqual([repaired]);
+  await page.getByTestId("search-verify-selected-btn").click();
+  await expect(page.getByTestId("stepper-status-text")).toContainText("Đã hoàn tất");
+  expect(verified).toEqual([repaired]);
+});
+
+test("the drawer counts retained IDs and waits for a successful PUT before activating a replacement", async ({ page, baseURL }) => {
+  await mockAuth(page, baseURL!);
+  const shared = defaultCorpusStats.sources[0];
+  const extra = defaultCorpusStats.sources[1];
+  const owned = { ...personalSource, kind: shared.kind, locator: shared.locator };
+  const retained = Array.from({ length: 48 }, (_, index) => `uncatalogued-${index}`);
+  const profile = {
+    ...personalProfile,
+    interests: ["RAG", ...Array.from({ length: 29 }, (_, index) => `interest-${index}`)],
+    excluded_topics: Array.from({ length: 30 }, (_, index) => `exclude-${index}`),
+    filters: { ...personalProfile.filters, source_ids: [owned.id, shared.source_id, ...retained] },
+  };
+  const replacement = {
+    ...profile,
+    filters: { ...profile.filters, source_ids: [owned.id, shared.source_id, ...retained.slice(1), extra.source_id] },
+  };
+  const writes: ProfileInput[] = [];
+  let releaseRejection!: () => void;
+  const pending = new Promise<void>((resolve) => { releaseRejection = resolve; });
+  await page.route("**/api/me/profile", async (route) => {
+    if (route.request().method() === "PUT") {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      expect(body).toEqual(replacement);
+      if (writes.length === 1) {
+        await pending;
+        return route.fulfill({ status: 503, json: { error: { code: "storage_unavailable", message: "Offline" } } });
+      }
+      return route.fulfill({ json: body });
+    }
+    return route.fulfill({ json: [profile] });
+  });
+  await page.route("**/api/me/sources", (route) => route.fulfill({ json: [owned] }));
+  await page.route("**/api/me/runs?*", (route) => route.fulfill({ json: { items: [], next_cursor: null } }));
+  const feeds: string[] = [];
+  await page.route("**/api/discover?*", (route) => {
+    if (route.request().headers().authorization === authorization) feeds.push(route.request().url());
+    return route.fulfill({ json: makeDiscoverResponse() });
+  });
+  await page.goto(magicLink());
+  await expect(page.getByTestId("discover-grid")).toBeVisible();
+  const initial = feeds.length;
+  expectDiscoverProfile(feeds[initial - 1], profile);
+  await page.getByTestId("personalize-btn").click();
+  const drawer = page.getByTestId("personalize-drawer");
+  const extraCheckbox = page.getByTestId(`personalize-source-${extra.source_id}`).getByRole("checkbox");
+  await expect(page.getByTestId(`personalize-source-${owned.id}`).getByRole("checkbox")).toBeChecked();
+  const validation = page.getByTestId("personalize-validation-error");
+  await page.getByTestId("personalize-interest-input").fill("overflow-interest");
+  await page.getByTestId("personalize-interest-add-btn").click();
+  await expect(validation).toContainText("30 chủ đề quan tâm");
+  await page.getByTestId("personalize-exclude-input").fill("overflow-exclude");
+  await page.getByTestId("personalize-exclude-add-btn").click();
+  await expect(validation).toContainText("30 chủ đề loại trừ");
+  await extraCheckbox.click();
+  await expect(extraCheckbox).not.toBeChecked();
+  await expect(validation).toContainText("50 mã nguồn");
+  expect(writes).toHaveLength(0);
+  expect(feeds).toHaveLength(initial);
+
+  await drawer.getByRole("button", { name: "Gỡ uncatalogued-0", exact: true }).click();
+  await extraCheckbox.check();
+  await expect(drawer).toContainText("50/50 nguồn");
+  const apply = page.getByTestId("personalize-apply-btn");
+  const rejection = page.waitForResponse((response) => response.url().endsWith("/api/me/profile") && response.status() === 503);
+  try {
+    await apply.click();
+    await expect(apply).toBeDisabled();
+    await expect(page.getByTestId("discover-grid")).toBeVisible();
+    expect(feeds).toHaveLength(initial);
+  } finally {
+    releaseRejection();
+  }
+  await rejection;
+  await expect(apply).toBeEnabled();
+  await expect(drawer).toBeVisible();
+  await expect(extraCheckbox).toBeChecked();
+  await expect(page.getByTestId("discover-grid")).toBeVisible();
+  expect(feeds).toHaveLength(initial);
+
+  await apply.click();
+  await expect(drawer).toBeHidden();
+  await expect.poll(() => feeds.length).toBe(initial + 1);
+  expectDiscoverProfile(feeds.at(-1)!, replacement);
+  expect(writes).toEqual([replacement, replacement]);
 });
 
 test("profile recovery survives a successful source write and retains drafts while unavailable", async ({ page, baseURL }) => {
@@ -424,7 +572,9 @@ for (const partialCatalog of [false, true]) {
       await expect(option).toBeChecked();
       await expect(page.getByTestId(`personalize-source-${shared.source_id}`)).toHaveCount(0);
     }
-    await expect(page.getByTestId("article-lang-selection")).toHaveText("vi, en");
+    const languages = page.getByTestId("article-lang-selection");
+    await expect(languages.getByText("vi", { exact: true })).toBeVisible();
+    await expect(languages.getByText("en", { exact: true })).toBeVisible();
     const saved = page.waitForResponse((response) =>
       response.url().endsWith("/api/me/profile") && response.request().method() === "PUT");
     await page.getByTestId("output-lang-en").click();

@@ -5,6 +5,7 @@ import { DEFAULT_DISCOVER_PROFILE, DEFAULT_PROFILE_SELECTION, profileSelectionKe
 import type { ProfileSelection } from "../lib/discover.ts";
 import { formatDateTime, formatDurationMs } from "../lib/messages.ts";
 import type { ProfileDetails, SessionRunRecord, UserProfile } from "../lib/presets.ts";
+import { PROFILE_TOPIC_LENGTH, PROFILE_TOPIC_LIMIT, profileListIssue, profileRepairNotice } from "../lib/profileLimits.ts";
 import { SlidingTabs } from "./SlidingTabs.tsx";
 
 type ProfileSubTab = "profiles" | "history";
@@ -28,7 +29,8 @@ interface ProfileHistoryViewProps {
   onLoadMoreRuns?: () => void;
   onRestoreServerRun?: (runId: string) => void;
   onSelectProfile: (selection: ProfileSelection) => void;
-  onUpdateProfile: (selection: ProfileSelection, updater: (prev: ProfileDetails) => ProfileDetails) => boolean;
+  onRepairProfile: (selection: ProfileSelection, trigger: HTMLElement) => void;
+  onUpdateProfile: (selection: ProfileSelection, updater: (prev: ProfileDetails) => ProfileDetails) => Promise<boolean>;
   onRestoreHistoryRun: (record: SessionRunRecord) => void;
   onNotify: (message: string) => void;
 }
@@ -59,6 +61,7 @@ export function ProfileHistoryView({
   onLoadMoreRuns,
   onRestoreServerRun,
   onSelectProfile,
+  onRepairProfile,
   onUpdateProfile,
   onRestoreHistoryRun,
   onNotify,
@@ -67,16 +70,16 @@ export function ProfileHistoryView({
   const [interestInputs, setInterestInputs] = useState<Record<string, string>>({});
   const [excludeInputs, setExcludeInputs] = useState<Record<string, string>>({});
 
-  const addInterest = (selection: ProfileSelection) => {
+  const addInterest = async (selection: ProfileSelection) => {
     const key = profileSelectionKey(selection);
     const val = (interestInputs[key] ?? "").trim();
     if (!val || !profileReady) return;
-    if (val.length > 100) {
-      onNotify("Chủ đề quan tâm không vượt quá 100 ký tự.");
+    if (Array.from(val).length > PROFILE_TOPIC_LENGTH) {
+      onNotify(`Chủ đề quan tâm không vượt quá ${PROFILE_TOPIC_LENGTH} ký tự.`);
       return;
     }
-    const accepted = onUpdateProfile(selection, (prev) => {
-      if (prev.interests.includes(val) || prev.interests.length >= 30) return prev;
+    const accepted = await onUpdateProfile(selection, (prev) => {
+      if (prev.interests.includes(val)) return prev;
       return { ...prev, interests: [...prev.interests, val] };
     });
     if (!accepted) return;
@@ -84,16 +87,16 @@ export function ProfileHistoryView({
     onNotify(`Đã thêm chủ đề “${val}” vào hồ sơ.`);
   };
 
-  const addExclude = (selection: ProfileSelection) => {
+  const addExclude = async (selection: ProfileSelection) => {
     const key = profileSelectionKey(selection);
     const val = (excludeInputs[key] ?? "").trim();
     if (!val || !profileReady) return;
-    if (val.length > 100) {
-      onNotify("Từ khóa loại trừ không vượt quá 100 ký tự.");
+    if (Array.from(val).length > PROFILE_TOPIC_LENGTH) {
+      onNotify(`Từ khóa loại trừ không vượt quá ${PROFILE_TOPIC_LENGTH} ký tự.`);
       return;
     }
-    const accepted = onUpdateProfile(selection, (prev) => {
-      if (prev.excludes.includes(val) || prev.excludes.length >= 30) return prev;
+    const accepted = await onUpdateProfile(selection, (prev) => {
+      if (prev.excludes.includes(val)) return prev;
       return { ...prev, excludes: [...prev.excludes, val] };
     });
     if (!accepted) return;
@@ -178,6 +181,7 @@ export function ProfileHistoryView({
           {cards.map(({ profile: prof, selection }) => {
             const key = profileSelectionKey(selection);
             const isActive = key === activeKey;
+            const issue = profileListIssue(prof);
             return (
               <article
                 key={key}
@@ -205,10 +209,25 @@ export function ProfileHistoryView({
 
                 <p className="feed-desc">{prof.desc || "Hồ sơ này chưa có mô tả."}</p>
 
-                <div className="field-label">Từ khóa quan tâm ({prof.interests.length}/30)</div>
+                {issue && (
+                  <div className="status-banner error" role="status">
+                    <div>
+                      <p>{profileRepairNotice(issue)}</p>
+                      <p className="wrap-anywhere">Mã nguồn đã lưu: {prof.filters?.source_ids.join(", ") || "Tất cả"}</p>
+                      <p className="wrap-anywhere">Ngôn ngữ đã lưu: {prof.filters?.languages.join(", ") || "Tất cả"}</p>
+                      <p className="wrap-anywhere">Loại nội dung đã lưu: {prof.filters?.content_kinds.join(", ") || "Tất cả"}</p>
+                      <button type="button" className="btn btn-sm" disabled={!profileReady}
+                        onClick={(event) => onRepairProfile(selection, event.currentTarget)}>
+                        Chỉnh sửa bộ lọc
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="field-label">Từ khóa quan tâm ({prof.interests.length}/{PROFILE_TOPIC_LIMIT})</div>
                 <div className="source-tag-group">
-                  {prof.interests.map((tag) => (
-                    <span key={`i-${tag}`} className="topic-chip wrap-anywhere">
+                  {prof.interests.map((tag, index) => (
+                    <span key={`${index}-${tag}`} className="topic-chip wrap-anywhere">
                       <span>{tag}</span>
                       <button
                         type="button"
@@ -218,7 +237,7 @@ export function ProfileHistoryView({
                         onClick={() =>
                           onUpdateProfile(selection, (prev) => ({
                             ...prev,
-                            interests: prev.interests.filter((item) => item !== tag),
+                            interests: prev.interests.filter((_, i) => i !== index),
                           }))
                         }
                       >
@@ -258,10 +277,10 @@ export function ProfileHistoryView({
                   </button>
                 </div>
 
-                <div className="field-label">Chủ đề loại trừ ({prof.excludes.length}/30)</div>
+                <div className="field-label">Chủ đề loại trừ ({prof.excludes.length}/{PROFILE_TOPIC_LIMIT})</div>
                 <div className="source-tag-group">
-                  {prof.excludes.map((tag) => (
-                    <span key={`e-${tag}`} className="topic-chip exclude wrap-anywhere">
+                  {prof.excludes.map((tag, index) => (
+                    <span key={`${index}-${tag}`} className="topic-chip exclude wrap-anywhere">
                       <span>− {tag}</span>
                       <button
                         type="button"
@@ -271,7 +290,7 @@ export function ProfileHistoryView({
                         onClick={() =>
                           onUpdateProfile(selection, (prev) => ({
                             ...prev,
-                            excludes: prev.excludes.filter((item) => item !== tag),
+                            excludes: prev.excludes.filter((_, i) => i !== index),
                           }))
                         }
                       >

@@ -4,7 +4,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta
 from math import ceil
 
-from veribrief.core.models import Article, Profile, ProfileFilters, Source
+from veribrief.core.models import Article, Profile, ProfileFilters, ProfileSnapshot, Source
 from veribrief.core.text import is_safe_article_url, normalize
 from veribrief.rag.retrieval import (
     CorpusIndex,
@@ -40,14 +40,9 @@ RETRIEVE_CANDIDATE_K = 24
 UNAVAILABLE_ARTICLES = "One or more selected articles are unavailable. Fields: article_ids."
 
 
-def read_profiles(repository: Repository) -> list[Profile]:
+def read_profiles(repository: Repository) -> list[ProfileSnapshot]:
     try:
         return repository.list_profiles()
-    except ValidationError:
-        raise WorkbenchError(
-            "invalid_request",
-            message="Hồ sơ đã lưu không hợp lệ. Hãy thay thế hồ sơ theo ID trước khi thử lại.",
-        ) from None
     except Exception:
         raise WorkbenchError("storage_unavailable") from None
 
@@ -56,7 +51,17 @@ def _resolve_profile(repository: Repository, *, signed_in: bool) -> Profile:
     if signed_in:
         profiles = read_profiles(repository)
         if profiles:
-            return profiles[0]
+            try:
+                return ProfileInput.model_validate(profiles[0].model_dump()).to_profile()
+            except ValidationError as error:
+                fields = sorted({
+                    ".".join(str(part) for part in issue["loc"] if isinstance(part, str))
+                    for issue in error.errors()
+                })
+                raise WorkbenchError(
+                    "invalid_request",
+                    message=f"Hồ sơ đã lưu cần chỉnh sửa. Fields: {', '.join(fields)}.",
+                ) from None
     return ProfileInput(interests=list(DISCOVER_DEFAULT_INTERESTS)).to_profile()
 
 
