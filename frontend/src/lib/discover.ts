@@ -132,27 +132,14 @@ export function buildActiveProfileInput(params: {
   profile: UserProfile;
   sourceIds: readonly string[];
   articleLanguage: ArticleLanguageFilter;
-  knownServerIds?: ReadonlySet<string>;
-  useDefaultInterestsFallback?: boolean;
 }): ProfileInput {
-  const {
-    profile,
-    sourceIds,
-    articleLanguage,
-    knownServerIds,
-    useDefaultInterestsFallback = true,
-  } = params;
+  const { profile, sourceIds, articleLanguage } = params;
 
   const trimmedInterests = profile.interests.map((item) => item.trim()).filter(Boolean).slice(0, 30);
-  const interests =
-    trimmedInterests.length > 0
-      ? trimmedInterests
-      : useDefaultInterestsFallback
-        ? [...DISCOVER_DEFAULT_INTERESTS]
-        : [];
+  const interests = trimmedInterests.length > 0 ? trimmedInterests : [...DISCOVER_DEFAULT_INTERESTS];
 
   const excludedTopics = profile.excludes.map((item) => item.trim()).filter(Boolean).slice(0, 30);
-  const cleanSourceIds = filterValidServerSourceIds(sourceIds, knownServerIds);
+  const cleanSourceIds = filterValidServerSourceIds(sourceIds);
   const languages = articleLanguage === "vi" || articleLanguage === "en" ? [articleLanguage] : [];
   const contentKinds = profile.filters?.content_kinds ?? [];
 
@@ -184,14 +171,9 @@ export function buildArticleIdsBriefRequest(params: {
     new Set(params.articleIds.map((id) => id.trim()).filter(Boolean)),
   ).slice(0, MAX_SELECTED_ARTICLES);
 
-  const safeProfile: ProfileInput =
-    params.profile.interests.length > 0
-      ? params.profile
-      : { ...params.profile, interests: [...DISCOVER_DEFAULT_INTERESTS] };
-
   return {
     workspace: "user",
-    profile: safeProfile,
+    profile: params.profile,
     article_ids: uniqueIds,
     options: {
       days: params.days,

@@ -53,7 +53,7 @@ export async function expectNoHorizontalOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() => {
     const root = document.documentElement;
     const boxes = [root, ...document.querySelectorAll<HTMLElement>(
-      ".glass-surface, .editorial-surface, .discover-card, .source-doc, .modal, .filter-popover, .search-panel, .personalize-drawer",
+      ".glass-surface, .editorial-surface, .discover-card, .source-doc, .modal, .search-panel, .personalize-drawer",
     )];
     return boxes.filter((box) => box.clientWidth > 0 && box.scrollWidth > box.clientWidth + (box === root ? 0 : 1))
       .map((box) => ({ box: box.dataset.testid ?? box.className ?? box.tagName,

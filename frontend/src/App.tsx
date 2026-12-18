@@ -730,7 +730,6 @@ function AccountWorkspace({
       profile: activeProfile,
       sourceIds: selectedServerSourceIds,
       articleLanguage,
-      useDefaultInterestsFallback: true,
     });
 
     setSearchState((prev) => ({
@@ -786,7 +785,6 @@ function AccountWorkspace({
     activeProfile,
     selectedServerSourceIds,
     articleLanguage,
-    knownServerSourceIds,
   ]);
 
   // On-demand verify selected article IDs via POST /api/briefs/stream
@@ -803,7 +801,6 @@ function AccountWorkspace({
         profile: activeProfile,
         sourceIds: selectedServerSourceIds,
         articleLanguage,
-        useDefaultInterestsFallback: true,
       });
 
       const request = buildArticleIdsBriefRequest({
@@ -840,7 +837,6 @@ function AccountWorkspace({
       activeProfile,
       selectedServerSourceIds,
       articleLanguage,
-      knownServerSourceIds,
       days,
       outputLanguage,
       userSession,
