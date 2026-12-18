@@ -159,7 +159,10 @@ The main User UI no longer starts with a full pipeline run. It opens on a stored
 a two-step search, and runs LangGraph + the Evidence Gate only for the cards the reader selects. Logic lives in
 `services/discover.py`, which calls `rag.retrieval` (`CorpusIndex`, `expanded_query`, `matched_keywords`,
 `allowed_for_profile`), `rag.decisions.DecisionEngine.rank` (query-aware LLM branch) and the `Repository` Protocol.
-`api/index.py` only parses params, body, headers and the optional user. Contract: `docs/API_CONTRACT.md` §13, §14, §3.1.
+`api/index.py` only parses params, body, headers and the optional user. `services` normalises `filters.source_ids`
+(owned overrides of default sources also match the shared `Source.id`) before `allowed_for_profile()`. Step 1 indexes
+one lead chunk per article (`title + content[:1200]`): query scoring < 50 ms on a built index, cold step 1 ≤ 300 ms
+on 500 articles, with no cache layer. Contract: `docs/API_CONTRACT.md` §13, §14, §3.1.
 
 ```mermaid
 sequenceDiagram
@@ -176,17 +179,17 @@ sequenceDiagram
     ST-->>SVC: Visible, unexpired, published articles
     SVC->>RAG: allowed_for_profile, CorpusIndex BM25 + LSA, matched_keywords
     RAG-->>SVC: Scores and match tiers (no LLM, no fetch)
-    SVC-->>API: DiscoverResponse (newest 500 cap)
+    SVC-->>API: DiscoverResponse (filters first, then newest 500)
     API-->>Browser: 200 DiscoverCard list
 
     opt Two-step search
-        Browser->>API: POST /api/retrieve (query, profile, optional X-LLM-* headers)
+        Browser->>API: POST /api/retrieve (query, active profile, optional X-LLM-* headers)
         Note over Browser,API: X-LLM-Api-Key stays in React memory only
         API->>SVC: retrieve(request, headers, user)
         SVC->>ST: articles("live")
         SVC->>RAG: Step 1 local BM25 + LSA + synonyms, top 24 candidates
         alt LLM credentials resolve
-            SVC->>PS: DecisionEngine.rank(query, 500-char excerpts), one batch call, 20 s deadline
+            SVC->>PS: DecisionEngine.rank(query, 500-char excerpts), one batch call, 20 s deadline, 8 s per attempt
             PS-->>SVC: RankedOutput (failover gemini, groq, openai for Server AI)
             SVC-->>API: RetrieveResponse (reranked true) or 502 provider_error, stage rerank
         else Local mode
@@ -198,7 +201,7 @@ sequenceDiagram
     Browser->>API: POST /api/briefs/stream (profile, article_ids)
     API->>SVC: stream_brief(request, headers)
     SVC->>ST: articles("live"), validate every ID before streaming
-    alt Any ID unknown, expired, filtered or not visible
+    alt Any ID unknown, expired, demo, filtered or not visible (days not applied)
         SVC-->>API: 422 invalid_request
         API-->>Browser: JSON error envelope
     else All IDs valid
