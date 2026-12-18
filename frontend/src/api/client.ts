@@ -195,14 +195,8 @@ export async function getDiscover(
   if (params.topic) query.set("topic", params.topic);
   if (params.days !== undefined) query.set("days", String(params.days));
   if (params.limit !== undefined) query.set("limit", String(params.limit));
-  for (const item of params.interests ?? []) {
-    const clean = item.trim();
-    if (clean) query.append("interest", clean);
-  }
-  for (const item of params.excludes ?? []) {
-    const clean = item.trim();
-    if (clean) query.append("exclude", clean);
-  }
+  for (const interest of params.interests ?? []) query.append("interest", interest);
+  for (const exclusion of params.excludes ?? []) query.append("exclude", exclusion);
   for (const sourceId of params.sourceIds ?? []) query.append("source_id", sourceId);
   for (const language of params.languages ?? []) query.append("language", language);
   for (const kind of params.contentKinds ?? []) query.append("content_kind", kind);

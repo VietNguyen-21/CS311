@@ -367,7 +367,7 @@ describe("Phase 8 Search/Retrieve, Multi-Select Basket & On-Demand Verify", () =
     await screen.findByTestId("discover-grid");
 
     fireEvent.click(screen.getByTestId("rail-nav-profile"));
-    const original = screen.getByTestId("profile-card-discover-default");
+    const original = screen.getByTestId("discover-default-profile-card");
     expect(original.textContent).toContain("Mặc định");
     expect(original.textContent).toContain("Đang kích hoạt");
     expect(original.textContent).toContain("Chủ đề loại trừ (0/30)");

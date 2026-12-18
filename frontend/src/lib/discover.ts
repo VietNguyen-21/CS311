@@ -7,7 +7,7 @@ import type {
   ProfileInput,
   SourceKind,
 } from "../api/types.ts";
-import type { FollowedSource, UserProfile } from "./presets.ts";
+import type { FollowedSource, ProfileDetails } from "./presets.ts";
 
 export const MAX_SELECTED_ARTICLES = 10;
 
@@ -19,8 +19,15 @@ export const DISCOVER_DEFAULT_INTERESTS: readonly string[] = [
   "cybersecurity",
 ];
 
-export const DEFAULT_DISCOVER_PROFILE: UserProfile = {
-  id: "discover-default",
+export type ProfileSelection = { kind: "default" } | { kind: "saved"; id: string };
+
+export const DEFAULT_PROFILE_SELECTION = { kind: "default" } as const;
+
+export function profileSelectionKey(selection: ProfileSelection): string {
+  return selection.kind === "saved" ? `saved:${selection.id}` : "default";
+}
+
+export const DEFAULT_DISCOVER_PROFILE: ProfileDetails = {
   name: "Mặc định",
   desc: "",
   interests: [...DISCOVER_DEFAULT_INTERESTS],
@@ -100,7 +107,7 @@ export function resolveFollowableServerSources(
   return Array.from(byKey.values());
 }
 
-export function buildActiveProfileInput(profile: UserProfile): ProfileInput {
+export function buildActiveProfileInput(profile: ProfileDetails, selection: ProfileSelection): ProfileInput {
   const filters: ProfileFiltersInput = {};
   for (const key of ["source_ids", "languages", "content_kinds"] as const) {
     const values = profile.filters?.[key];
@@ -112,7 +119,7 @@ export function buildActiveProfileInput(profile: UserProfile): ProfileInput {
   const description = profile.desc.trim();
 
   return {
-    ...(profile.id === DEFAULT_DISCOVER_PROFILE.id ? {} : { id: profile.id }),
+    ...(selection.kind === "saved" ? { id: selection.id } : {}),
     ...(name ? { name } : {}),
     interests: profile.interests,
     excluded_topics: profile.excludes,

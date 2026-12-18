@@ -33,12 +33,15 @@ import type { SearchState } from "./components/SearchRetrievePanel.tsx";
 import { SourcesView } from "./components/SourcesView.tsx";
 import {
   DEFAULT_DISCOVER_PROFILE,
+  DEFAULT_PROFILE_SELECTION,
   MAX_SELECTED_ARTICLES,
   buildActiveProfileInput,
   buildArticleIdsBriefRequest,
   formatShortTimeVi,
+  profileSelectionKey,
   resolveFollowableServerSources,
 } from "./lib/discover.ts";
+import type { ProfileSelection } from "./lib/discover.ts";
 import {
   SERVER_AI_UNAVAILABLE_MESSAGE,
   USER_DEFAULT_ENGINE_LABEL,
@@ -51,7 +54,7 @@ import {
   sourceOverflowMessage,
 } from "./lib/messages.ts";
 import { createInitialProfiles, createInitialSources } from "./lib/presets.ts";
-import type { FollowedSource, SessionRunRecord, UserProfile } from "./lib/presets.ts";
+import type { FollowedSource, ProfileDetails, SessionRunRecord, UserProfile } from "./lib/presets.ts";
 import {
   DEFAULT_TOP_K,
   INITIAL_DEV_OPTIONS,
@@ -183,7 +186,7 @@ function AccountWorkspace({
 
   // Profiles, Discover filters & server corpus sources
   const [profiles, setProfiles] = useState<UserProfile[]>(createInitialProfiles);
-  const [activeProfileId, setActiveProfileId] = useState(DEFAULT_DISCOVER_PROFILE.id);
+  const [selection, setSelection] = useState<ProfileSelection>(DEFAULT_PROFILE_SELECTION);
   const profilesInitialized = useRef(false);
   const [activeTopic, setActiveTopic] = useState<DiscoverTopic>("for_you");
   const [days, setDays] = useState<number>(7);
@@ -266,11 +269,13 @@ function AccountWorkspace({
   const quickRun = resolveStudioRun("quick", devOptions, health?.llm, byok);
   const inputRun = resolveStudioRun("input", devOptions, health?.llm, byok);
 
-  const activeProfile = useMemo(
-    () => profiles.find((p) => p.id === activeProfileId) ?? DEFAULT_DISCOVER_PROFILE,
-    [profiles, activeProfileId],
+  const savedProfile = selection.kind === "saved" ? profiles.find((p) => p.id === selection.id) : undefined;
+  const activeProfile = savedProfile ?? DEFAULT_DISCOVER_PROFILE;
+  const activeSelection = savedProfile ? selection : DEFAULT_PROFILE_SELECTION;
+  const historyProfileKey = profileSelectionKey(activeSelection);
+  const requestProfile = useMemo(
+    () => buildActiveProfileInput(activeProfile, activeSelection), [activeProfile, activeSelection],
   );
-  const requestProfile = useMemo(() => buildActiveProfileInput(activeProfile), [activeProfile]);
   const filters = requestProfile.filters;
   const eligibilityKey = JSON.stringify([
     requestProfile.excluded_topics, filters?.source_ids, filters?.languages, filters?.content_kinds,
@@ -291,7 +296,7 @@ function AccountWorkspace({
   );
 
   const hasCustomFilters =
-    activeProfile !== DEFAULT_DISCOVER_PROFILE ||
+    activeSelection.kind === "saved" ||
     filters !== undefined ||
     days !== 7;
 
@@ -320,7 +325,7 @@ function AccountWorkspace({
     setProfiles(hydrated);
     if (!profilesInitialized.current) {
       profilesInitialized.current = true;
-      setActiveProfileId(firstSavedId ?? DEFAULT_DISCOVER_PROFILE.id);
+      setSelection(firstSavedId === null ? DEFAULT_PROFILE_SELECTION : { kind: "saved", id: firstSavedId });
     }
   }, []);
 
@@ -615,12 +620,12 @@ function AccountWorkspace({
   }, [profileReady]);
 
   const handleUpdateProfile = (
-    profileId: string,
-    updater: (prev: UserProfile) => UserProfile,
+    target: ProfileSelection,
+    updater: (prev: ProfileDetails) => ProfileDetails,
   ) => {
     if (!profileReady) return false;
-    const isDefault = profileId === DEFAULT_DISCOVER_PROFILE.id;
-    const existing = isDefault ? DEFAULT_DISCOVER_PROFILE : profiles.find((p) => p.id === profileId);
+    const isDefault = target.kind === "default";
+    const existing = isDefault ? DEFAULT_DISCOVER_PROFILE : profiles.find((p) => p.id === target.id);
     if (!existing) return false;
     const updated = updater(existing);
     if (updated === existing) return false;
@@ -628,16 +633,18 @@ function AccountWorkspace({
       notifyUser("Cần giữ ít nhất một chủ đề quan tâm trong hồ sơ.");
       return false;
     }
-    const saved = isDefault ? { ...updated, id: crypto.randomUUID(), name: "Hồ sơ tùy chỉnh" } : updated;
-    setProfiles((prev) => isDefault ? [...prev, saved] : prev.map((p) => p.id === profileId ? saved : p));
-    if (isDefault) setActiveProfileId(saved.id);
+    const saved: UserProfile = isDefault
+      ? { ...updated, id: crypto.randomUUID(), name: "Hồ sơ tùy chỉnh" }
+      : { ...updated, id: target.id };
+    setProfiles((prev) => isDefault ? [...prev, saved] : prev.map((p) => p.id === saved.id ? saved : p));
+    if (isDefault && activeSelection.kind === "default") setSelection({ kind: "saved", id: saved.id });
     if (isSignedIn) void accountSync.syncProfile(saved);
     return true;
   };
 
   const handleApplyPersonalization = (payload: PersonalizationApplyPayload) => {
     if (!profileReady) return false;
-    const updatedProfile: UserProfile = {
+    const updatedProfile: ProfileDetails = {
       ...activeProfile,
       interests: [...payload.interests],
       excludes: [...payload.excludes],
@@ -648,10 +655,10 @@ function AccountWorkspace({
       },
     };
 
-    const defaultUnchanged = activeProfile === DEFAULT_DISCOVER_PROFILE &&
+    const defaultUnchanged = activeSelection.kind === "default" &&
       !payload.excludes.length && !payload.sourceIds.length && !payload.articleLanguages.length &&
       payload.interests.join("\n") === activeProfile.interests.join("\n");
-    if (!defaultUnchanged && !handleUpdateProfile(activeProfile.id, () => updatedProfile)) return false;
+    if (!defaultUnchanged && !handleUpdateProfile(activeSelection, () => updatedProfile)) return false;
     setOutputLanguage(payload.outputLanguage);
     setDays(payload.days);
     notifyUser("Đã cập nhật tùy chỉnh Khám phá.");
@@ -660,8 +667,8 @@ function AccountWorkspace({
 
   const handleResetPersonalization = () => {
     if (!profileReady) return false;
-    if (isSignedIn && activeProfile !== DEFAULT_DISCOVER_PROFILE) {
-      const accepted = handleUpdateProfile(activeProfile.id, (profile) => ({
+    if (isSignedIn && activeSelection.kind === "saved") {
+      const accepted = handleUpdateProfile(activeSelection, (profile) => ({
         ...profile,
         interests: profile.defaultInterests,
         excludes: profile.defaultExcludes,
@@ -669,7 +676,7 @@ function AccountWorkspace({
       }));
       if (!accepted) return false;
     } else {
-      setActiveProfileId(DEFAULT_DISCOVER_PROFILE.id);
+      setSelection(DEFAULT_PROFILE_SELECTION);
     }
     setOutputLanguage("vi");
     setDays(7);
@@ -790,7 +797,7 @@ function AccountWorkspace({
       void userSession.executeStream(
         { request },
         {
-          profileId: activeProfile.id,
+          profileId: historyProfileKey,
           profileName: activeProfile.name,
           days,
           language: outputLanguage,
@@ -802,6 +809,7 @@ function AccountWorkspace({
       serverAiUnavailable,
       activeView,
       activeProfile,
+      historyProfileKey,
       profileReady,
       requestProfile,
       days,
@@ -953,7 +961,7 @@ function AccountWorkspace({
     void devSession.executeStream(
       built,
       {
-        profileId: activeProfile.id,
+        profileId: historyProfileKey,
         profileName: activeProfile.name,
         days,
         language: outputLanguage,
@@ -967,7 +975,7 @@ function AccountWorkspace({
     void devSession.executeStream(
       payload,
       {
-        profileId: activeProfile.id,
+        profileId: historyProfileKey,
         profileName: "Dev Input Run",
         days: payload.request.options?.days ?? 7,
         language: payload.request.options?.language ?? "vi",
@@ -1293,8 +1301,8 @@ function AccountWorkspace({
 
                   {activeView === "profile" && (
                     <ProfileHistoryView
-                      profiles={[DEFAULT_DISCOVER_PROFILE, ...profiles]}
-                      activeProfileId={activeProfile.id}
+                      profiles={profiles}
+                      activeSelection={activeSelection}
                       profileReady={profileReady}
                       history={sessionHistory}
                       isSignedIn={isSignedIn}
@@ -1310,9 +1318,9 @@ function AccountWorkspace({
                       onRefreshRuns={accountSync.refreshRuns}
                       onLoadMoreRuns={() => void accountSync.loadMoreRuns()}
                       onRestoreServerRun={(runId) => void handleRestoreServerRun(runId)}
-                      onSelectProfile={(id) => {
+                      onSelectProfile={(target) => {
                         if (!profileReady) return;
-                        setActiveProfileId(id);
+                        setSelection(target);
                       }}
                       onUpdateProfile={handleUpdateProfile}
                       onRestoreHistoryRun={handleRestoreHistoryRun}

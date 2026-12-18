@@ -4,7 +4,7 @@ import type { KeyboardEvent as ReactKeyboardEvent, RefObject } from "react";
 import type { OutputLanguage } from "../api/types.ts";
 import type { ServerSourceOption } from "../lib/discover.ts";
 import { EXCLUDE_PRESETS, INTEREST_PRESETS } from "../lib/presets.ts";
-import type { UserProfile } from "../lib/presets.ts";
+import type { ProfileDetails } from "../lib/presets.ts";
 import { FilterChips } from "./FilterChips.tsx";
 
 const FOCUSABLE_SELECTOR =
@@ -22,7 +22,7 @@ export interface PersonalizationApplyPayload {
 interface PersonalizationDrawerProps {
   open: boolean;
   isSignedIn: boolean;
-  activeProfile: UserProfile;
+  activeProfile: ProfileDetails;
   serverSources: readonly ServerSourceOption[];
   outputLanguage: OutputLanguage;
   days: number;
