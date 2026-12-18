@@ -433,10 +433,11 @@ the base-URL path, or upstream headers or bodies.
 
 `filters` is the persisted `ProfileFilters` (`docs/STORAGE_DESIGN.md`). `services.Workbench` applies it as a
 pre-filter before retrieval; `days` and output `language` are request options (§3.1).
-Discover uses the same list limits. If a saved row exceeds the limits, the server preserves the row and returns
-`422 invalid_request` when loading the account profiles or resolving an implicit profile for Discover or Retrieve.
-Replace the row with a valid `PUT /api/me/profile` using the same `id`, then retry. Repeated content kinds are
-deduplicated because repetition does not change the filter. Historical briefs remain readable with their recorded filters.
+Discover and profile writes use the same list limits. `GET /api/me/profile` returns every saved profile with its
+original lists. Implicit Discover and Retrieve validate the first saved profile when it is used and return
+`422 invalid_request` naming the invalid fields if it fails validation. Repair the row with a valid
+`PUT /api/me/profile` using the same `id`. Repeated content kinds are deduplicated on input. Historical briefs return
+the profile and filter lists as recorded.
 
 Các trường sau trong `DigestItemView` mô tả kết quả so khớp chủ đề.
 
