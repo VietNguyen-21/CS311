@@ -33,7 +33,7 @@ graph TD
     end
 
     subgraph app_zone["Core & RAG (LangGraph)"]
-        services["services (Workbench Facade + SSE + Export)"]
+        services["services (Workbench Facade + SSE + Export + Discover/Retrieve)"]
         rag["rag (LangGraph Pipeline + Retrieval + Decisions)"]
         ingestion["ingestion (SafeFetcher + Crawlers + Normalizers)"]
         storage["storage (Repository Protocol + Adapters)"]
@@ -49,7 +49,7 @@ graph TD
         supa_auth["Supabase Auth + RLS (Wave 2)"]
     end
 
-    frontend -->|"HTTP JSON / SSE"| api
+    frontend -->|"HTTP JSON / SSE (Phase 8: discover, retrieve)"| api
     adlc_ui -.->|"HTTP (Wave 2)"| api
     cron -.->|"Bearer CRON_SECRET (Wave 2)"| api
 
@@ -153,6 +153,66 @@ sequenceDiagram
 SSE event names are defined once in `docs/API_CONTRACT.md` §3.2: `run_started`, `node_started`, `node_finished`,
 `warning`, `result`, `error`, `done`. Per-node progress flows only through these events, never through storage.
 
+### 4.1 Phase 8 User flow: Discover → optional Retrieve → on-demand verify
+
+The main User UI no longer starts with a full pipeline run. It opens on a stored feed (0 LLM calls), can narrow it with
+a two-step search, and runs LangGraph + the Evidence Gate only for the cards the reader selects. Logic lives in
+`services/discover.py`, which calls `rag.retrieval` (`CorpusIndex`, `expanded_query`, `matched_keywords`,
+`allowed_for_profile`), `rag.decisions.DecisionEngine.rank` (query-aware LLM branch) and the `Repository` Protocol.
+`api/index.py` only parses params, body, headers and the optional user. Contract: `docs/API_CONTRACT.md` §13, §14, §3.1.
+
+```mermaid
+sequenceDiagram
+    actor Browser as Browser (React 19)
+    participant API as FastAPI (api/index.py)
+    participant SVC as services (discover.py + Workbench)
+    participant ST as Repository (reader or user scope)
+    participant RAG as rag (CorpusIndex + DecisionEngine)
+    participant PS as ProviderSession (Server AI or BYOK)
+
+    Browser->>API: GET /api/discover?topic=for_you&days=7 (optional Bearer)
+    API->>SVC: discover(params, user)
+    SVC->>ST: articles("live"), list_sources(), list_profiles()
+    ST-->>SVC: Visible, unexpired, published articles
+    SVC->>RAG: allowed_for_profile, CorpusIndex BM25 + LSA, matched_keywords
+    RAG-->>SVC: Scores and match tiers (no LLM, no fetch)
+    SVC-->>API: DiscoverResponse (newest 500 cap)
+    API-->>Browser: 200 DiscoverCard list
+
+    opt Two-step search
+        Browser->>API: POST /api/retrieve (query, profile, optional X-LLM-* headers)
+        Note over Browser,API: X-LLM-Api-Key stays in React memory only
+        API->>SVC: retrieve(request, headers, user)
+        SVC->>ST: articles("live")
+        SVC->>RAG: Step 1 local BM25 + LSA + synonyms, top 24 candidates
+        alt LLM credentials resolve
+            SVC->>PS: DecisionEngine.rank(query, 500-char excerpts), one batch call, 20 s deadline
+            PS-->>SVC: RankedOutput (failover gemini, groq, openai for Server AI)
+            SVC-->>API: RetrieveResponse (reranked true) or 502 provider_error, stage rerank
+        else Local mode
+            SVC-->>API: RetrieveResponse (reranked false, local reasons)
+        end
+        API-->>Browser: 200 RetrieveHit list or error envelope
+    end
+
+    Browser->>API: POST /api/briefs/stream (profile, article_ids)
+    API->>SVC: stream_brief(request, headers)
+    SVC->>ST: articles("live"), validate every ID before streaming
+    alt Any ID unknown, expired, filtered or not visible
+        SVC-->>API: 422 invalid_request
+        API-->>Browser: JSON error envelope
+    else All IDs valid
+        SVC->>RAG: LangGraph pipeline over the selected articles only
+        RAG->>PS: writer, claim_extractor, verifier (P7 failover)
+        RAG-->>SVC: Evidence-gated DigestRun
+        SVC-->>API: run_started, node frames, result, done
+        API-->>Browser: SSE frames with source_sentences
+    end
+```
+
+The legacy `web.sources` preset path (`read_brief_corpus`, newest 10 per shared source) remains for the CLI and Dev
+Studio but is not used by the main User UI.
+
 ---
 
 ## 5. File Migration Table
@@ -177,6 +237,7 @@ Every existing file in `src/veribrief/` maps to its target layered location belo
 | *(new package)* | `src/veribrief/cli/` | Wave 1 (post-P1) | CLI runner, offline evaluation, ablation/experiment commands |
 | *(new entry point)* | `api/index.py` (repo root) | Wave 1 (post-P1) | Vercel FastAPI Serverless app (`/api/health`, SSE briefs, `/api/cron/refresh`) |
 | *(new app)* | `frontend/` (repo root) | Wave 1 (post-P1) | React 19 + TypeScript (strict) + Tailwind CSS v4 static UI |
+| *(new file)* | `src/veribrief/services/discover.py` | Phase 8 | `GET /api/discover` and `POST /api/retrieve` logic, `DISCOVER_TOPICS`, caps and constants (`docs/API_CONTRACT.md` §13, §14) |
 
 New packages `ingestion/`, `services/`, `cli/`, `api/index.py`, and `frontend/` are planned for Wave 1 implementation and are **not** created during Phase 1 specs/refactor. Add minimal `__init__.py` files for `src/veribrief/core/` and `src/veribrief/rag/` during P1-06.
 
@@ -202,9 +263,9 @@ New packages `ingestion/`, `services/`, `cli/`, `api/index.py`, and `frontend/` 
 | :--- | :--- | :--- |
 | **Evidence Gate** | `rag/decisions.py`, `rag/pipeline.py`, `services` | Only claims with `verdict == "supported"` passing `validate_evidence()` (valid `article_id`, 0-based `sentence_id`, exact `quote == sentences(article.content)[sentence_id]`, `Evidence.url == Article.url` for every origin, `not suspicious(quote)`) are published in `finalize` and exported. Pre-verification writer text is never exported. |
 | **Cross-Encoder Scope** | `rag/decisions.py` | `DecisionEngine` allows `cross_encoder` (BGE) for `rank()` and `same_event()` deduplication only; `verify()` explicitly rejects `cross_encoder`. |
-| **Demo / Live Isolation & Future-Date Exclusion** | `storage`, `services`, `rag/pipeline.py` | `demo` fixtures and `live` data are partitioned by dataset; articles with `published_at > as_of/now` are excluded at load; provider/API errors never fall back to `demo` output. |
+| **Demo / Live Isolation & Future-Date Exclusion** | `storage`, `services`, `rag/pipeline.py` | `demo` fixtures and `live` data are partitioned by dataset; articles with `published_at > as_of/now` are excluded at load; provider/API errors never fall back to `demo` output. Discover, Retrieve and `article_ids` read only live, non-demo, unexpired, published articles; a failed rerank is `provider_error`, never the local order or demo. |
 | **Secret Hygiene & BYOK Redaction** | `frontend`, `api`, `rag/providers.py`, `rag/pipeline.py` | BYOK key stays in React memory only; `api` wraps headers in `SecretStr` and redacts keys from logs/traces/errors; `ProviderError` and `Pipeline` strip `llm_api_key`, `jev_api_key` and `llm_base_url` from `run.error`, traces, logs and error envelopes; persisted runs keep only `llm_provider_host` + `llm_model`. `.env` and server secrets are never logged or committed. |
-| **Untrusted Input Defense (SSRF, Injection, XSS)** | `ingestion`, `core/net.py`, `services`, `core/text.py`, `rag/providers.py`, `frontend` | `ingestion.SafeFetcher` blocks loopback/link-local/private IPs and enforces `robots.txt`; in deployed mode `X-LLM-Base-URL` is DNS-resolved by `services` and rejected (`400 invalid_llm_endpoint`) by the **same** guard, `veribrief.core.net.resolve_public_host()` (no duplicate); `ProviderSession` disables redirects (`follow_redirects=False`); `canonical_url()`/`safe_link()` apply to `web` only; `suspicious()` + system prompt boundaries mitigate prompt injection; `frontend` renders escaped React text nodes only (never `dangerouslySetInnerHTML`). |
+| **Untrusted Input Defense (SSRF, Injection, XSS)** | `ingestion`, `core/net.py`, `services`, `core/text.py`, `rag/providers.py`, `frontend` | `ingestion.SafeFetcher` blocks loopback/link-local/private IPs and enforces `robots.txt`; in deployed mode `X-LLM-Base-URL` is DNS-resolved by `services` and rejected (`400 invalid_llm_endpoint`) by the **same** guard, `veribrief.core.net.resolve_public_host()` (no duplicate); `ProviderSession` disables redirects (`follow_redirects=False`); `canonical_url()`/`safe_link()` apply to `web` only; `suspicious()` + system prompt boundaries mitigate prompt injection (including Retrieve rerank reasons); `frontend` renders escaped React text nodes only (never `dangerouslySetInnerHTML`). |
 | **Vercel Bundle Limit (`< 250 MB`)** | `pyproject.toml`, `rag/retrieval.py`, `rag/decisions.py` | Heavy ML binaries excluded from core dependencies; `sentence_transformers` lazy-imported only under `[project.optional-dependencies].models`. |
 | **Language Convention** | All layers | Code identifiers, schemas, logs, and pipeline prompts in English; user-facing UI copy and Vietnamese docs in clear Vietnamese (or bilingual). |
 
@@ -227,6 +288,7 @@ New packages `ingestion/`, `services/`, `cli/`, `api/index.py`, and `frontend/` 
 | **Wave 2** | Supabase Auth + RLS (profiles, sources, brief history) | `storage`, `services`, `api`, `frontend` | `docs/STORAGE_DESIGN.md`, `docs/API_CONTRACT.md` |
 | **Wave 2** | Vercel Cron (`/api/cron/refresh`, `CRON_SECRET`, TTL purge) | `ingestion`, `storage`, `services`, `api` | `docs/API_CONTRACT.md`, `docs/STORAGE_DESIGN.md` |
 | **Wave 2** | ADLC evaluation dashboard (`supported` vs `contradicted`, latency) | `storage`, `services`, `api`, `cli`, `frontend` | `docs/STORAGE_DESIGN.md`, `docs/API_CONTRACT.md` |
+| **Phase 8** | Instant Discover feed (`GET /api/discover`, 0 LLM calls), two-step search (`POST /api/retrieve`, local top 24 + one LLM rerank), on-demand verify (`BriefRequest.article_ids`); legacy `web.sources` presets kept for CLI and Dev Studio | `rag`, `services`, `api`, `frontend` | `docs/API_CONTRACT.md` §3.1, §13, §14 |
 
 ---
 
