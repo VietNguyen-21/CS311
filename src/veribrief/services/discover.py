@@ -145,13 +145,17 @@ def discover(
     if params.interest:
         profile = ProfileInput(
             interests=params.interest, excluded_topics=params.exclude,
-            filters=ProfileFilters(source_ids=params.source_id, languages=params.language),
+            filters=ProfileFilters(
+                source_ids=params.source_id, languages=params.language, content_kinds=params.content_kind,
+            ),
         ).to_profile()
     else:
         profile = _resolve_profile(repository, signed_in=signed_in)
         filters = profile.filters.model_copy(update={
             field: getattr(params, param)
-            for param, field in (("source_id", "source_ids"), ("language", "languages"))
+            for param, field in (
+                ("source_id", "source_ids"), ("language", "languages"), ("content_kind", "content_kinds"),
+            )
             if param in params.model_fields_set
         })
         profile = profile.model_copy(update={
@@ -171,15 +175,20 @@ def discover(
             article_id: round(score, 4)
             for article_id, score in normalized_scores(index, expanded_query(profile)).items()
         }
-        keywords = {article.id: matched_keywords(article, profile) for article in articles}
-        articles.sort(key=lambda a: (
-            not keywords[a.id], -scores.get(a.id, 0) if keywords[a.id] else 0, *_newest(a),
-        ))
-        items = [
-            _card(article, sources.get(article.source_id), score=scores.get(article.id, 0),
-                  keywords=keywords[article.id])
-            for article in articles[:params.limit]
-        ]
+        items = []
+        fill = []
+        for article in sorted(articles, key=lambda a: (-scores.get(a.id, 0), *_newest(a))):
+            keywords = matched_keywords(article, profile)
+            if not keywords:
+                fill.append(article)
+                continue
+            items.append(_card(article, sources.get(article.source_id), score=scores.get(article.id, 0), keywords=keywords))
+            if len(items) == params.limit:
+                break
+        items.extend(
+            _card(article, sources.get(article.source_id), score=scores.get(article.id, 0), keywords=[])
+            for article in sorted(fill, key=_newest)[:params.limit - len(items)]
+        )
     return DiscoverResponse(generated_at=now, topic=params.topic, items=items, total=total)
 
 

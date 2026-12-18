@@ -320,7 +320,7 @@ async def brief_stream(
         ) as iterator:
             yield iterator
 
-    return _BriefResponse(session(), private=bool(brief.article_ids) and _private_request(request))
+    return _BriefResponse(session(), private=_private_request(request))
 
 
 @app.get("/api/health")

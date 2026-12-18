@@ -283,6 +283,9 @@ class DiscoverParams(Record):
     exclude: list[_Topic] = Field(default_factory=list, max_length=30)
     source_id: list[str] = Field(default_factory=list, max_length=50)
     language: list[str] = Field(default_factory=list, max_length=10)
+    content_kind: list[Literal["full_text", "abstract", "feed_summary", "release_notes"]] = Field(
+        default_factory=list, max_length=4,
+    )
 
 
 class DiscoverCard(Record):
@@ -310,8 +313,8 @@ class DiscoverResponse(Record):
 
 
 class RetrieveOptions(Record):
-    days: int = Field(default=7, ge=1, le=90)
-    limit: int = Field(default=10, ge=1, le=30)
+    days: int = Field(default=7, ge=1, le=90, strict=True)
+    limit: int = Field(default=10, ge=1, le=30, strict=True)
 
 
 class RetrieveRequest(Record):

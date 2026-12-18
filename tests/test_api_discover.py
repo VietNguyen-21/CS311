@@ -1,8 +1,10 @@
 import json
 import logging
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import timedelta
+from pathlib import Path
 from statistics import median
 from time import perf_counter
 from types import SimpleNamespace
@@ -29,7 +31,7 @@ from veribrief.core import net
 from veribrief.core.models import Article, Source
 from veribrief.rag.retrieval import CorpusIndex
 from veribrief.services import BriefRequest, RetrieveRequest, Workbench, runtime, workbench
-from veribrief.services.discover import normalized_scores
+from veribrief.services.discover import DISCOVER_DEFAULT_INTERESTS, normalized_scores
 from veribrief.storage.memory import MemoryRepository
 from veribrief.storage.sqlite import SQLiteRepository
 
@@ -126,6 +128,28 @@ def test_discover_cap_is_after_filtering_and_total_precedes_cap(client, corpus):
     assert ids(client.post(RETRIEVE, json={
         "query": "RAG", "profile": {"interests": ["RAG"], "filters": {"languages": ["en"]}},
     }).json()) == ["kept"]
+
+
+def test_discover_accepts_multiple_content_kinds_with_other_filters(client, corpus):
+    corpus.upsert_articles([
+        article("paper", content_kind="abstract"),
+        article("release", language="vi", content_kind="release_notes"),
+        article("full"),
+        article("spanish", language="es", content_kind="abstract"),
+    ])
+    response = client.get(DISCOVER, params={
+        "interest": ["RAG"], "language": ["vi", "en"], "source_id": [RSS.id],
+        "content_kind": ["abstract", "release_notes"],
+    })
+    assert response.status_code == 200
+    assert set(ids(response.json())) == {"paper", "release"}
+    assert_error(client.get(DISCOVER, params={"content_kind": "demo"}), 422, "invalid_request")
+
+
+def test_frontend_default_interests_match_the_server():
+    frontend = Path(__file__).resolve().parents[1] / "frontend" / "src" / "lib" / "discover.ts"
+    declaration = frontend.read_text(encoding="utf-8").split("export const DISCOVER_DEFAULT_INTERESTS", 1)[1]
+    assert tuple(re.findall(r'"([^"]+)"', declaration.split(";", 1)[0])) == DISCOVER_DEFAULT_INTERESTS
 
 
 def test_saved_profile_and_owned_source_expansion_in_all_three_paths(client, accounts):
@@ -233,6 +257,7 @@ def test_retrieve_local_candidates_limit_query_terms_and_no_fill(client, corpus)
 @pytest.mark.parametrize("payload", [
     {"query": " "}, {"query": "x" * 501}, {"query": "RAG", "options": {"provider": "local"}},
     {"query": "RAG", "options": {"model": "unknown"}}, {"query": "RAG", "options": {"limit": 31}},
+    {"query": "RAG", "options": {"limit": True}}, {"query": "RAG", "options": {"days": True}},
 ])
 def test_retrieve_request_schema(client, payload):
     assert_error(client.post(RETRIEVE, json=payload), 422, "invalid_request")
@@ -452,14 +477,49 @@ def test_retrieve_step_one_latency():
         start = perf_counter()
         assert normalized_scores(index, query)
         timings.append(perf_counter() - start)
-    assert median(timings) < 0.05
+    scoring_median = median(timings)
+    print(f"Built-index scoring median: {scoring_median * 1000:.1f} ms")
+    assert scoring_median < 0.05
 
     repository = MemoryRepository(articles, clock=lambda: NOW)
     service = Workbench(repository, clock=lambda: NOW)
     request = RetrieveRequest(query=query)
-    start = perf_counter()
-    assert service.retrieve(request, {}).candidates_considered == 24
-    assert perf_counter() - start < 1.0
+    timings = []
+    for _ in range(5):
+        start = perf_counter()
+        assert service.retrieve(request, {}).candidates_considered == 24
+        timings.append(perf_counter() - start)
+    cold_median = median(timings)
+    print(f"Cold Retrieve median: {cold_median * 1000:.1f} ms")
+    assert cold_median < 1.0
+
+
+@pytest.mark.parametrize("repeats", [20, 100])
+def test_discover_cold_latency(client, corpus, repeats):
+    corpus.upsert_articles([
+        article(f"cold-{i}", f"RAG domain{i} release{i} evaluation",
+                content=f"Benchmark domain{i} evaluation on a multilingual corpus dataset{i}. " * repeats)
+        for i in range(500)
+    ])
+    timings = []
+    for _ in range(5):
+        start = perf_counter()
+        response = client.get(DISCOVER)
+        timings.append(perf_counter() - start)
+        assert response.status_code == 200 and response.json()["total"] == 500
+    cold_median = median(timings)
+    print(f"Cold Discover median ({repeats} body sentences): {cold_median * 1000:.1f} ms")
+    assert cold_median < 1.0
+
+
+def test_discover_keeps_keywords_from_beyond_the_indexed_lead(client, corpus):
+    corpus.upsert_articles([
+        article("newer", "Python", age=0),
+        article("tail", "Runtime tools", content="A tooling release includes solver improvements. " * 40 + "RAG."),
+    ])
+    data = client.get(DISCOVER, params={"limit": 1}).json()
+    assert ids(data) == ["tail"]
+    assert data["items"][0]["matched_keywords"] == ["rag"]
 
 
 def test_verify_widens_days_and_uses_only_selected_articles(client, corpus):

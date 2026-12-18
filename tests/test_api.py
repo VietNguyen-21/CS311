@@ -105,10 +105,10 @@ def assert_paired_nodes(events):
     return [(node, round_no) for _, node, round_no in node_frames[::2]]
 
 
-def assert_happy_stream(response, *, run_mode="local"):
+def assert_happy_stream(response, *, run_mode="local", private=False):
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
-    assert response.headers["cache-control"] == "no-cache"
+    assert response.headers["cache-control"] == ("no-store" if private else "no-cache")
     assert response.headers["connection"] == "keep-alive"
     assert response.headers["x-accel-buffering"] == "no"
     events = parse_sse(response.text)
@@ -779,7 +779,7 @@ def test_byok_success_redacts_secrets(client, monkeypatch, caplog, tmp_path):
     headers = {"X-LLM-Api-Key": FAKE_KEY, "X-LLM-Base-URL": BASE_WITH_TOKEN, "X-LLM-Model": "test-model"}
     with caplog.at_level(logging.DEBUG):
         response = client.post("/api/briefs/stream", json=paste_payload(), headers=headers)
-    _, result, started = assert_happy_stream(response, run_mode="byok")
+    _, result, started = assert_happy_stream(response, run_mode="byok", private=True)
     assert seen and all(r.headers["authorization"] == f"Bearer {FAKE_KEY}" for r in seen)
     assert all("/v1/tok_SECRET/chat/completions" in str(r.url) for r in seen)
     assert_no_secrets(response.text)
