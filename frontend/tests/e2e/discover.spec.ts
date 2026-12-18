@@ -32,6 +32,28 @@ async function openSearch(page: Page) {
   return opener;
 }
 
+test("Search keeps its shortcut and has one query clear button", async ({ page }) => {
+  await mockHealth(page);
+  await page.goto("/");
+  const rail = page.getByTestId("left-rail");
+  await expect(rail).not.toContainText("Ctrl K");
+  await expect(rail.getByTestId("rail-search-trigger")).toContainText("Tìm kiếm & Truy xuất (Ctrl+K)");
+
+  await page.keyboard.press("Control+k");
+  const panel = page.getByTestId("search-panel");
+  const query = panel.getByRole("searchbox", { name: "Nhập truy vấn tìm kiếm bài viết" });
+  await expect(query).toBeFocused();
+  await expect(query).toHaveAttribute("type", "text");
+  await query.fill("RAG");
+
+  const clear = panel.getByRole("button", { name: "Xóa truy vấn tìm kiếm" });
+  await expect(clear).toHaveCount(1);
+  await clear.click();
+  await expect(query).toHaveValue("");
+  await expect(query).toBeFocused();
+  await expect(clear).toHaveCount(0);
+});
+
 test("filter changes clear the basket and abort a stale search without clearing its query", async ({ page }) => {
   await mockHealth(page);
   let release!: () => void;
