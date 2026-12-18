@@ -408,7 +408,7 @@ class ProviderSession:
                     value = {name: value}
             # Inspect all decoded fields before the schema can discard or coerce any of them.
             self._reject_secret_echo(value)
-            parsed = schema.model_validate(value, extra="forbid")
+            parsed = schema.model_validate(value)
         except (AttributeError, KeyError, IndexError, TypeError, ValueError, RecursionError):
             raise ProviderError(
                 "Model output failed schema validation; nothing was published", kind="schema_error",

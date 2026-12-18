@@ -672,9 +672,10 @@ class MultiFieldOutput(BaseModel):
 @pytest.mark.parametrize(("schema", "reply"), [
     (MultiFieldOutput, ["item"]),
     (BatchOutput, "summary"),
+    (BatchOutput, {"items": [{"article_id": "atlas", "summary": "A summary."}], "extra": True}),
     (BatchOutput, [{"article_id": "atlas", "summary": "A summary.", "extra": True}]),
-], ids=["multi-field", "scalar", "extra-item-key"])
-def test_invalid_bare_replies_raise_schema_error_without_failover(schema, reply):
+], ids=["multi-field", "scalar", "extra-top-level-key", "extra-item-key"])
+def test_invalid_structured_replies_raise_schema_error_without_failover(schema, reply):
     with closing(ProviderSession(
         CREDS, httpx.MockTransport(lambda _: completion(reply)), fallbacks=[FALLBACK_CREDS],
     )) as session:
