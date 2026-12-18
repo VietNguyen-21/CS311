@@ -51,6 +51,8 @@ export function PipelineStepper({
   useEffect(() => {
     if (state.phase === "running") {
       setExpanded(true);
+    } else if (state.phase === "completed") {
+      setExpanded(false);
     }
   }, [state.phase]);
 

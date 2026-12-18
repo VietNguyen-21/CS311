@@ -1,74 +1,4 @@
-import { Rss, ShieldCheck, SlidersHorizontal, Zap } from "lucide-react";
-
-interface FirstLoadEmptyStateProps {
-  profileName: string;
-  activeSourcesCount: number;
-  isRunning: boolean;
-  serverAiUnavailable?: boolean;
-  onSynthesize: () => void;
-  onOpenSources: () => void;
-}
-
-export function FirstLoadEmptyState({
-  profileName,
-  activeSourcesCount,
-  isRunning,
-  serverAiUnavailable = false,
-  onSynthesize,
-  onOpenSources,
-}: FirstLoadEmptyStateProps) {
-  return (
-    <section
-      className="glass-surface article-card"
-      data-testid="empty-state"
-      aria-label="Sẵn sàng tổng hợp bản tin"
-    >
-      <div className="article-meta-row">
-        <span className="meta-badge verified">
-          <ShieldCheck size={13} aria-hidden="true" />
-          <span>Đối chiếu nguyên văn câu nguồn</span>
-        </span>
-        <span className="meta-badge ttl">
-          {activeSourcesCount} nguồn công nghệ đang bật
-        </span>
-      </div>
-
-      <h2 className="article-headline">
-        Sẵn sàng tổng hợp bản tin công nghệ cho hồ sơ “{profileName}”
-      </h2>
-
-      <p className="feed-desc" style={{ maxWidth: "66ch" }}>
-        VeriBrief thu thập trực tiếp từ các nguồn RSS, arXiv và GitHub bạn đang theo dõi, đối chiếu
-        từng nhận định với nguyên văn câu nguồn và tự động chặn thông tin mâu thuẫn trước khi xuất
-        bản.
-      </p>
-
-      <div className="source-tag-group">
-        <button
-          type="button"
-          className="btn btn-primary"
-          data-testid="empty-synthesize-btn"
-          disabled={isRunning || activeSourcesCount === 0 || serverAiUnavailable}
-          aria-describedby={serverAiUnavailable ? "server-ai-unavailable-notice" : undefined}
-          onClick={onSynthesize}
-        >
-          <Zap size={16} aria-hidden="true" />
-          <span>Tổng hợp bản tin ngay</span>
-        </button>
-
-        <button
-          type="button"
-          className="btn"
-          data-testid="empty-open-sources-btn"
-          onClick={onOpenSources}
-        >
-          <Rss size={15} aria-hidden="true" />
-          <span>Tùy chỉnh nguồn tin ({activeSourcesCount})</span>
-        </button>
-      </div>
-    </section>
-  );
-}
+import { AlertCircle, Compass, RefreshCw, SlidersHorizontal } from "lucide-react";
 
 interface ZeroItemsStateProps {
   onAdjustFilters?: () => void;
@@ -77,24 +7,111 @@ interface ZeroItemsStateProps {
 export function ZeroItemsState({ onAdjustFilters }: ZeroItemsStateProps) {
   return (
     <section
-      className="glass-surface article-card"
+      className="editorial-surface article-card"
       data-testid="zero-items-state"
       aria-label="Không có mục phù hợp"
     >
       <h2 className="article-headline">Không có bài viết nào phù hợp với bộ lọc hiện tại</h2>
       <p className="feed-desc">
-        Các nguồn đang theo dõi không có bài viết thỏa mãn hồ sơ quan tâm, từ khóa loại trừ và khung
-        thời gian vừa chọn. Bạn có thể mở rộng khung thời gian, điều chỉnh chủ đề hoặc bật thêm
-        nguồn tin rồi chạy lại.
+        Các bài viết được chọn không thỏa mãn hồ sơ quan tâm, từ khóa loại trừ và bộ lọc hiện tại.
+        Bạn có thể điều chỉnh tùy chọn rồi kiểm chứng lại.
       </p>
       {onAdjustFilters && (
         <div className="source-tag-group">
           <button type="button" className="btn btn-sm" onClick={onAdjustFilters}>
             <SlidersHorizontal size={14} aria-hidden="true" />
-            <span>Xem kho nguồn tin</span>
+            <span>Quay lại Khám phá</span>
           </button>
         </div>
       )}
+    </section>
+  );
+}
+
+interface DiscoverEmptyStateProps {
+  topicLabel: string;
+  days: number;
+  excludedCount: number;
+  onOpenPersonalize: () => void;
+  onViewAllTopic: () => void;
+}
+
+export function DiscoverEmptyState({
+  topicLabel,
+  days,
+  excludedCount,
+  onOpenPersonalize,
+  onViewAllTopic,
+}: DiscoverEmptyStateProps) {
+  return (
+    <section
+      className="editorial-surface article-card"
+      data-testid="discover-empty"
+      aria-label="Chưa có bài viết phù hợp"
+    >
+      <h2 className="article-headline">Chưa có bài viết phù hợp trong mục này</h2>
+      <p className="feed-desc" style={{ maxWidth: "66ch" }}>
+        Không tìm thấy bài viết nào trong mục “{topicLabel}” ({days} ngày qua
+        {excludedCount > 0 ? `, đang loại trừ ${excludedCount} chủ đề` : ""}). Bạn có thể mở rộng
+        bộ lọc hoặc xem toàn bộ bài viết mới nhất trong kho dữ liệu.
+      </p>
+      <div className="source-tag-group">
+        <button
+          type="button"
+          className="btn btn-sm"
+          data-testid="discover-empty-personalize-btn"
+          onClick={onOpenPersonalize}
+        >
+          <SlidersHorizontal size={14} aria-hidden="true" />
+          <span>Mở bộ lọc Tùy chỉnh</span>
+        </button>
+        <button
+          type="button"
+          className="btn btn-primary btn-sm"
+          data-testid="discover-empty-all-btn"
+          onClick={onViewAllTopic}
+        >
+          <Compass size={14} aria-hidden="true" />
+          <span>Xem Tất cả bài viết</span>
+        </button>
+      </div>
+    </section>
+  );
+}
+
+interface DiscoverErrorStateProps {
+  code: string;
+  message: string;
+  onRetry: () => void;
+}
+
+export function DiscoverErrorState({ code, message, onRetry }: DiscoverErrorStateProps) {
+  return (
+    <section
+      role="alert"
+      className="status-banner error"
+      data-testid="discover-error"
+      aria-label="Không thể tải bản tin khám phá"
+    >
+      <AlertCircle size={18} style={{ flexShrink: 0, marginTop: "2px" }} aria-hidden="true" />
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div className="source-tag-group" style={{ marginBottom: "4px" }}>
+          <strong>Không thể tải bản tin Khám phá</strong>
+          <span className="meta-badge contradicted" translate="no">
+            {code}
+          </span>
+        </div>
+        <p style={{ margin: "0 0 10px" }}>{message}</p>
+        <button
+          type="button"
+          className="btn btn-sm"
+          data-testid="discover-retry-btn"
+          onClick={onRetry}
+        >
+          <RefreshCw size={14} aria-hidden="true" />
+          <span>Thử lại</span>
+        </button>
+      </div>
     </section>
   );
 }
