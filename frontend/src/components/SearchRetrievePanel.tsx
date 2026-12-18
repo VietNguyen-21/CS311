@@ -145,7 +145,9 @@ export function SearchRetrievePanel({
           <div className="search-input-wrap">
             <input
               ref={inputRef}
-              type="search"
+              type="text"
+              role="searchbox"
+              enterKeyHint="search"
               className="glass-input"
               data-testid="search-query-input"
               maxLength={500}

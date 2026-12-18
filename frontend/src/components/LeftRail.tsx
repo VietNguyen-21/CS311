@@ -205,9 +205,6 @@ export function LeftRail({
             </span>
             <span className="rail-label-wrap">
               <span>Tìm kiếm &amp; Truy xuất</span>
-              <kbd className="rail-kbd" translate="no">
-                Ctrl K
-              </kbd>
             </span>
             <span className="rail-tooltip">Tìm kiếm &amp; Truy xuất (Ctrl+K)</span>
           </button>
